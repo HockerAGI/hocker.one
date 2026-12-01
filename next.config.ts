@@ -46,6 +46,8 @@ const nextConfig: NextConfig = {
     ];
   },
 
+  // PDFKit uses native Node filesystem/URL semantics and packaged font assets.
+  serverExternalPackages: ["pdfkit"],
   reactStrictMode: true,
   turbopack: {},
   webpack: (config) => {
