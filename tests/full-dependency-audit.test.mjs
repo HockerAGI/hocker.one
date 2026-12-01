@@ -116,16 +116,18 @@ test("tar is pinned beyond GHSA-25mm-r35j-6hgm and usable from Capacitor CLI", a
   const require = createRequire(import.meta.url);
   const cliRequire = createRequire(require.resolve("@capacitor/cli"));
   const tar = cliRequire("tar");
+  const { extractTemplate } = cliRequire("./util/template.js");
   const dir = await mkdtemp(join(tmpdir(), "hocker-tar-"));
   try {
     const source = join(dir, "source");
     const output = join(dir, "output");
-    const archive = join(dir, "fixture.tar");
+    const archive = join(dir, "fixture.tar.gz");
     await mkdir(source);
     await mkdir(output);
     await writeFile(join(source, "fixture.txt"), "HOCKER regression fixture");
-    tar.c({ cwd: source, file: archive, sync: true }, ["fixture.txt"]);
-    tar.x({ cwd: output, file: archive, sync: true });
+    // tar v8 uses awaited async commands or separate Sync functions.
+    await tar.create({ cwd: source, file: archive, gzip: true }, ["fixture.txt"]);
+    await extractTemplate(archive, output);
     assert.equal(await readFile(join(output, "fixture.txt"), "utf8"), "HOCKER regression fixture");
   } finally {
     await rm(dir, { recursive: true, force: true });
