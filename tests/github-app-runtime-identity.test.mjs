@@ -423,3 +423,255 @@ test("GitHub App readiness uses only the configured installation repository subs
     "hocker.one", "nova.agi", "hocker-node-agent",
   ]);
 });
+
+
+test("independent read-only App probe ignores the existing PAT and limits token permissions", async () => {
+  const calls = [];
+  const { identity } = await runtime({
+    HOCKER_GITHUB_TOKEN: "ghp_legacy_existing",
+  }, async (url, options) => {
+    calls.push({ url, options });
+    if (url.endsWith("/access_tokens")) {
+      return {
+        status: 201,
+        json: async () => ({
+          token: TEST_TOKEN,
+          expires_at: new Date(Date.now() + 60 * 60_000).toISOString(),
+          permissions: { contents: "read", metadata: "read" },
+        }),
+      };
+    }
+    const repository = url.split("/repos/")[1];
+    return { status: 200, json: async () => ({ full_name: repository }) };
+  });
+  assert.equal(identity.getGitHubRuntimeIdentityKind(), "pat");
+  assert.equal(identity.getActiveStaticGitHubTokenVariable(), "HOCKER_GITHUB_TOKEN");
+  const check = await identity.probeGitHubAppReadOnly();
+  assert.equal(check.configured, true);
+  assert.equal(check.verified_read, true);
+  assert.equal(check.scope_complete, true);
+  assert.equal(check.state, "verified_read");
+  assert.deepEqual(Array.from(check.repositories_checked), [
+    "HockerAGI/hocker.one",
+    "HockerAGI/nova.agi",
+    "HockerAGI/hocker-node-agent",
+  ]);
+  assert.equal(calls.length, 4, "one scoped token plus three authenticated reads");
+  assert.equal(calls[0].options.method, "POST");
+  const body = JSON.parse(calls[0].options.body);
+  assert.deepEqual({ ...body.permissions }, { contents: "read" });
+  assert.deepEqual(Array.from(body.repositories), ["hocker.one", "nova.agi", "hocker-node-agent"]);
+  assert.equal(calls.slice(1).every((entry) =>
+    entry.options.method === "GET" && entry.options.headers.Authorization === "Bearer " + TEST_TOKEN), true);
+  assert.equal(calls.some((entry) =>
+    JSON.stringify(entry).includes("ghp_legacy_existing")), false, "never forwards PAT in App probe");
+});
+
+test("App probe does not certify partial repository scope for full migration", async () => {
+  const { identity } = await runtime({
+    HOCKER_GITHUB_APP_REPOSITORIES: "hocker.one",
+    GITHUB_TOKEN: "legacy-pat",
+  }, async (url) => {
+    if (url.endsWith("/access_tokens")) {
+      return { status: 201, json: async () => ({
+        token: TEST_TOKEN,
+        expires_at: new Date(Date.now() + 60 * 60_000).toISOString(),
+        permissions: { contents: "read" },
+      }) };
+    }
+    return { status: 200, json: async () => ({ full_name: "HockerAGI/hocker.one" }) };
+  });
+  const check = await identity.probeGitHubAppReadOnly();
+  assert.equal(check.verified_read, true);
+  assert.equal(check.scope_complete, false);
+  assert.equal(identity.getActiveStaticGitHubTokenVariable(), "GITHUB_TOKEN");
+});
+
+test("App-only probe fails closed on denied installation, repo access and malformed app key", async () => {
+  const badInstallation = await runtime({ GITHUB_TOKEN: "legacy" }, async () => ({
+    status: 403, json: async () => ({ message: "provider diagnostics must not leak" }),
+  }));
+  const failedToken = await badInstallation.identity.probeGitHubAppReadOnly();
+  assert.equal(failedToken.state, "installation_token_unavailable");
+  assert.equal(failedToken.verified_read, false);
+  assert.doesNotMatch(JSON.stringify(failedToken), /provider diagnostics/);
+
+  const deniedRepo = await runtime({}, async (url) => {
+    if (url.endsWith("/access_tokens")) {
+      return { status: 201, json: async () => ({
+        token: TEST_TOKEN,
+        expires_at: new Date(Date.now() + 3600000).toISOString(),
+        permissions: { contents: "read" },
+      }) };
+    }
+    return { status: 404, json: async () => ({ message: "private missing resource" }) };
+  });
+  const failedRead = await deniedRepo.identity.probeGitHubAppReadOnly();
+  assert.equal(failedRead.state, "repository_read_unverified");
+  assert.equal(failedRead.verified_read, false);
+
+  let calls = 0;
+  const invalidApp = await runtime({
+    HOCKER_GITHUB_APP_PRIVATE_KEY: "not-a-key",
+    HOCKER_GITHUB_TOKEN: "pat-still-usable",
+  }, async () => { calls += 1; throw new Error("unexpected"); });
+  assert.equal(invalidApp.identity.getGitHubRuntimeIdentityKind(), "pat");
+  const invalidCheck = await invalidApp.identity.probeGitHubAppReadOnly();
+  assert.equal(invalidCheck.configured, false);
+  assert.equal(invalidCheck.state, "app_config_missing");
+  assert.equal(calls, 0);
+});
+
+test("opt-in App mode selects App before PAT, never silently falls back on invalid App", async () => {
+  const withApp = await runtime({
+    HOCKER_GITHUB_TOKEN: "pat-available",
+    HOCKER_GITHUB_IDENTITY_MODE: "github_app",
+  }, async () => successResponse());
+  assert.equal(withApp.identity.isGitHubAppPreferred(), true);
+  assert.equal(withApp.identity.getGitHubRuntimeIdentityKind(), "github_app");
+  assert.equal(await withApp.identity.getGitHubRuntimeAccessToken(), TEST_TOKEN);
+  assert.equal(withApp.identity.getGitHubRepositoryCreationAccessToken(), "pat-available");
+
+  const invalid = await runtime({
+    HOCKER_GITHUB_TOKEN: "pat-available",
+    HOCKER_GITHUB_IDENTITY_MODE: "github_app",
+    HOCKER_GITHUB_APP_PRIVATE_KEY: "invalid",
+  });
+  assert.equal(invalid.identity.getGitHubRuntimeIdentityKind(), "missing");
+  await assert.rejects(() => invalid.identity.getGitHubRuntimeAccessToken(),
+    /GITHUB_RUNTIME_IDENTITY_NOT_CONFIGURED/);
+});
+
+test("isolated App readiness API requires Owner AAL2 and refuses Preview", async () => {
+  const src = await read("src/app/api/agi/runtime/integrations/github-app-readiness/route.ts");
+  assert.match(src, /requireOwnerAal2Api\(PROJECT_ID\)/);
+  assert.match(src, /environment !== "production"/);
+  assert.match(src, /NON_PRODUCTION_SCOPE_NOT_CERTIFIED/);
+  assert.match(src, /probeGitHubAppReadOnly\(\)/);
+  assert.match(src, /can_switch_runtime_identity: canSwitch/);
+  assert.match(src, /write_scope_verified: false/);
+  assert.match(src, /owner_gate_required_for_writes: true/);
+  assert.match(src, /"Cache-Control": "no-store/);
+  assert.doesNotMatch(src, /allow_actions\s*[:=]\s*true/);
+});
+
+
+test("sanitized App config diagnostics identify malformed values without disclosing them", async () => {
+  const valid = await runtime();
+  const passed = valid.identity.getGitHubAppConfigurationChecks();
+  assert.equal(passed.app_id_valid, true);
+  assert.equal(passed.installation_id_valid, true);
+  assert.equal(passed.private_key_valid, true);
+  assert.equal(passed.repositories_valid, true);
+  assert.equal(passed.repositories_in_approved_scope, true);
+  assert.equal(passed.scope_complete, true);
+  assert.equal(passed.configuration_valid, true);
+  assert.doesNotMatch(JSON.stringify(passed), /BEGIN|PRIVATE KEY|82001510|12345/);
+
+  const missingKey = await runtime({
+    HOCKER_GITHUB_APP_PRIVATE_KEY: "PEM_PLACEHOLDER",
+    HOCKER_GITHUB_APP_REPOSITORIES: "hocker.one",
+  });
+  const failed = missingKey.identity.getGitHubAppConfigurationChecks();
+  assert.equal(failed.private_key_valid, false);
+  assert.equal(failed.repositories_valid, true);
+  assert.equal(failed.scope_complete, false);
+  assert.equal(failed.configuration_valid, false);
+
+  const bad = await runtime({
+    HOCKER_GITHUB_APP_ID: "wrong",
+    HOCKER_GITHUB_APP_INSTALLATION_ID: "0",
+    HOCKER_GITHUB_APP_REPOSITORIES: "HockerAGI/hocker.one",
+  });
+  const invalid = bad.identity.getGitHubAppConfigurationChecks();
+  assert.equal(invalid.app_id_valid, false);
+  assert.equal(invalid.installation_id_valid, false);
+  assert.equal(invalid.repositories_valid, false);
+  assert.equal(invalid.configuration_valid, false);
+  assert.doesNotMatch(JSON.stringify(invalid), /HockerAGI\/hocker.one|PEM_PLACEHOLDER/);
+});
+
+test("independent readiness returns safe App config diagnostics only after Owner Gate", async () => {
+  const route = await read("src/app/api/agi/runtime/integrations/github-app-readiness/route.ts");
+  assert.match(route, /requireOwnerAal2Api\(PROJECT_ID\)/);
+  assert.match(route, /app_configuration_checks: getGitHubAppConfigurationChecks\(\)/);
+  assert.match(route, /NON_PRODUCTION_SCOPE_NOT_CERTIFIED/);
+  assert.doesNotMatch(route, /process\.env\.HOCKER_GITHUB_APP_PRIVATE_KEY|\.value\s*:\s*getStaticGitHubToken/);
+});
+
+
+test("write-grant preflight can mint exact repository-scoped write permission token without any writes", async () => {
+  const calls = [];
+  const { identity } = await runtime({ HOCKER_GITHUB_TOKEN: "existing_pat" }, async (url, options) => {
+    calls.push({ url, options });
+    if (url.endsWith("/access_tokens")) return {
+      status: 201,
+      json: async () => ({
+        token: TEST_TOKEN,
+        expires_at: new Date(Date.now() + 3600000).toISOString(),
+        permissions: { contents: "write", pull_requests: "write", metadata: "read" },
+      }),
+    };
+    const repo = url.split("/repos/")[1];
+    return { status: 200, json: async () => ({ full_name: repo }) };
+  });
+  const result = await identity.probeGitHubAppWriteTokenGrant();
+  assert.equal(result.configured, true);
+  assert.equal(result.scope_complete, true);
+  assert.equal(result.grant_verified, true);
+  assert.equal(result.repository_reads_verified, true);
+  assert.equal(result.state, "verified_token_grant");
+  assert.equal(identity.getGitHubRuntimeIdentityKind(), "pat");
+  assert.equal(calls.length, 4);
+  assert.equal(calls[0].options.method, "POST");
+  assert.deepEqual(JSON.parse(calls[0].options.body).permissions, {
+    contents: "write", pull_requests: "write",
+  });
+  assert.deepEqual(JSON.parse(calls[0].options.body).repositories,
+    ["hocker.one", "nova.agi", "hocker-node-agent"]);
+  assert.equal(calls.slice(1).every((call) => call.options.method === "GET" &&
+    call.options.headers.Authorization === "Bearer " + TEST_TOKEN), true);
+  assert.equal(calls.some((call) => JSON.stringify(call).includes("existing_pat")), false);
+});
+
+test("write-grant preflight refuses an App missing requested repository or permissions", async () => {
+  let networkCalls = 0;
+  const restricted = await runtime({
+    HOCKER_GITHUB_APP_REPOSITORIES: "hocker.one",
+  }, async () => { networkCalls++; throw Error("must not call"); });
+  const scope = await restricted.identity.probeGitHubAppWriteTokenGrant();
+  assert.equal(scope.state, "scope_not_approved");
+  assert.equal(scope.grant_verified, false);
+  assert.equal(networkCalls, 0);
+
+  const badPermission = await runtime({}, async (url) => ({
+    status: 201,
+    json: async () => ({
+      token: TEST_TOKEN, expires_at: new Date(Date.now() + 3600000).toISOString(),
+      permissions: { contents: "read", pull_requests: "read" },
+    }),
+  }));
+  const result = await badPermission.identity.probeGitHubAppWriteTokenGrant();
+  assert.equal(result.state, "write_permissions_not_granted");
+  assert.equal(result.grant_verified, false);
+  assert.doesNotMatch(JSON.stringify(result), /TEST_TOKEN|BEGIN RSA PRIVATE KEY/);
+
+  const rejected = await runtime({}, async () => ({ status: 403, json: async () => ({
+    message: "GitHub response with internal details",
+  }) }));
+  const denied = await rejected.identity.probeGitHubAppWriteTokenGrant();
+  assert.equal(denied.state, "write_token_unavailable");
+  assert.equal(denied.grant_verified, false);
+  assert.doesNotMatch(JSON.stringify(denied), /internal details/);
+});
+
+test("Owner AAL2 readiness only permits identity switch after App token grant and read proofs", async () => {
+  const route = await read("src/app/api/agi/runtime/integrations/github-app-readiness/route.ts");
+  assert.match(route, /requireOwnerAal2Api\(PROJECT_ID\)/);
+  assert.match(route, /probeGitHubAppWriteTokenGrant\(\)/);
+  assert.match(route, /writeGrant\.grant_verified && writeGrant\.repository_reads_verified/);
+  assert.match(route, /can_switch_runtime_identity: canSwitch/);
+  assert.match(route, /write_scope_verified: false/);
+  assert.match(route, /owner_gate_required_for_writes: true/);
+  assert.doesNotMatch(route, /allow_actions\s*[:=]\s*true/);
+});
