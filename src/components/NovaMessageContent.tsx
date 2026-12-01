@@ -19,9 +19,9 @@ export default function NovaMessageContent({content}:{content:string}) {
     if(part.startsWith("```")){const first=part.indexOf("\n");return <Code key={i} language={part.slice(3,first).slice(0,40)} code={part.slice(first+1).replace(/```$/,"")}/>;}
     return <div key={i}>{part.split("\n").map((line,j)=>{
       const heading=line.match(/^(#{1,6})\s+(.+)$/);
-      if(heading) return <p key={j} className="mt-3 text-lg font-semibold"><Inline text={heading[2]}/></p>;
+      if(heading?.[2] !== undefined) return <p key={j} className="mt-3 text-lg font-semibold"><Inline text={heading[2]}/></p>;
       const bullet=line.match(/^\s*[-*]\s+(.+)$/);
-      if(bullet) return <p key={j} className="pl-4">• <Inline text={bullet[1]}/></p>;
+      if(bullet?.[1] !== undefined) return <p key={j} className="pl-4">• <Inline text={bullet[1]}/></p>;
       return <p key={j} className="whitespace-pre-wrap min-h-2"><Inline text={line}/></p>;
     })}</div>;
   })}</div>;

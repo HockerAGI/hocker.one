@@ -9,6 +9,7 @@ Status: **ACTIVE INDEX**
 | Purpose | Current source | Rule |
 | --- | --- | --- |
 | Current NOVA Developer E2E continuity | [GitHub issue #306](https://github.com/HockerAGI/hocker.one/issues/306) | Active mutable evidence for Hocker One, NOVA and the scoped repos; re-query exact PR HEAD, CI and Production. |
+| Current cross-provider reconciliation and branch cleanup | `LIVE_RECONCILIATION_2026-12-01.md` | Verified audit cut and outstanding gates; re-query mutable facts. |
 | Historical September handoff | `HANDOFF_2026-09-05-R2.md` | Archival baseline, **not** present-day production or engineering readiness. |
 | Emergency recovery card | `LAST_KNOWN_STATE.md` | Compact pointers only; re-query mutable facts before action. |
 | NOVA Developer launch acceptance | [GitHub issue #306](https://github.com/HockerAGI/hocker.one/issues/306) + exact candidate CI/Codex/Preview/Production | Never close without real Owner Gate AGI-origin PR, security gate and recovery evidence. |
@@ -33,14 +34,12 @@ Status: **ACTIVE INDEX**
 
 ## New-session startup
 
-`AGENTS.md` → this index → **GitHub issue #306** (current E2E) → `LAST_KNOWN_STATE.md` (dated pointers) → applicable canon/policies → re-query GitHub, Vercel, Supabase and Cloudflare. Historical September/August handoffs are references only.
+`AGENTS.md` → this index → **GitHub issue #306** (current E2E) → `LIVE_RECONCILIATION_2026-12-01.md` → `LAST_KNOWN_STATE.md` (dated pointers) → applicable canon/policies → re-query GitHub, Vercel, Supabase and Cloudflare. Historical September/August handoffs are references only.
 
 ## Current milestone
 
-See [#474](https://github.com/HockerAGI/hocker.one/pull/474), [#306](https://github.com/HockerAGI/hocker.one/issues/306) and the 2026-11-25 handoff in `LAST_KNOWN_STATE.md`. Re-query exact candidate and production before any action. The following 18 November snapshot is historical, not current provider status.
+Candidate [PR #474](https://github.com/HockerAGI/hocker.one/pull/474) integrates private workspace and NOVA UX changes; it is not released. Re-query its exact HEAD and checks. The December 1 reconciliation remains the authority for the branch cleanup and published security patch.
 
-At the verified 2026-11-18 release cut, Hocker One `main=f9b34f77b9b056a99cda31199adfe963060a5a41` is Vercel Production `dpl_4GXPTL9X5GEXjo4H6vShUF3vcJ2t` READY; `hockerone.vercel.app` points to that deployment. **MERGED PR #460** introduced GitHub App identity for NOVA Developer and a disabled-by-default independent Cron absence monitor. Exact-head CI was rerun successfully (regressions, TypeScript, lint, build and mandatory `npm audit --audit-level=high`); Codex had no major findings and 0 open review threads, with Preview READY. GHSA-fc5q-39xc-vjpf was withdrawn on 2026-11-18; this does **not** mean picomatch was patched.
-
-**Historical next gate at 18 November:** configure Owner-controlled, least-privilege GitHub App credentials for the Production runtime and Vercel authorization after a new deployment incorporating those env changes; perform AAL2 Owner readiness plus a genuine NOVA/AGI-origin PR under Owner Gate. The GitHub connector used by ChatGPT is a separate identity. GitHub runtime credentials are currently absent in Production; `VERCEL_TOKEN` is Preview-only. Independent Cron alert delivery and isolated Supabase restore remain uncertified. Retain 16/16 AGI, 48/48 evaluation and 19/19 read-tool evidence without rerunning or inferring broad autonomy. Follow live #306 for changing state.
+The current verified audit cut is `LIVE_RECONCILIATION_2026-12-01.md`: PR #479 released `cross-spawn@7.1.2`, and the security release `3839e23dfb3cb6e7ff1a70cfb8cd4317455c4936` was deployed; the subsequent documentation release `015d4bada96564843a6a334da69a61ee4943d708` was observed READY on December 1. GitHub App and `VERCEL_TOKEN` keys exist in Production metadata, but no genuine NOVA/AGI-origin Owner Gate PR is certified. Independent Cron alert delivery and isolated Supabase restore remain uncertified. Retain 16/16 AGI, 48/48 evaluation and 19/19 read-tool evidence without rerunning or inferring broad autonomy. Follow live #306 for changing state.
 
 Older handoffs and closure snapshots remain historical evidence.
