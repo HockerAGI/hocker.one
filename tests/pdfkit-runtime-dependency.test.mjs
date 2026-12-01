@@ -60,3 +60,8 @@ test("PDFKit renders the multipage audit document stream", async () => {
   assert.match(pdf.toString("latin1"), /\/Count\s+2\b/);
   assert.match(pdf.toString("latin1"), /%%EOF\s*$/);
 });
+
+test("PDFKit remains external to the Next server webpack bundle", async () => {
+  const config = await readFile(new URL("../next.config.ts", import.meta.url), "utf8");
+  assert.match(config, /serverExternalPackages:\s*\[[^\]]*"pdfkit"/);
+});
