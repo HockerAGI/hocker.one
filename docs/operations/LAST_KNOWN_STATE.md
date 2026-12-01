@@ -4,6 +4,8 @@ Status: **ACTIVE RECOVERY CARD — REQUERY MUTABLE FACTS BEFORE ACTION**
 Evidence cut: **2026-11-18 (verified GitHub/Vercel snapshot; re-query mutable facts)**
 Scope: **Hocker One + NOVA + canonical AGI Core**.
 
+**Newer audit cut:** `LIVE_RECONCILIATION_2026-12-01.md`. The November 18 pointers below are preserved as a dated release snapshot, not today's provider state. In particular, Production GitHub App and `VERCEL_TOKEN` metadata, main/deployment SHA, branch inventory and current Advisor state have changed; use the newer cut and re-query providers.
+
 Live NOVA Developer E2E evidence and Owner signoff: **https://github.com/HockerAGI/hocker.one/issues/306**.
 Historical September handoff: `HANDOFF_2026-09-05-R2.md`; historical August platform closure: `PLATFORM_CLOSURE_2026-08-30.md`.
 This recovery card is dated, not an independent production certification.
