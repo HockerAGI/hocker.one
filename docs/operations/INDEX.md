@@ -38,6 +38,6 @@ Status: **ACTIVE INDEX**
 
 ## Current milestone
 
-The current verified audit cut is `LIVE_RECONCILIATION_2026-12-01.md`: Hocker One `main=f79288d17d29ee10afa5afcb14e209e725f1c868` aligns with Vercel Production READY. GitHub App and `VERCEL_TOKEN` keys now exist in Production metadata, but no genuine NOVA/AGI-origin Owner Gate PR is certified. Independent Cron alert delivery and isolated Supabase restore remain uncertified. Retain 16/16 AGI, 48/48 evaluation and 19/19 read-tool evidence without rerunning or inferring broad autonomy. Follow live #306 for changing state.
+The current verified audit cut is `LIVE_RECONCILIATION_2026-12-01.md`: PR #479 released `cross-spawn@7.1.2`, and Hocker One `main=3839e23dfb3cb6e7ff1a70cfb8cd4317455c4936` aligns with Vercel Production READY. GitHub App and `VERCEL_TOKEN` keys exist in Production metadata, but no genuine NOVA/AGI-origin Owner Gate PR is certified. Independent Cron alert delivery and isolated Supabase restore remain uncertified. Retain 16/16 AGI, 48/48 evaluation and 19/19 read-tool evidence without rerunning or inferring broad autonomy. Follow live #306 for changing state.
 
 Older handoffs and closure snapshots remain historical evidence.
