@@ -99,3 +99,35 @@ test("known high/moderate audit floors are pinned across the lockfile", async ()
   assert.ok(atLeast(lockfile.packages?.["node_modules/js-yaml"]?.version, "4.3.2"));
   assert.ok(atLeast(lockfile.packages?.["node_modules/uuid"]?.version, "11.1.1"));
 });
+
+test("tar is pinned beyond GHSA-25mm-r35j-6hgm and usable from Capacitor CLI", async () => {
+  const manifest = await readJson("package.json");
+  const lockfile = await readJson("package-lock.json");
+  assert.equal(manifest.overrides?.tar, "8.0.4");
+  const tarEntries = Object.entries(lockfile.packages ?? {}).filter(([path]) => path.endsWith("node_modules/tar"));
+  assert.ok(tarEntries.length > 0);
+  for (const [path, metadata] of tarEntries) {
+    assert.equal(metadata.version, "8.0.4", path);
+  }
+  const { createRequire } = await import("node:module");
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const require = createRequire(import.meta.url);
+  const cliRequire = createRequire(require.resolve("@capacitor/cli"));
+  const tar = cliRequire("tar");
+  const dir = await mkdtemp(join(tmpdir(), "hocker-tar-"));
+  try {
+    const source = join(dir, "source");
+    const output = join(dir, "output");
+    const archive = join(dir, "fixture.tar");
+    await mkdir(source);
+    await mkdir(output);
+    await writeFile(join(source, "fixture.txt"), "HOCKER regression fixture");
+    tar.c({ cwd: source, file: archive, sync: true }, ["fixture.txt"]);
+    tar.x({ cwd: output, file: archive, sync: true });
+    assert.equal(await readFile(join(output, "fixture.txt"), "utf8"), "HOCKER regression fixture");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
