@@ -28,6 +28,7 @@ export async function queryTelemetry({ accountId, token, now = Date.now(), fetch
     headers: { Authorization: "Bearer " + token,
       "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify({
+      dry: true,
       queryId: "hocker-nova-independent-cron-monitor", view: "events",
       limit: 180, timeframe: { from: now - LOOKBACK_MS, to: now },
       parameters: { datasets: [], filterCombination: "and",
