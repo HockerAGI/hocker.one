@@ -38,8 +38,6 @@ Status: **ACTIVE INDEX**
 
 ## Current milestone
 
-Candidate [PR #474](https://github.com/HockerAGI/hocker.one/pull/474) integrates private workspace and NOVA UX changes; it is not released. Re-query its exact HEAD and checks. The December 1 reconciliation remains the authority for the branch cleanup and published security patch.
-
-The current verified audit cut is `LIVE_RECONCILIATION_2026-12-01.md`: PR #479 released `cross-spawn@7.1.2`, and the security release `3839e23dfb3cb6e7ff1a70cfb8cd4317455c4936` was deployed; the subsequent documentation release `015d4bada96564843a6a334da69a61ee4943d708` was observed READY on December 1. GitHub App and `VERCEL_TOKEN` keys exist in Production metadata, but no genuine NOVA/AGI-origin Owner Gate PR is certified. Independent Cron alert delivery and isolated Supabase restore remain uncertified. Retain 16/16 AGI, 48/48 evaluation and 19/19 read-tool evidence without rerunning or inferring broad autonomy. Follow live #306 for changing state.
+The current audit source is `LIVE_RECONCILIATION_2026-12-01.md`, including its December 2 delta. That dated cut records branch cleanup and the published security patch; current release state and exact candidate gates belong to live issue #306. Authenticated Preview access alone does not certify protected history, action review, mobile acceptance or material execution. Retain 16/16 AGI, 48/48 evaluation and 19/19 read-tool evidence without rerunning or inferring broad autonomy. Do not declare `production_ready` without the release evidence named in #306.
 
 Older handoffs and closure snapshots remain historical evidence.
