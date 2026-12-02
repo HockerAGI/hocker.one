@@ -54,10 +54,10 @@ export default function NovaRepositoryWorkspace() {
   const title = operation === "get_repo" ? "Repositorio" : operation === "list_tree" ? "Árbol" : operation === "read_file" ? "Archivo" : "Diff";
 
   return (
-    <div className="relative">
+    <div>
       <div className="flex items-center">
         {open ? (
-          <section aria-label="Repository Workspace de NOVA" className="absolute bottom-full left-0 z-40 mb-2 w-[min(86vw,520px)] max-h-[55dvh] overflow-auto rounded-2xl border border-white/[0.10] bg-[#07101d]/96 p-3 shadow-2xl backdrop-blur-xl">
+          <section aria-label="Repository Workspace de NOVA" className="absolute bottom-full right-0 z-40 mb-2 w-[min(86vw,520px)] max-h-[55dvh] overflow-auto rounded-2xl border border-white/[0.10] bg-[#07101d]/96 p-3 shadow-2xl backdrop-blur-xl">
             <div className="flex items-center justify-between gap-3 px-1 pb-3">
               <div>
                 <p className="text-sm font-semibold text-white">Repository Workspace</p>

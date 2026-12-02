@@ -109,7 +109,7 @@ export default function NovaWorkspaceCapabilities() {
   };
 
   return (
-    <div className="relative">
+    <div>
       <div className="flex items-center">
         {open ? (
           <section

@@ -333,7 +333,7 @@ function NovaConversation({ projectId, ready, requestedThreadId, protectedAvaila
 
       <footer className="shrink-0 border-t border-white/[0.05] bg-[#030711]/94 px-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-3 backdrop-blur-xl sm:px-5">
         <div role="status" className="sr-only">{copyNotice}</div>
-        {toolbar ? <div className="mx-auto mb-2 flex w-full max-w-[960px] flex-wrap items-center gap-2">{toolbar}</div> : null}
+        {toolbar ? <div className="relative mx-auto mb-2 flex w-full max-w-[960px] flex-wrap items-center gap-2">{toolbar}</div> : null}
         <div className="mx-auto flex w-full max-w-[960px] items-end gap-2 rounded-[22px] border border-white/[0.10] bg-white/[0.04] p-2.5 focus-within:border-sky-300/30">
           <textarea disabled={!protectedAvailable || !historyReady || !ready} value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={onKeyDown} rows={1} placeholder={protectedAvailable ? "Escribe a NOVA…" : "Conversación protegida no disponible aquí"} className="max-h-40 min-h-11 flex-1 resize-none bg-transparent px-2 py-2.5 text-base text-white outline-none placeholder:text-slate-400" aria-label="Mensaje para NOVA" />
           {sending && stoppable ? <button type="button" onClick={() => abortRef.current?.abort()} className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-slate-600 text-slate-100" aria-label="Detener recepción"><Square className="h-4 w-4"/></button> : null}

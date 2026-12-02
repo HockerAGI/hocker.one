@@ -60,7 +60,7 @@ export default function NovaWorkspaceTools() {
   const configured = registry?.providers.filter((item) => item.configured).length ?? 0;
 
   return (
-    <div className="relative">
+    <div>
       <div className="flex items-center">
         {open ? (
           <section
