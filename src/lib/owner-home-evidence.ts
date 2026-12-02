@@ -49,7 +49,7 @@ export async function getOwnerHomeEvidence(projectId: string): Promise<HomeEvide
       const admin = createAdminSupabase();
       const count = async (table: string, filter?: [string, string | boolean]) => {
         try {
-          let query = admin.from(table).select("id", { count: "exact", head: true }).eq("project_id", projectId);
+          let query = admin.from(table).select("project_id", { count: "exact", head: true }).eq("project_id", projectId);
           if (filter) query = query.eq(filter[0], filter[1]);
           const { count, error } = await query;
           return !error && typeof count === "number" ? count : null;

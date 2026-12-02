@@ -16,6 +16,12 @@ test("home reads available session data; protected reads require production and 
  assert.match(approvals,/if \(!enabled\) return/);
  assert.match(approvals,/https:\/\/hockerone\.vercel\.app\/owner\/actions/);
 });
+test("protected counts use a column present in the canonical AGI schema", async()=>{
+ const [data,migration]=await Promise.all(["src/lib/owner-home-evidence.ts","supabase/migrations/20260518_140722_agi_runtime_core.sql"].map(read));
+ assert.match(migration,/create table if not exists public\.agi_agents \([\s\S]*?primary key \(project_id, agi_id\)/);
+ assert.match(data,/admin\.from\(table\)\.select\("project_id", \{ count: "exact", head: true \}\)/);
+ assert.doesNotMatch(data,/admin\.from\(table\)\.select\("id", \{ count: "exact", head: true \}\)/);
+});
 test("home uses compact rows and separates dedicated runtime and assistant",async()=>{
  const [page,css,side,tools]=await Promise.all(["src/app/owner/page.tsx","src/styles/owner-unified.css","src/components/Sidebar.tsx","src/components/owner/OwnerUnifiedTools.tsx"].map(read));
  assert.match(page,/hko-home-work/);assert.match(page,/<OwnerHomeActivity/);
