@@ -41,10 +41,16 @@ test("Vercel continuity backstop stays compatible with once-daily Hobby cron", a
   assert.equal(continuity.schedule, "17 8 * * *");
 });
 
-test("general CI does not spend a full run on Markdown-only changes", async () => {
+test("required CI check reports on Markdown-only changes without running the full suite", async () => {
   const workflow = await source(".github/workflows/ci.yml");
-  assert.match(workflow, /paths-ignore:/);
-  assert.match(workflow, /"\*\*\/\*\.md"/);
+  assert.doesNotMatch(workflow, /paths-ignore:/);
+  assert.match(workflow, /name: Verify Hocker ONE/);
+  assert.match(workflow, /git diff --name-only -z --no-renames/);
+  assert.match(workflow, /if \[\[ "\$path" != \*\.md \]\]/);
+  assert.match(workflow, /name: Check documentation diff\n\s+if: steps\.scope\.outputs\.full_suite == 'false'/);
+  for (const step of ["Setup Node 22", "Install dependencies", "Regression tests", "Typecheck", "Lint", "Build", "Full dependency audit"]) {
+    assert.match(workflow, new RegExp(`name: ${step}\\n\\s+if: steps\\.scope\\.outputs\\.full_suite == 'true'`));
+  }
 });
 
 test("backend-only Hocker One and NOVA tables get explicit deny policies without new grants", async () => {
