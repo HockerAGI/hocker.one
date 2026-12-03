@@ -179,7 +179,10 @@ function NovaConversation({ projectId, ready, requestedThreadId, protectedAvaila
       });
     return () => { active = false; };
   }, [projectId, ready, requestedThreadId, protectedAvailable]);
-  useEffect(() => { endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [messages, sending]);
+  useEffect(() => {
+    if (messages.length === 0) return;
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages, sending]);
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const canSend = useMemo(() => Boolean(input.trim()) && !sending && ready && historyReady && protectedAvailable, [input, ready, sending, historyReady, protectedAvailable]);
@@ -283,14 +286,21 @@ function NovaConversation({ projectId, ready, requestedThreadId, protectedAvaila
   return (
     <div className="relative flex h-[100dvh] min-h-[100dvh] w-full flex-col overflow-hidden bg-[#030711]">
       <header className="z-10 border-b border-slate-700/60 bg-[#0b1320]">
-        <div className="mx-auto flex min-h-14 w-full max-w-[1100px] flex-wrap items-center gap-1 px-2 py-1 sm:gap-2 sm:px-5">
+        <div className="mx-auto flex min-h-14 w-full max-w-[1100px] flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1 sm:px-5">
           <Link href="/owner" className="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-slate-400 hover:bg-white/[0.05] hover:text-white" aria-label="Volver a Inicio"><ChevronLeft className="h-5 w-5" /></Link>
-          <Sparkles className="h-4 w-4 text-sky-300" />
-          <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-white">NOVA</p><p className="text-xs text-slate-300">{preview ? "Preview · conversación protegida" : "Asistente AGI · " + serviceLabel(novaStatus)}</p></div>
-          <Link href="/chat/local" className="inline-flex min-h-11 items-center gap-1 rounded-xl border border-sky-300/20 px-2.5 text-xs font-medium text-sky-200 hover:bg-sky-300/10" title="Preflight WebGPU sin créditos ni ejecución"><Cpu className="h-4 w-4" /><span className="hidden sm:inline">Prueba local</span></Link>
-          {protectedAvailable ? <><button type="button" disabled={sending} onClick={() => router.push("/chat?new=" + generateId())} aria-label="Nueva conversación" className="inline-flex min-h-11 items-center gap-1 rounded-xl px-3 text-xs text-slate-200 hover:bg-white/5"><Plus className="h-4 w-4"/><span className="hidden sm:inline">Nueva</span></button><NovaHistoryPanel disabled={sending} /></> : <a href="https://hockerone.vercel.app/chat" className="text-xs font-semibold text-sky-200">Chat e historial en Producción</a>}
-           {queueVerified && queueSnapshot.pending > 0 ? <Link href="/owner/actions" className="rounded-lg border border-amber-300/20 bg-amber-400/10 px-3 py-2 text-xs font-semibold text-amber-200">{queueSnapshot.pending === 100 ? "100+" : queueSnapshot.pending} por aprobar</Link> : null}
-          <button type="button" onClick={() => setShowDetail((value) => !value)} className="inline-flex min-h-11 items-center gap-2 rounded-xl px-3 text-xs font-medium text-slate-400 hover:bg-white/[0.05] hover:text-white" aria-expanded={showDetail}><Info className="h-4 w-4" />Estado</button>
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <Sparkles className="h-4 w-4 shrink-0 text-sky-300" />
+            <div className="min-w-0">
+              <p className="truncate text-sm font-semibold text-white">NOVA</p>
+              <p className="truncate text-xs text-slate-300">{preview ? "Preview · conversación protegida" : "Asistente AGI · " + serviceLabel(novaStatus)}</p>
+            </div>
+          </div>
+          <div className="flex w-full flex-wrap items-center justify-end gap-1 sm:w-auto sm:gap-2">
+            <Link href="/chat/local" className="inline-flex min-h-11 items-center gap-1 rounded-xl border border-sky-300/20 px-2.5 text-xs font-medium text-sky-200 hover:bg-sky-300/10" title="Preflight WebGPU sin créditos ni ejecución"><Cpu className="h-4 w-4" /><span className="hidden sm:inline">Prueba local</span></Link>
+            {protectedAvailable ? <><button type="button" disabled={sending} onClick={() => router.push("/chat?new=" + generateId())} aria-label="Nueva conversación" className="inline-flex min-h-11 items-center gap-1 rounded-xl px-3 text-xs text-slate-200 hover:bg-white/5"><Plus className="h-4 w-4"/><span className="hidden sm:inline">Nueva</span></button><NovaHistoryPanel disabled={sending} /></> : <a href="https://hockerone.vercel.app/chat" className="text-xs font-semibold text-sky-200">Chat e historial en Producción</a>}
+            {queueVerified && queueSnapshot.pending > 0 ? <Link href="/owner/actions" className="rounded-lg border border-amber-300/20 bg-amber-400/10 px-3 py-2 text-xs font-semibold text-amber-200">{queueSnapshot.pending === 100 ? "100+" : queueSnapshot.pending} por aprobar</Link> : null}
+            <button type="button" onClick={() => setShowDetail((value) => !value)} className="inline-flex min-h-11 items-center gap-2 rounded-xl px-3 text-xs font-medium text-slate-400 hover:bg-white/[0.05] hover:text-white" aria-expanded={showDetail}><Info className="h-4 w-4" />Estado</button>
+          </div>
         </div>
         {showDetail ? (
           <div className="mx-auto grid w-full max-w-[1100px] gap-2 border-t border-white/[0.05] px-4 py-3 text-xs text-slate-400 sm:grid-cols-[1fr_auto] sm:items-center sm:px-5">

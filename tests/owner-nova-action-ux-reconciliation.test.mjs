@@ -38,6 +38,18 @@ test("history and aliases remain connected", async () => {
   assert.match(home, /status=needs_approval&limit=10/);
 });
 
+test("NOVA mobile header gives its title space and wraps controls as one row", async () => {
+  const chat = await read("src/components/NovaRealtimeChat.tsx");
+  assert.match(chat, /className="flex min-w-0 flex-1 items-center gap-2"/);
+  assert.match(chat, /className="flex w-full flex-wrap items-center justify-end gap-1 sm:w-auto sm:gap-2"/);
+  assert.match(chat, /className="truncate text-xs text-slate-300"/);
+});
+
+test("empty NOVA chat does not scroll its welcome state out of view", async () => {
+  const chat = await read("src/components/NovaRealtimeChat.tsx");
+  assert.match(chat, /if \(messages\.length === 0\) return;[\s\S]*endRef\.current\?\.scrollIntoView/);
+});
+
 test("failed tool checks do not automatically retry forever or show stale green results", async () => {
   const [tools, capabilities, top, home] = await Promise.all(["src/components/NovaWorkspaceTools.tsx", "src/components/NovaWorkspaceCapabilities.tsx", "src/components/Topbar.tsx", "src/components/owner/OwnerUnifiedApprovals.tsx"].map(read));
   assert.match(tools, /if \(open\) void load\(false\)/);
