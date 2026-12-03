@@ -74,8 +74,10 @@ export default function ContextBridgeActivationPanel({ currentProofs }: { curren
   }, []);
 
   const freshnessHours = Number(maxStalenessHours);
+  const validFreshness = Number.isInteger(freshnessHours)
+    && freshnessHours >= 1 && freshnessHours <= 168;
   const checkedAtMs = liveNowMs ?? Date.parse(currentProofs?.observedAt ?? "");
-  const providerReadiness = currentProofs && Number.isFinite(checkedAtMs)
+  const providerReadiness = currentProofs && validFreshness && Number.isFinite(checkedAtMs)
     ? currentProofs.providers.map((proof) => ({
         ...proof,
         status: deriveProviderCoverageStatus({
@@ -191,9 +193,7 @@ export default function ContextBridgeActivationPanel({ currentProofs }: { curren
 
   const canSubmit = title.trim().length > 0
     && summary.trim().length > 0
-    && Number.isInteger(Number(maxStalenessHours))
-    && Number(maxStalenessHours) >= 1
-    && Number(maxStalenessHours) <= 720
+    && validFreshness
     && currentCoverageComplete;
 
   return (
@@ -304,7 +304,7 @@ export default function ContextBridgeActivationPanel({ currentProofs }: { curren
           <input
             type="number"
             min={1}
-            max={720}
+            max={168}
             step={1}
             value={maxStalenessHours}
             onChange={(event) => setMaxStalenessHours(event.target.value)}
