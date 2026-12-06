@@ -78,7 +78,7 @@ test("manual dry run works while scheduled monitoring is disabled and makes no i
   const calls = [];
   const fetcher = async (url, opts) => {
     calls.push({ url, method: opts.method, body: opts.body });
-    if (url.includes("cloudflare.com")) {
+    if (new URL(url).hostname === "api.cloudflare.com") {
       return res({ success: true, result: { events: { events: [event()] } } });
     }
     if (opts.method === "GET") return res([]);
