@@ -68,7 +68,34 @@ test("creates one incident, no duplicate; recovery closes it; dry-run performs n
 test("disabled monitor performs no external calls", async () => {
   let called = false;
   await assert.rejects(() => run({}, async () => { called = true; }, NOW), /CRON_NOT_ENABLED/);
+  await assert.rejects(() => run({
+    HOCKER_CRON_MONITOR_ENABLED: "false", HOCKER_CRON_MONITOR_DRY_RUN: "false",
+  }, async () => { called = true; }, NOW), /CRON_NOT_ENABLED/);
   assert.equal(called, false);
+});
+
+test("manual dry run works while scheduled monitoring is disabled and makes no issue writes", async () => {
+  const calls = [];
+  const fetcher = async (url, opts) => {
+    calls.push({ url, method: opts.method, body: opts.body });
+    if (new URL(url).hostname === "api.cloudflare.com") {
+      return res({ success: true, result: { events: { events: [event()] } } });
+    }
+    if (opts.method === "GET") return res([]);
+    throw Error("unexpected issue write");
+  };
+  const result = await run({
+    HOCKER_CRON_MONITOR_ENABLED: "false",
+    HOCKER_CRON_MONITOR_DRY_RUN: "true",
+    HOCKER_CLOUDFLARE_ACCOUNT_ID: "a".repeat(32),
+    HOCKER_CLOUDFLARE_MONITOR_TOKEN: token,
+    GITHUB_TOKEN: token,
+    GITHUB_REPOSITORY: "HockerAGI/hocker.one",
+  }, fetcher, NOW);
+  assert.equal(result.action, "CRON_DRY_RUN");
+  assert.equal(result.ok, true);
+  assert.equal(JSON.parse(calls[0].body).dry, true);
+  assert.deepEqual(calls.map((call) => call.method), ["POST", "GET"]);
 });
 
 
