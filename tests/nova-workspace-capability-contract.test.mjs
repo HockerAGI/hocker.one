@@ -53,6 +53,22 @@ test("NOVA workspace mounts the canonical MCP tools panel without a second regis
   assert.match(route, /requireOwnerOrInternal/);
 });
 
+test("NOVA toolbar popovers anchor to the full toolbar on narrow screens", async () => {
+  const [chat, capabilities, tools, repository] = await Promise.all([
+    "src/components/NovaRealtimeChat.tsx",
+    "src/components/NovaWorkspaceCapabilities.tsx",
+    "src/components/NovaWorkspaceTools.tsx",
+    "src/components/NovaRepositoryWorkspace.tsx",
+  ].map((path) => readFile(new URL(`../${path}`, import.meta.url), "utf8")));
+
+  assert.match(chat, /toolbar \? <div className="relative mx-auto mb-2 flex w-full max-w-\[960px\]/);
+  for (const panel of [capabilities, tools, repository]) {
+    assert.doesNotMatch(panel, /return \(\s*<div className="relative">/);
+    assert.match(panel, /className="absolute bottom-full (?:left-0|right-0) z-40/);
+  }
+  assert.match(repository, /aria-label="Repository Workspace de NOVA" className="absolute bottom-full right-0/);
+});
+
 
 test("NOVA workspace mounts the guarded GitHub repository workspace", async () => {
   const [lazy, workspace, route] = await Promise.all([

@@ -38,6 +38,6 @@ Status: **ACTIVE INDEX**
 
 ## Current milestone
 
-The current audit source is `LIVE_RECONCILIATION_2026-12-01.md`, including its December 2 delta. At that cut, Hocker One `main=1bbf39e2b68326d22613c3f04bca86373e7e7923` aligned with Vercel Production READY. PR #474 remains a draft with green CI/Preview but without recorded authenticated Owner acceptance; do not promote it on checks alone. No genuine NOVA/AGI-origin Owner Gate PR, independent Cron alert delivery or isolated Supabase restore is certified. Retain 16/16 AGI, 48/48 evaluation and 19/19 read-tool evidence without rerunning or inferring broad autonomy. Follow live #306 for changing state.
+The current audit source is `LIVE_RECONCILIATION_2026-12-01.md`, including its December 2 delta. That dated cut records branch cleanup and the published security patch; current release state and exact candidate gates belong to live issue #306. Authenticated Preview access alone does not certify protected history, action review, mobile acceptance or material execution. Retain 16/16 AGI, 48/48 evaluation and 19/19 read-tool evidence without rerunning or inferring broad autonomy. Do not declare `production_ready` without the release evidence named in #306.
 
 Older handoffs and closure snapshots remain historical evidence.

@@ -6,6 +6,8 @@ Scope: **Hocker One + NOVA + canonical AGI Core**.
 
 **Newer audit cut:** `LIVE_RECONCILIATION_2026-12-01.md`. The November 18 pointers below are preserved as a dated release snapshot, not today's provider state. In particular, Production GitHub App and `VERCEL_TOKEN` metadata, main/deployment SHA, branch inventory and current Advisor state have changed; use the newer cut and re-query providers.
 
+**Candidate handoff (2026-12-01):** Production observed READY at `015d4bada96564843a6a334da69a61ee4943d708` (`dpl_CesN4B7XgfocGg6axc5ZEFo1isqC`). PR [#474](https://github.com/HockerAGI/hocker.one/pull/474) remains separate from production; its prior HEAD `9f7c44df` passed 552 regression tests but failed TypeScript in the Markdown renderer. This reconciliation preserves both production commits, the security lockfile and cleanup evidence, and fixes the two unchecked regex captures. Re-query exact candidate CI/Preview before merge. NOVA protected chat remains unavailable in Preview; no secret copying, inference replay or approval replay. Authenticated acceptance, queue-lock completeness, Langfuse receipt and dedicated runtime still need evidence. See #306 and the December audit for the remaining release gates. Historical November pointers below are not current facts.
+
 Live NOVA Developer E2E evidence and Owner signoff: **https://github.com/HockerAGI/hocker.one/issues/306**.
 Historical September handoff: `HANDOFF_2026-09-05-R2.md`; historical August platform closure: `PLATFORM_CLOSURE_2026-08-30.md`.
 This recovery card is dated, not an independent production certification.
