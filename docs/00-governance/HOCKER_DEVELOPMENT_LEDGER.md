@@ -586,6 +586,11 @@ PR #351 merged at `d51aea8af6068da2553cf7fbeceb3c630707c3a3` after exact-head Pr
 PR #360 merged at `26ce89372f70c4378d73ce6ff5bfa347803c1cfb` after exact-head Preview validation. The canonical task/run path now supports bounded internal AGI delegation and delegated learning target propagation through SYNTIA.
 
 
+## 2026-09-08 — Native Web Research implementation
+
+PR #362 merged at `1c1b8503cdae5b493bcdcd0258d6b3a81eb34674`. The unified router gained provider-native web grounding and normalized citations. Its historical exact-head CI run #34172861487 failed, so this records the merged implementation, not a live provider certification. The documentation-only PR #363 closed without merge; current availability depends on policy and configured providers.
+
+
 ## 2026-09-08 — Unified NOVA stream milestone
 
 PR #365 merged at `2ab17d56468ba47ca980f138b3679bcc99367f30` after exact-head Preview validation. Unified NOVA streaming is now the primary path and preserves Web Research citations; dedicated NOVA remains fallback-only.
