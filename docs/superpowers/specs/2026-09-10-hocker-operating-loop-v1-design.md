@@ -1,5 +1,7 @@
 # HOCKER Operating Loop v1 — Design Specification
 
+> Historical design archived from PR #367. This is not a current production-readiness claim. Contracts from its first slice entered `main` through PR #368; current implementation and release gates are tracked in issue #306 and `docs/operations/INDEX.md`.
+
 **Status:** DESIGN / NOT FOR PRODUCTION
 **Date:** 2026-09-10 America/Tijuana
 **Base SHA audited:** `2ab17d56468ba47ca980f138b3679bcc99367f30`

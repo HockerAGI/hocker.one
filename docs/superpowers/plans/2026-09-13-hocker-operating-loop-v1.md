@@ -1,5 +1,7 @@
 # Hocker Operating Loop v1 Implementation Plan
 
+> Historical plan archived from PR #367. Its unchecked boxes are not a live task list: the contracts in Task 1 were implemented through PR #368. Re-audit `main`, production and issue #306 before using any remaining step.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Convert Hocker One into the primary HOCKER operator workspace by adding a durable orchestration loop around existing chat, AGI, task, action, evidence and Owner Gate infrastructure, with current-research gating and one scoped human approval for material execution.
