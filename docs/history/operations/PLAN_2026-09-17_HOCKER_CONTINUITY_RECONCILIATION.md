@@ -248,4 +248,3 @@ Verify critical Hocker One routes, authentication, promoted Work Session behavio
 
 - [ ] **Step 6: Update continuity evidence**
 Record exact SHAs, PRs, deployment IDs, migration state, validation results, and remaining manual/provider gates without secrets.
-
