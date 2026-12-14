@@ -378,20 +378,48 @@ export async function finalizeClaimedAgiAction(
   if (patch.status !== "executed" && patch.status !== "execution_failed") {
     throw new Error("AGI_EXECUTION_TERMINAL_STATUS_REQUIRED");
   }
-  const sb = createAdminSupabase();
-  const { data, error } = await sb
-    .from("agi_action_queue")
-    .update({ ...patch, locked_at: null, lock_owner: null, updated_at: new Date().toISOString() })
-    .eq("project_id", claimed.project_id)
-    .eq("id", claimed.id)
-    .eq("status", "executing")
-    .eq("lock_owner", claimed.lock_owner)
-    .select("*")
-    .maybeSingle<AgiActionQueueRow>();
 
-  if (error) throw new Error(error.message);
-  if (!data) throw new Error("AGI_EXECUTION_CLAIM_LOST_RECONCILIATION_REQUIRED");
-  return data;
+  // A worker error is not proof that a remote operation did not take effect.
+  // Keep the existing blocking status and persist a conservative recovery
+  // disposition inside the existing JSON field, without scheduling a retry.
+  const terminalPatch = patch.status === "execution_failed"
+    ? {
+        ...patch,
+        execution_result: {
+          ...patch.execution_result,
+          provider_outcome: "unconfirmed",
+          reconciliation_required: true,
+          automatic_retry: false,
+        },
+      }
+    : patch;
+
+  const persistenceUnconfirmed = () => Object.assign(
+    new Error("AGI_EXECUTION_RESULT_PERSISTENCE_UNCONFIRMED"),
+    { status: 503 },
+  );
+  const result = await (async () => {
+    try {
+      const sb = createAdminSupabase();
+      return await sb
+        .from("agi_action_queue")
+        .update({ ...terminalPatch, locked_at: null, lock_owner: null, updated_at: new Date().toISOString() })
+        .eq("project_id", claimed.project_id)
+        .eq("id", claimed.id)
+        .eq("status", "executing")
+        .eq("lock_owner", claimed.lock_owner)
+        .select("*")
+        .maybeSingle<AgiActionQueueRow>();
+    } catch {
+      throw persistenceUnconfirmed();
+    }
+  })();
+
+  if (result.error) throw persistenceUnconfirmed();
+  if (!result.data) {
+    throw Object.assign(new Error("AGI_EXECUTION_CLAIM_LOST_RECONCILIATION_REQUIRED"), { status: 409 });
+  }
+  return result.data;
 }
 
 export async function listAgiActions(params: { project_id: string; status?: string; tool_key?: string; limit?: number; offset?: number; action_id?: string }): Promise<AgiActionQueueRow[]> {

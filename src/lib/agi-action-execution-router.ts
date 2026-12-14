@@ -160,25 +160,23 @@ async function executeApprovedMcpAction(
   } catch (error) {
     const message = error instanceof Error ? error.message : "Falla desconocida al ejecutar acción MCP.";
 
-    try {
-      await finalizeClaimedAgiAction(item, {
-        status: "execution_failed",
-        executed_by: params.actor_id,
-        executed_at: new Date().toISOString(),
-        locked_at: null,
-        lock_owner: null,
-        last_error: message,
-        execution_error: message,
-        execution_result: {
-          ok: false,
-          worker: "mcp_approved_execution_worker_1.0",
-          idempotency_key: item.idempotency_key ?? null,
-          attempt_count: item.attempt_count ?? null,
-        },
-      });
-    } catch {
-      // Preserve the original execution failure; the stale lock remains visible for recovery.
-    }
+    // Propagate persistence/claim uncertainty instead of masking it with the
+    // initial provider error. Never requeue or repeat the provider operation.
+    await finalizeClaimedAgiAction(item, {
+      status: "execution_failed",
+      executed_by: params.actor_id,
+      executed_at: new Date().toISOString(),
+      locked_at: null,
+      lock_owner: null,
+      last_error: message,
+      execution_error: message,
+      execution_result: {
+        ok: false,
+        worker: "mcp_approved_execution_worker_1.0",
+        idempotency_key: item.idempotency_key ?? null,
+        attempt_count: item.attempt_count ?? null,
+      },
+    });
 
     throw error;
   }
