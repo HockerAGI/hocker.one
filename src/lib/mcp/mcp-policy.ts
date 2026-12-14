@@ -1,4 +1,5 @@
 import { getMcpRegistry } from "@/lib/mcp/mcp-registry";
+import { assertGithubRepositoryWriteAuthorized, assertGithubAgiExecutionRepositoryAllowed } from "@/lib/github-repository-governance";
 
 export const MCP_PROVIDER_IDS = ["supabase", "vercel", "github", "openai", "base44"] as const;
 export type McpProviderId = string;
@@ -81,7 +82,7 @@ const READ_ONLY_TOOLS: Record<McpProviderId, RegExp[]> = {
   ],
   github: [/^(list_|get_|read_|search_)/],
   vercel: [/^(list_|get_|read_|inspect_)/],
-  openai: [/^(list_models|moderate|create_embedding)$/],
+  openai: [/^(search_openai_docs|lookup_page)$/],
   base44: [/^(list_apps|get_app_status)$/],
 };
 
@@ -120,6 +121,14 @@ function allowedGithubRepositories(): Set<string> {
     envList("HOCKER_GITHUB_ALLOWED_REPOS", DEFAULT_GITHUB_REPOSITORIES)
       .map((item) => item.toLowerCase()),
   );
+}
+function isAllowedGithubRepository(repository: string): boolean {
+  const normalized = String(repository ?? "").trim().toLowerCase();
+  if (allowedGithubRepositories().has(normalized)) return true;
+
+  const [owner] = normalized.split("/");
+  const allowedOwner = String(process.env.HOCKER_GITHUB_ORG ?? "HockerAGI").trim().toLowerCase();
+  return Boolean(owner) && owner === allowedOwner;
 }
 
 function githubRepository(args: Record<string, unknown>): string {
@@ -228,8 +237,10 @@ function assertGitHubMutationPolicy(tool: string, args: Record<string, unknown>)
   }
 
   const repository = githubRepository(args);
-  if (!allowedGithubRepositories().has(repository.toLowerCase())) {
-    throw new Error(`Repositorio GitHub fuera de allowlist: ${repository}`);
+  assertGithubRepositoryWriteAuthorized(repository);
+  assertGithubAgiExecutionRepositoryAllowed(repository);
+  if (!isAllowedGithubRepository(repository)) {
+    throw new Error(`Repositorio GitHub fuera de allowlist/namespace Hocker: ${repository}`);
   }
 
   if (GITHUB_FILE_TOOLS.has(tool)) {
@@ -238,6 +249,13 @@ function assertGitHubMutationPolicy(tool: string, args: Record<string, unknown>)
       args.branch ?? args.branch_name ?? args.target_branch ?? args.head_branch,
       "branch",
     );
+
+    if (["update_file", "create_or_update_file"].includes(tool)) {
+      const expectedSha = String(args.sha ?? args.expected_sha ?? "").trim();
+      if (!expectedSha) {
+        throw new Error("Modificar un archivo existente requiere SHA observado (sha/expected_sha).");
+      }
+    }
   }
 
   if (tool === "create_branch" || tool === "repo.create_branch") {
@@ -275,8 +293,8 @@ export function assertMcpReadToolPolicy(
 
   if (provider === "github") {
     const repository = githubReadRepository(args);
-    if (!allowedGithubRepositories().has(repository.toLowerCase())) {
-      throw new Error(`Repositorio GitHub fuera de allowlist de lectura: ${repository}`);
+    if (!isAllowedGithubRepository(repository)) {
+      throw new Error(`Repositorio GitHub fuera de allowlist/namespace Hocker para lectura: ${repository}`);
     }
     assertSafeGitHubReadPath(args.path);
   }

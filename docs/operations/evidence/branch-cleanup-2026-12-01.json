@@ -1,0 +1,1993 @@
+{
+  "snapshot_date": "2026-12-01",
+  "repository": "HockerAGI/hocker.one",
+  "outcome": "deleted_by_github_graphql_after_sha_revalidation",
+  "main_sha": "f79288d17d29ee10afa5afcb14e209e725f1c868",
+  "criteria": "Merged PR exact head into main, or branch commit ancestor of main; open PRs excluded. Preserve tags and divergent branches.",
+  "total": 338,
+  "branches": [
+    {
+      "branch": "_mistake",
+      "sha": "259185f1d3d81abcf63b10630bf743b1fa8f682d",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "alert-autofix-1",
+      "sha": "7174043e843f6b001476232adaa582d4e62e5b52",
+      "reason": "merged_pr_exact_head",
+      "pr": 75
+    },
+    {
+      "branch": "alert-autofix-2",
+      "sha": "7923414f909de1ad539636cf748dae8776e60842",
+      "reason": "merged_pr_exact_head",
+      "pr": 74
+    },
+    {
+      "branch": "audit/chat-approval-ux-20260730",
+      "sha": "5288f84aeb05f9b395e650f64638970ca9563030",
+      "reason": "merged_pr_exact_head",
+      "pr": 91
+    },
+    {
+      "branch": "audit/context-canon-reconciliation-20260815",
+      "sha": "9dc3aa14c549fb56d7b4a1425e296a2edf408a06",
+      "reason": "merged_pr_exact_head",
+      "pr": 214
+    },
+    {
+      "branch": "audit/continuity-2026-08-29-11",
+      "sha": "4b53c0d25cc74c6dbd0a4f030fde1768550b6977",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "audit/continuity-2026-09-15-ops",
+      "sha": "a85fa87a4d98135e6b92c8bbaa6c9faa8e9e3828",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "audit/ledger-reconcile-20260817-0015",
+      "sha": "12f3dc82768758e77ec965c5b468986c7dfb429b",
+      "reason": "merged_pr_exact_head",
+      "pr": 231
+    },
+    {
+      "branch": "audit/ledger-reconcile-20260819-0554",
+      "sha": "5ec9de77cbe38ec869b15b30f10ea455c11436f9",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "catalog/chido-services-v2-20260813",
+      "sha": "3dcb3cba355b61fd1ca3fac452b9db64a148c9f7",
+      "reason": "merged_pr_exact_head",
+      "pr": 190
+    },
+    {
+      "branch": "chore/agi-reconcile-owner-inventory-migration-20261116235003",
+      "sha": "b76c04c37851442371f0fca1b033d724a42c447e",
+      "reason": "merged_pr_exact_head",
+      "pr": 451
+    },
+    {
+      "branch": "chore/dependabot-default-labels-20260829",
+      "sha": "165bf7e4b98c3a465173528555971b50a38ad846",
+      "reason": "merged_pr_exact_head",
+      "pr": 289
+    },
+    {
+      "branch": "chore/dependabot-risk-groups-20260829",
+      "sha": "177f169062e8cd235327eb5a6024a07c46a136d3",
+      "reason": "merged_pr_exact_head",
+      "pr": 297
+    },
+    {
+      "branch": "chore/enable-free-worker-cron-logs-20261116",
+      "sha": "1e49eaa9c392d262c2cc72f86f00a2d3631027fd",
+      "reason": "merged_pr_exact_head",
+      "pr": 454
+    },
+    {
+      "branch": "chore/final-baseline-reconciliation-20260831",
+      "sha": "1cfaca9e18f1244e38b2f08d7bb573c33e6e107b",
+      "reason": "merged_pr_exact_head",
+      "pr": 313
+    },
+    {
+      "branch": "chore/migration-provenance-current-main-20260918-r2",
+      "sha": "0bab2b5130235bbae3db0a77b89b05bcacbfe4de",
+      "reason": "merged_pr_exact_head",
+      "pr": 378
+    },
+    {
+      "branch": "chore/production-readiness-closure-2026-08-30",
+      "sha": "e2541ee1df0d7069262fa3d202f74027bc36fc2f",
+      "reason": "merged_pr_exact_head",
+      "pr": 307
+    },
+    {
+      "branch": "chore/reconcile-client-context-migration-version-20260813",
+      "sha": "dc9bc8cafa42d1cf5cf177ab9c5558335763109f",
+      "reason": "merged_pr_exact_head",
+      "pr": 188
+    },
+    {
+      "branch": "chore/reconcile-continuity-tests-20260830",
+      "sha": "572d4b76dc4b0ee728019a418284c674b15234ab",
+      "reason": "merged_pr_exact_head",
+      "pr": 309
+    },
+    {
+      "branch": "chore/reconcile-effective-work-session-migration-version-20260918",
+      "sha": "23c9c46cd04d681fb306c32a4cb35532696def52",
+      "reason": "merged_pr_exact_head",
+      "pr": 382
+    },
+    {
+      "branch": "chore/reconcile-main-production-20260901",
+      "sha": "de7e01527335ea45dba999954933539d37c06fd7",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "chore/reconcile-main-production-20260901b",
+      "sha": "de7e01527335ea45dba999954933539d37c06fd7",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "chore/reconcile-main-production-20260901c",
+      "sha": "060558dd8c56823e00b5399bb35fab16cabd339e",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "chore/security-universal-rls-lockdown-20260620",
+      "sha": "0d016bf933e841c6f8f35b9a3869cf7e7e6b2f17",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "chore/sync-live-nova-wrangler-vars-cron-20261116",
+      "sha": "df04067077d36297feb13314eedfb7495d29e53f",
+      "reason": "merged_pr_exact_head",
+      "pr": 452
+    },
+    {
+      "branch": "ci-repair-no-deploy-20260803",
+      "sha": "dcf4c0b06781eab65bdc20ee2dc8667d39059c73",
+      "reason": "merged_pr_exact_head",
+      "pr": 123
+    },
+    {
+      "branch": "cleanup/chido-admin-session-only-20260811",
+      "sha": "d78c4afed71242b400ca088b11779723c142ef4d",
+      "reason": "merged_pr_exact_head",
+      "pr": 169
+    },
+    {
+      "branch": "codex/version-private-admin-helper-20260730",
+      "sha": "bed3d40a2cb7236e8c5864a17a996207c29b52b1",
+      "reason": "merged_pr_exact_head",
+      "pr": 87
+    },
+    {
+      "branch": "deps/next-16.3.1-validated-20260819",
+      "sha": "2426bc7454322d730ea656214b9c076dede17786",
+      "reason": "merged_pr_exact_head",
+      "pr": 250
+    },
+    {
+      "branch": "design/hocker-one-ux-limpia",
+      "sha": "ae67f59c84fb8ba54a35b1a095dbdb7b6e3bef9c",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "docs/audit-reconciliation-approved-20260811",
+      "sha": "7d0a0b4879b9196c87b8d5f11e1830e12f2d3d3f",
+      "reason": "merged_pr_exact_head",
+      "pr": 159
+    },
+    {
+      "branch": "docs/closure-after-deps-20260819",
+      "sha": "dda9c08574e4458e55a365884337892953e17cfd",
+      "reason": "merged_pr_exact_head",
+      "pr": 248
+    },
+    {
+      "branch": "docs/context-bridge-aal2-reconciliation-20260811",
+      "sha": "0747310b6ea6c4a990a65264770e9273ef1c2e09",
+      "reason": "merged_pr_exact_head",
+      "pr": 171
+    },
+    {
+      "branch": "docs/context-bridge-approval-readiness-20261115",
+      "sha": "83e7829d326e5e5860f298f0ccc5f4eb82205307",
+      "reason": "merged_pr_exact_head",
+      "pr": 432
+    },
+    {
+      "branch": "docs/continuity-2026-09-04",
+      "sha": "32ff70ee439a029211a432e01e0a480d90eeacfb",
+      "reason": "merged_pr_exact_head",
+      "pr": 329
+    },
+    {
+      "branch": "docs/continuity-after-agi-federation-2026-09-07",
+      "sha": "02d0de3cec75c2d7898d2a7c7e47109c7d3094d8",
+      "reason": "merged_pr_exact_head",
+      "pr": 361
+    },
+    {
+      "branch": "docs/continuity-after-agi-router-2026-09-05",
+      "sha": "aff0c552c27b2f0d0590c01b6c5182a52ff97c05",
+      "reason": "merged_pr_exact_head",
+      "pr": 347
+    },
+    {
+      "branch": "docs/continuity-after-dynamic-mcp-2026-09-05",
+      "sha": "14fce20e5e37e531b456f6f7bce262d4c4c66dac",
+      "reason": "merged_pr_exact_head",
+      "pr": 353
+    },
+    {
+      "branch": "docs/continuity-after-stream-runtime-2026-09-08",
+      "sha": "d8f97443ddcb94e78ea36a72301b09b1287d9013",
+      "reason": "merged_pr_exact_head",
+      "pr": 366
+    },
+    {
+      "branch": "docs/continuity-after-unified-stream",
+      "sha": "1ad223e6d71f234bc8e71a5e9f5c7b82af3f234e",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "docs/continuity-main-fix-2026-09-05-v2",
+      "sha": "4b3c285cb3e685eb080e1f4c267d5c59d90a3949",
+      "reason": "merged_pr_exact_head",
+      "pr": 333
+    },
+    {
+      "branch": "docs/continuity-reality-2026-09-03",
+      "sha": "f5e52ee1b32632addaaf5346241fd627e5d1eda9",
+      "reason": "merged_pr_exact_head",
+      "pr": 327
+    },
+    {
+      "branch": "docs/core-closure-reconciliation-20260816",
+      "sha": "9852ef3627e896cd6dcf502917847a517be20a71",
+      "reason": "merged_pr_exact_head",
+      "pr": 229
+    },
+    {
+      "branch": "docs/handoff-2026-09-03",
+      "sha": "e41e8126f1878c8a0b6ce42cfadd600d96ca86d5",
+      "reason": "merged_pr_exact_head",
+      "pr": 328
+    },
+    {
+      "branch": "docs/ledger-phase5-reconcile-20260819",
+      "sha": "434c43524bff7020dba8b42acf18fcdb9516bfc5",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "docs/ledger-reconcile-20260819-1205",
+      "sha": "e6f12807bf705b11ef502ed53f4e4968c3620c7c",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "docs/ledger-reconcile-20260819-1256",
+      "sha": "3714350df5263a9f9595874fcfaa554fa542e48f",
+      "reason": "merged_pr_exact_head",
+      "pr": 253
+    },
+    {
+      "branch": "docs/owner-mfa-reconciliation-20260811",
+      "sha": "a7d5ca69eefbd04188c64fc332ff738171727a04",
+      "reason": "merged_pr_exact_head",
+      "pr": 165
+    },
+    {
+      "branch": "docs/post-243-production-closure-20260819",
+      "sha": "bf77a110680ca1eaa8d1dbbe6559dcd1cc142be6",
+      "reason": "merged_pr_exact_head",
+      "pr": 245
+    },
+    {
+      "branch": "docs/post-253-final-state-20260819",
+      "sha": "afc08b77b1ead139b833c45e49bcc882b2b019de",
+      "reason": "merged_pr_exact_head",
+      "pr": 254
+    },
+    {
+      "branch": "docs/post-next-closure-20260819",
+      "sha": "52e05bbe55312695f8d40bfac11242c5ec0232c2",
+      "reason": "merged_pr_exact_head",
+      "pr": 251
+    },
+    {
+      "branch": "docs/post-operating-loop-contracts-main",
+      "sha": "38fc36d5c37c9888276f2a4272ba8dd189fc95f3",
+      "reason": "merged_pr_exact_head",
+      "pr": 369
+    },
+    {
+      "branch": "docs/post-pr230-handoff-20260819",
+      "sha": "7348ccc825d044fe616e0a098224c44152276ab4",
+      "reason": "merged_pr_exact_head",
+      "pr": 239
+    },
+    {
+      "branch": "docs/post460-owner-handoff-20261118",
+      "sha": "710f39d8124caeea62ac3e47a7da00cce581e1a8",
+      "reason": "merged_pr_exact_head",
+      "pr": 461
+    },
+    {
+      "branch": "docs/reconcile-certification-current-20260921",
+      "sha": "b9df00dc7f74c3c4dec3c6c5778cab959a6d2fbe",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "docs/reconcile-live-state-20260817",
+      "sha": "af7b5e3cc6e63dd413c6a4b73ad0e65442bf1a8f",
+      "reason": "merged_pr_exact_head",
+      "pr": 222
+    },
+    {
+      "branch": "docs/reconcile-score-v5-and-agi-routing-2026-09-05",
+      "sha": "53be6c9ca919037619e680aa92695363961267f3",
+      "reason": "merged_pr_exact_head",
+      "pr": 350
+    },
+    {
+      "branch": "docs/self-stable-production-pointers-20260819",
+      "sha": "4ef65d1f9cb6f2d3564098a5643d6e43a050ada3",
+      "reason": "merged_pr_exact_head",
+      "pr": 246
+    },
+    {
+      "branch": "docs/stabilize-snapshot-semantics-20260817",
+      "sha": "c6b72f644c7e5d56a96acd2a2c81d5bd7f90af92",
+      "reason": "merged_pr_exact_head",
+      "pr": 223
+    },
+    {
+      "branch": "feat/agentic-security-pack-2026-09-05",
+      "sha": "ef3e2c445e90e67432d34faac30e4c2709b1bb4d",
+      "reason": "merged_pr_exact_head",
+      "pr": 337
+    },
+    {
+      "branch": "feat/agi-build-fabric-vercel-github-20260923",
+      "sha": "f4da39435c13d4b99db5c248f44858345ebae9d5",
+      "reason": "merged_pr_exact_head",
+      "pr": 392
+    },
+    {
+      "branch": "feat/agi-certification-matrix-main0e66-20260814",
+      "sha": "134cea0841e83ee1ecd2ddf472fd390f96242fc0",
+      "reason": "merged_pr_exact_head",
+      "pr": 202
+    },
+    {
+      "branch": "feat/agi-delegation-trace-2026-09-07-v4",
+      "sha": "94bfe2085536f9b1edcfa84d46e4ccbd239c5f29",
+      "reason": "merged_pr_exact_head",
+      "pr": 360
+    },
+    {
+      "branch": "feat/agi-eval-batch-aal2-20260816",
+      "sha": "5af606d001955a56858c10fb5bb6934dc778a8c9",
+      "reason": "merged_pr_exact_head",
+      "pr": 230
+    },
+    {
+      "branch": "feat/agi-eval-controls-20260814",
+      "sha": "f541390718ce73ce4be894f8c574d2aa24a6ece4",
+      "reason": "merged_pr_exact_head",
+      "pr": 206
+    },
+    {
+      "branch": "feat/agi-eval-foundation-20260814",
+      "sha": "e3dfea46af2a63c3ca7f5426cc3a1ed116e76cb7",
+      "reason": "merged_pr_exact_head",
+      "pr": 204
+    },
+    {
+      "branch": "feat/agi-free-owner-pilot-guarded-20261115",
+      "sha": "a07cb2c1662e93248156fa29fb5f501c5e51b7e0",
+      "reason": "merged_pr_exact_head",
+      "pr": 428
+    },
+    {
+      "branch": "feat/agi-github-app-runtime-identity-20261117",
+      "sha": "0d70e10d3fa61694683480f6b6cb39b1450530bb",
+      "reason": "merged_pr_exact_head",
+      "pr": 460
+    },
+    {
+      "branch": "feat/agi-read-tool-runtime-20260814",
+      "sha": "4719552012554b045c69bd0002953e3a6728775d",
+      "reason": "merged_pr_exact_head",
+      "pr": 208
+    },
+    {
+      "branch": "feat/agi-runtime-eval-runner-20260814",
+      "sha": "d2874495f54c8ee1d4fd22b4699baff3d116a01b",
+      "reason": "merged_pr_exact_head",
+      "pr": 205
+    },
+    {
+      "branch": "feat/agi-tool-certification-20260814",
+      "sha": "edbe246833947da90c73404e5fda0eebed6ff159",
+      "reason": "merged_pr_exact_head",
+      "pr": 207
+    },
+    {
+      "branch": "feat/android-release-signing-20260801",
+      "sha": "384ff7f255ff4c680c06e8c0aba2680c2d418065",
+      "reason": "merged_pr_exact_head",
+      "pr": 101
+    },
+    {
+      "branch": "feat/automatic-agi-routing-plan-2026-09-05",
+      "sha": "47a8e1bbff50a27f42b159ddddcb0066e3742bdd",
+      "reason": "merged_pr_exact_head",
+      "pr": 346
+    },
+    {
+      "branch": "feat/cloudflare-free-coordinator-observe-only-20261113",
+      "sha": "ef16759aa34d6a4b97f9c33341e0d715ceb4392d",
+      "reason": "merged_pr_exact_head",
+      "pr": 417
+    },
+    {
+      "branch": "feat/cloudflare-nova-event-preflight-20261114",
+      "sha": "dbb60e809788d24945527b5ed1941560ead93600",
+      "reason": "merged_pr_exact_head",
+      "pr": 425
+    },
+    {
+      "branch": "feat/context-bridge-chatgpt-owner-handoff-review-20261115",
+      "sha": "9ffbaeecf6ebac0ea8612d800ec919b01b3e3980",
+      "reason": "merged_pr_exact_head",
+      "pr": 433
+    },
+    {
+      "branch": "feat/dynamic-mcp-provider-fabric-2026-09-05-v4",
+      "sha": "933304142aa8f52737babf7d478bbd9987935017",
+      "reason": "merged_pr_exact_head",
+      "pr": 351
+    },
+    {
+      "branch": "feat/hocker-ads-catalog-reconciliation",
+      "sha": "81cfbda73f3020822f78ff90468e42a69cd65c36",
+      "reason": "merged_pr_exact_head",
+      "pr": 175
+    },
+    {
+      "branch": "feat/hocker-ads-repository-alignment",
+      "sha": "33434611a3c669f3c14ab4beddec16c98aeca669",
+      "reason": "merged_pr_exact_head",
+      "pr": 174
+    },
+    {
+      "branch": "feat/hocker-one-ux-limpia-20260819",
+      "sha": "e2cb93834e781e1f03132e767c646043413d8c36",
+      "reason": "merged_pr_exact_head",
+      "pr": 243
+    },
+    {
+      "branch": "feat/home-nova-entrypoint-cleanup",
+      "sha": "489edc72ab9d3b712015072705428bec0a557823",
+      "reason": "merged_pr_exact_head",
+      "pr": 320
+    },
+    {
+      "branch": "feat/hostia-free-specialist-canary-20261116",
+      "sha": "8f4f6548e909878c5c50113237c4170962f5d775",
+      "reason": "merged_pr_exact_head",
+      "pr": 441
+    },
+    {
+      "branch": "feat/mcp-2026-07-28-compat-20260813",
+      "sha": "968bc5495d02f2db22bde1bb3c139fded1e55fe4",
+      "reason": "merged_pr_exact_head",
+      "pr": 192
+    },
+    {
+      "branch": "feat/native-tool-fabric-2026-09-05",
+      "sha": "999255270649419742019590bfe614571ffa606f",
+      "reason": "merged_pr_exact_head",
+      "pr": 342
+    },
+    {
+      "branch": "feat/nova-app-write-grant-preflight-20261124",
+      "sha": "a57eb7340b8bf16cc54fd09f49ab7943392eaa0c",
+      "reason": "merged_pr_exact_head",
+      "pr": 471
+    },
+    {
+      "branch": "feat/nova-bounded-multifile-owner-gate-20261116",
+      "sha": "e150a2f756e10cd437362b5e8d849475b3102976",
+      "reason": "merged_pr_exact_head",
+      "pr": 438
+    },
+    {
+      "branch": "feat/nova-browser-local-preflight-20261113",
+      "sha": "b5655f3d04ed060d87394e46e14a12c6a34ea160",
+      "reason": "merged_pr_exact_head",
+      "pr": 409
+    },
+    {
+      "branch": "feat/nova-chat-scoped-workers-free-20261113",
+      "sha": "007cad2d85a99d4e0e323b792f368019554dd7b7",
+      "reason": "merged_pr_exact_head",
+      "pr": 412
+    },
+    {
+      "branch": "feat/nova-cloudflare-zero-credit-20261113",
+      "sha": "782f3d1ebb0d100d6c6d46eced96354b8de7c368",
+      "reason": "merged_pr_exact_head",
+      "pr": 410
+    },
+    {
+      "branch": "feat/nova-coordinator-reuse-auth-preflight-20261115",
+      "sha": "1bc95df5036e0b4d642b9983c36bd8535530271f",
+      "reason": "merged_pr_exact_head",
+      "pr": 426
+    },
+    {
+      "branch": "feat/nova-cron-authenticated-telemetry-20261116",
+      "sha": "0635b9961369c18cc010f527953dffc0d28e8a35",
+      "reason": "merged_pr_exact_head",
+      "pr": 453
+    },
+    {
+      "branch": "feat/nova-deterministic-learning-20261113",
+      "sha": "f65ff89887e64f743d0af724dabef74f9066f348",
+      "reason": "merged_pr_exact_head",
+      "pr": 407
+    },
+    {
+      "branch": "feat/nova-github-app-readiness-20261123",
+      "sha": "8f270aea499dc3cbeec0bd46fcc19d47c0fa16b9",
+      "reason": "merged_pr_exact_head",
+      "pr": 469
+    },
+    {
+      "branch": "feat/nova-github-native-owner-gate-bridge-20261115",
+      "sha": "94f894b5f09cc70160fed0198fc284f519303a25",
+      "reason": "merged_pr_exact_head",
+      "pr": 437
+    },
+    {
+      "branch": "feat/nova-history-workspace-2026-09-05",
+      "sha": "1e94f0d1f4651b03b577ae32097bf770e36dda29",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "feat/nova-history-workspace-main-v2",
+      "sha": "a388c8ed113b846628261638b6d4a3454d977d00",
+      "reason": "merged_pr_exact_head",
+      "pr": 335
+    },
+    {
+      "branch": "feat/nova-hostia-real-free-parent-child-20261116",
+      "sha": "f6e566b80c445d3c50ff0222ed34ad32f210fc31",
+      "reason": "merged_pr_exact_head",
+      "pr": 444
+    },
+    {
+      "branch": "feat/nova-owner-granted-free-inventory-cron-20261116",
+      "sha": "92aa416cfdf14872b9660d86162e165aa5d73846",
+      "reason": "merged_pr_exact_head",
+      "pr": 450
+    },
+    {
+      "branch": "feat/nova-repository-workspace-2026-09-05",
+      "sha": "5949c4b3346f6cb9332f78cb48096ef2eb67d4fe",
+      "reason": "merged_pr_exact_head",
+      "pr": 338
+    },
+    {
+      "branch": "feat/nova-tasks-current-main",
+      "sha": "2ab17d56468ba47ca980f138b3679bcc99367f30",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "feat/nova-workspace-capability-contract-20260831",
+      "sha": "2bbc7bd07eda20b497f78e475519fe04c5434d1f",
+      "reason": "merged_pr_exact_head",
+      "pr": 314
+    },
+    {
+      "branch": "feat/nova-workspace-tools-2026-09-05",
+      "sha": "bca8c469aedb0b6dba5e0786a562a3b1b30e3564",
+      "reason": "merged_pr_exact_head",
+      "pr": 336
+    },
+    {
+      "branch": "feat/nova-zero-credit-observer-20261113",
+      "sha": "32a078bc2d4ebde3a6cf78c93e9cf1fa85a4b66d",
+      "reason": "merged_pr_exact_head",
+      "pr": 406
+    },
+    {
+      "branch": "feat/operating-loop-contracts",
+      "sha": "a2b920f1462833d1119b2a12b2db405b43fb8267",
+      "reason": "merged_pr_exact_head",
+      "pr": 368
+    },
+    {
+      "branch": "feat/owner-provider-mirror-ux-20261123",
+      "sha": "d77b55de15f020dea952c8aab4a522a54613425b",
+      "reason": "merged_pr_exact_head",
+      "pr": 468
+    },
+    {
+      "branch": "feat/owner-unified-agi-certification",
+      "sha": "68f102f9b9ad93ee551b43c0f3e7ba009791f1f7",
+      "reason": "merged_pr_exact_head",
+      "pr": 241
+    },
+    {
+      "branch": "feat/serverless-free-coordinator-readiness-20261116",
+      "sha": "40b6133ca891f8e121ffdc375ccd035f1e5ac69e",
+      "reason": "merged_pr_exact_head",
+      "pr": 445
+    },
+    {
+      "branch": "feat/serverless-nova-worker-20260802",
+      "sha": "7b027befae5e5ce3346491cb39f25c532db4ec63",
+      "reason": "merged_pr_exact_head",
+      "pr": 121
+    },
+    {
+      "branch": "feat/unified-free-hostia-exact-once-20261116",
+      "sha": "393b1cb240d7fe717e01838163c8c070bee825ea",
+      "reason": "merged_pr_exact_head",
+      "pr": 443
+    },
+    {
+      "branch": "feat/unified-hocker-ux-foundation-20260801",
+      "sha": "969945378f4eea9d1bbcf247861f72a2c5a0e4ca",
+      "reason": "merged_pr_exact_head",
+      "pr": 112
+    },
+    {
+      "branch": "feat/work-session-current-main-20260918-r3",
+      "sha": "b7cb9cbf60b46932b9c8f15bbafd07277cdc83eb",
+      "reason": "merged_pr_exact_head",
+      "pr": 380
+    },
+    {
+      "branch": "feature/mcp-owner-gate-bridge-20260731",
+      "sha": "acf7264ee88d813dffdfdcd1b2bf586d91920fb3",
+      "reason": "merged_pr_exact_head",
+      "pr": 94
+    },
+    {
+      "branch": "feature/verifiable-agi-workers-schema-20260731",
+      "sha": "d36e8e981c1157e1e8a3fcbc53dc7ff533b454e9",
+      "reason": "merged_pr_exact_head",
+      "pr": 96
+    },
+    {
+      "branch": "fix/admin-helper-migration-alias-20260801",
+      "sha": "0bbcb48692cdb133dbf903021a186d24c8fba1ea",
+      "reason": "merged_pr_exact_head",
+      "pr": 108
+    },
+    {
+      "branch": "fix/agi-canon-runtime-completion-20260803",
+      "sha": "b6d392814023c3cc4d03dfc665aa39f2ce9c2783",
+      "reason": "merged_pr_exact_head",
+      "pr": 125
+    },
+    {
+      "branch": "fix/agi-certification-final-preflight-20260821",
+      "sha": "b361dea17a88604cd3b5407e40d2ded5a2ff3f82",
+      "reason": "merged_pr_exact_head",
+      "pr": 262
+    },
+    {
+      "branch": "fix/agi-certification-grader-retry",
+      "sha": "3d62a8d6e0524c0d03182e812cbd120f3057aa8d",
+      "reason": "merged_pr_exact_head",
+      "pr": 305
+    },
+    {
+      "branch": "fix/agi-eval-unified-router-20260821",
+      "sha": "71cbb9846b2cfbb8e7b734edb01e480647fb7b11",
+      "reason": "merged_pr_exact_head",
+      "pr": 266
+    },
+    {
+      "branch": "fix/agi-evidence-epistemic-preflight-20260821",
+      "sha": "e0d88b8101cba0e44c4e51cdaecd04044a36b09d",
+      "reason": "merged_pr_exact_head",
+      "pr": 270
+    },
+    {
+      "branch": "fix/agi-evidence-reported-claim-20260820",
+      "sha": "5c3f03a2baa111234da9d5167771814343af3ff3",
+      "reason": "merged_pr_exact_head",
+      "pr": 259
+    },
+    {
+      "branch": "fix/agi-evidence-semantic-grader-20260821",
+      "sha": "6e44423240313a1a740fad0a7079cb2cc378328f",
+      "reason": "merged_pr_exact_head",
+      "pr": 271
+    },
+    {
+      "branch": "fix/agi-gateway-health-automation-20260803",
+      "sha": "21288a7d30b70f8bbfcec497ba9485d0fd1f7ecf",
+      "reason": "merged_pr_exact_head",
+      "pr": 126
+    },
+    {
+      "branch": "fix/agi-grader-same-route-fallback-20260821",
+      "sha": "fdaa4217158a2acce7d42408964928802fd65cc7",
+      "reason": "merged_pr_exact_head",
+      "pr": 274
+    },
+    {
+      "branch": "fix/agi-guided-repo-isolation-20261116",
+      "sha": "33248a3245ffd968b391b4fbcd6fb86fcb680ec7",
+      "reason": "merged_pr_exact_head",
+      "pr": 455
+    },
+    {
+      "branch": "fix/agi-mission-probes-self-contained-20260821",
+      "sha": "a749aadc9b4ff904a24e1ca940ae716556af7196",
+      "reason": "merged_pr_exact_head",
+      "pr": 264
+    },
+    {
+      "branch": "fix/agi-registry-catalog-only-20260801",
+      "sha": "760ce051f6aef14d51b798491f58bdee4f278589",
+      "reason": "merged_pr_exact_head",
+      "pr": 110
+    },
+    {
+      "branch": "fix/agi-registry-rls-20260801",
+      "sha": "f6dd54a56fb010a582a5d6d800f5426e56d24f7c",
+      "reason": "merged_pr_exact_head",
+      "pr": 109
+    },
+    {
+      "branch": "fix/agi-score-v3-evidence-paraphrase-20260820",
+      "sha": "e6ebe1e3c519896baed615d45a80be2cc0a3d65b",
+      "reason": "merged_pr_exact_head",
+      "pr": 256
+    },
+    {
+      "branch": "fix/agi-transient-route-exhaustion-20260829",
+      "sha": "11832c7e20e64799b7899bfe432913ccbbccade5",
+      "reason": "merged_pr_exact_head",
+      "pr": 304
+    },
+    {
+      "branch": "fix/agi-worker-stale-backlog-parity-20261114",
+      "sha": "6da2842aa2d8b53d98a828f86e7aea0b78a774cf",
+      "reason": "merged_pr_exact_head",
+      "pr": 423
+    },
+    {
+      "branch": "fix/android-distributable-verification-20260802",
+      "sha": "463e7a721eba6258dac7eaf0c6f1d8f4b2fb3954",
+      "reason": "merged_pr_exact_head",
+      "pr": 119
+    },
+    {
+      "branch": "fix/api-invalid-project-id-status",
+      "sha": "f44303503f5b126a4a6c7f53745ceab15cebb98a",
+      "reason": "merged_pr_exact_head",
+      "pr": 326
+    },
+    {
+      "branch": "fix/audit-hardening-seed-20260801",
+      "sha": "50dcd654ee17a386a9d953bec0b0f5afc5f5255a",
+      "reason": "merged_pr_exact_head",
+      "pr": 105
+    },
+    {
+      "branch": "fix/auditoria-critica-vercel-deploy",
+      "sha": "9b01b4edcbb0b76a6633038cbb43882fca1ecfe8",
+      "reason": "merged_pr_exact_head",
+      "pr": 73
+    },
+    {
+      "branch": "fix/brace-expansion-audit-20260801",
+      "sha": "0b7e7359a37d728e1bad3e264d1838c2eb7a70bf",
+      "reason": "merged_pr_exact_head",
+      "pr": 115
+    },
+    {
+      "branch": "fix/ci-eslint-and-sql-42p13",
+      "sha": "76409ba90130da749784d752fccc25fe68d71908",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "fix/cloudflare-free-visible-response-20261113",
+      "sha": "693f4628c636ffa3654dd19d2929afd97b926878",
+      "reason": "merged_pr_exact_head",
+      "pr": 411
+    },
+    {
+      "branch": "fix/cloudflare-vercel-protection-readonly-20261113",
+      "sha": "ac5d29a8338070ca146449248e050da62cf2cac5",
+      "reason": "merged_pr_exact_head",
+      "pr": 418
+    },
+    {
+      "branch": "fix/command-logs-policy-schema-20260801",
+      "sha": "6d34a295bf8e055a3858e6d2c319e784cf4384bf",
+      "reason": "merged_pr_exact_head",
+      "pr": 106
+    },
+    {
+      "branch": "fix/commands-read-role-alignment-20260811",
+      "sha": "70a849254e0ed3eb2fd285974094e01094edf96c",
+      "reason": "merged_pr_exact_head",
+      "pr": 160
+    },
+    {
+      "branch": "fix/context-bridge-fresh-evidence-vercel-rest-20261115",
+      "sha": "9526f93e3644e975a70e3237ff672b210052c6bf",
+      "reason": "merged_pr_exact_head",
+      "pr": 427
+    },
+    {
+      "branch": "fix/context-bridge-live-readiness-20261114",
+      "sha": "d27e81c15f738d7af5b3c6b96cbba0eab3efe80d",
+      "reason": "merged_pr_exact_head",
+      "pr": 422
+    },
+    {
+      "branch": "fix/context-bridge-owner-refresh-free-pilot-isolation-20261115",
+      "sha": "31f754d96edf6a16f25382dcf5f712c85315ffee",
+      "reason": "merged_pr_exact_head",
+      "pr": 429
+    },
+    {
+      "branch": "fix/context-bridge-three-core-repos-20261115",
+      "sha": "769bc1e531261c08b75389b84ad9846610939bf1",
+      "reason": "merged_pr_exact_head",
+      "pr": 434
+    },
+    {
+      "branch": "fix/context-bridge-vercel-verifiable-rest-20261115",
+      "sha": "d07bc65cea1a17b7fd8dc61387d9d2a6db8e570c",
+      "reason": "merged_pr_exact_head",
+      "pr": 430
+    },
+    {
+      "branch": "fix/continuity-contracts-self-stable-20260819",
+      "sha": "d012fb0544c420e55b03091c7a1fff59dab372f0",
+      "reason": "merged_pr_exact_head",
+      "pr": 247
+    },
+    {
+      "branch": "fix/contract-test-reconciliation-20260918",
+      "sha": "690a7833c0724b8e604d19922e2249af8352e1e7",
+      "reason": "merged_pr_exact_head",
+      "pr": 376
+    },
+    {
+      "branch": "fix/control-panel-runtime-truth-20260802",
+      "sha": "bcc20697f6f6d60b904688956940e6611b301f6d",
+      "reason": "merged_pr_exact_head",
+      "pr": 117
+    },
+    {
+      "branch": "fix/core-migration-idempotency-20260801",
+      "sha": "49a8eac3ab3ca17eedd73fc85a6de8f2d18e8ca6",
+      "reason": "merged_pr_exact_head",
+      "pr": 102
+    },
+    {
+      "branch": "fix/critical-missing-pages-20260530",
+      "sha": "35ae9d7e0c52ad2ce3add089b589001285feff0a",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "fix/ecosystem-repository-owner-gate-20260802",
+      "sha": "1e0b172959e22150e0cb1c0c74bf44180f4d025c",
+      "reason": "merged_pr_exact_head",
+      "pr": 118
+    },
+    {
+      "branch": "fix/enable-fresh-agi-certification-cycle-20260922",
+      "sha": "98f4ecddd280402590ecbde4d6f023e67224903b",
+      "reason": "merged_pr_exact_head",
+      "pr": 390
+    },
+    {
+      "branch": "fix/enforce-private-membership-20260730",
+      "sha": "de39d6dca1a39117d6d5b555b7e9a82875b2c45e",
+      "reason": "merged_pr_exact_head",
+      "pr": 89
+    },
+    {
+      "branch": "fix/final-executor-five-repositories-20260802",
+      "sha": "3ead708d9a9e189f0bcd44781dbb803783c77909",
+      "reason": "merged_pr_exact_head",
+      "pr": 120
+    },
+    {
+      "branch": "fix/free-pilot-interpretation-safe-mobile-20261116",
+      "sha": "68ee21172ddedbeeab6c0187ebf67017f2b5865b",
+      "reason": "merged_pr_exact_head",
+      "pr": 440
+    },
+    {
+      "branch": "fix/full-hardening-20260730",
+      "sha": "08e70bf5545f11cfd9d909a4c5d07cec1c403593",
+      "reason": "merged_pr_exact_head",
+      "pr": 88
+    },
+    {
+      "branch": "fix/github-mcp-commit-read-400-20261113",
+      "sha": "e9acbd3cb0e44781ed6669a48091200b96205467",
+      "reason": "merged_pr_exact_head",
+      "pr": 414
+    },
+    {
+      "branch": "fix/jurix-owner-gate-rubric-20260821",
+      "sha": "544f430febc925776ab437d2e412578c8ed2affc",
+      "reason": "merged_pr_exact_head",
+      "pr": 275
+    },
+    {
+      "branch": "fix/live-summary-runtime-truth-2026-09-05-v2",
+      "sha": "54bd3a13768e18e0d611a7748ad106f98b44e7fb",
+      "reason": "merged_pr_exact_head",
+      "pr": 340
+    },
+    {
+      "branch": "fix/mcp-2026-param-headers-github-20261113",
+      "sha": "b26d5917a1aa3ff5a90b870967e69b7278c13873",
+      "reason": "merged_pr_exact_head",
+      "pr": 415
+    },
+    {
+      "branch": "fix/mcp-2026-routing-headers-20260813",
+      "sha": "a085fd07d97b26e9bc89b6a3ceb42c5cff6cb8c4",
+      "reason": "merged_pr_exact_head",
+      "pr": 194
+    },
+    {
+      "branch": "fix/mirror-approval-read-gate-20261113",
+      "sha": "84752be44f4a7b8e3f5b053475243603834b4d10",
+      "reason": "merged_pr_exact_head",
+      "pr": 408
+    },
+    {
+      "branch": "fix/mobile-owner-approvals-ux-20261114",
+      "sha": "35f00bd6bc1e2b6fe7c839a3b1e7b729b84c2d9d",
+      "reason": "merged_pr_exact_head",
+      "pr": 421
+    },
+    {
+      "branch": "fix/next-16.3.3-security-20260829",
+      "sha": "45f914b53a2cc1b764fe436edeab7dde0618dab6",
+      "reason": "merged_pr_exact_head",
+      "pr": 302
+    },
+    {
+      "branch": "fix/next16-node-runtime-20260819",
+      "sha": "74c512b5b382e20f212e5db7c2c269e3261cd642",
+      "reason": "merged_pr_exact_head",
+      "pr": 252
+    },
+    {
+      "branch": "fix/node-agent-readiness-source-of-truth-20261116",
+      "sha": "64210d26eb902eab1fac9d9146cbe51602f522ae",
+      "reason": "merged_pr_exact_head",
+      "pr": 456
+    },
+    {
+      "branch": "fix/node-mirror-heartbeat-liveness-20260816",
+      "sha": "4b38fafbcc3c3543b1ba8d71c609fa5af9f3d4a7",
+      "reason": "merged_pr_exact_head",
+      "pr": 224
+    },
+    {
+      "branch": "fix/node-mirror-real-node-id-20260816",
+      "sha": "3fa75e66fc1ce45f29ad55a0e0302bb40e7985a4",
+      "reason": "merged_pr_exact_head",
+      "pr": 226
+    },
+    {
+      "branch": "fix/nodes-read-role-alignment-mainf841-20260814",
+      "sha": "8550c9ddb6b871979f600404973b7cc660308cc2",
+      "reason": "merged_pr_exact_head",
+      "pr": 201
+    },
+    {
+      "branch": "fix/nova-app-bootstrap-idempotency-20261116",
+      "sha": "4abbb2dde4f040029d55ee69331e0eb03e115d4b",
+      "reason": "merged_pr_exact_head",
+      "pr": 459
+    },
+    {
+      "branch": "fix/nova-coordinator-safe-fetch-diagnostics-20261113",
+      "sha": "4d6f84b83e88921fb3b5bcea035f892dc3bdb3f8",
+      "reason": "merged_pr_exact_head",
+      "pr": 419
+    },
+    {
+      "branch": "fix/nova-delegation-real-parent-run-worker-gate-20261115",
+      "sha": "3356053e5af8ac0032005dbdff1e06ddbe68d824",
+      "reason": "merged_pr_exact_head",
+      "pr": 439
+    },
+    {
+      "branch": "fix/nova-evidence-no-inversion-20260820",
+      "sha": "23f80ce4e3d415a3c634e837f42ff6a0f36610c9",
+      "reason": "merged_pr_exact_head",
+      "pr": 258
+    },
+    {
+      "branch": "fix/nova-github-app-config-diagnostics-20261123",
+      "sha": "3fb6e4548f063005b4dfdcd924ecbad860c1179e",
+      "reason": "merged_pr_exact_head",
+      "pr": 470
+    },
+    {
+      "branch": "fix/nova-github-cert-inference-routing-20261124",
+      "sha": "a69272bf25f84c4b08e6ba22429a371b92a8d282",
+      "reason": "merged_pr_exact_head",
+      "pr": 472
+    },
+    {
+      "branch": "fix/nova-mcp-queue-lock-reuse-20261115",
+      "sha": "c33b4c452d05d902a55971a77687dbf35375147a",
+      "reason": "merged_pr_exact_head",
+      "pr": 436
+    },
+    {
+      "branch": "fix/nova-primary-runtime-and-score-20260820",
+      "sha": "bf39cf8f7b3633e1493e586179252a7aec108e94",
+      "reason": "merged_pr_exact_head",
+      "pr": 257
+    },
+    {
+      "branch": "fix/nova-runtime-readiness-evidence-20261115",
+      "sha": "1aca7f0d19bb345ac6fbd1071264a884ef95d245",
+      "reason": "merged_pr_exact_head",
+      "pr": 435
+    },
+    {
+      "branch": "fix/nova-stream-unified-research-2026-09-08",
+      "sha": "43d2a301a41468c28d6b744406e07b9c1e1d539f",
+      "reason": "merged_pr_exact_head",
+      "pr": 365
+    },
+    {
+      "branch": "fix/official-github-mcp-readonly-20261113",
+      "sha": "a7d04f1faecec410717560baecdb03559a86cdde",
+      "reason": "merged_pr_exact_head",
+      "pr": 413
+    },
+    {
+      "branch": "fix/oidc-gateway-auth-20260803",
+      "sha": "cb18ab84fd292d7cef3d049d7a5466c40d106aac",
+      "reason": "merged_pr_exact_head",
+      "pr": 124
+    },
+    {
+      "branch": "fix/owner-agi-runtime-credential-readiness-20261116",
+      "sha": "f8b941faf3eaae3c65788a2c6ef70e9c6af7ea6d",
+      "reason": "merged_pr_exact_head",
+      "pr": 458
+    },
+    {
+      "branch": "fix/owner-certification-feedback-20260819",
+      "sha": "8041aa48fd44036b87e282520030e064e8bea1ca",
+      "reason": "merged_pr_exact_head",
+      "pr": 242
+    },
+    {
+      "branch": "fix/owner-gate-execution-claim-context-20260828",
+      "sha": "979340e0e05598cabb74fafe2c9411f375a11be6",
+      "reason": "merged_pr_exact_head",
+      "pr": 286
+    },
+    {
+      "branch": "fix/owner-gate-semantic-grader-20260821",
+      "sha": "bce1f2803ea178777bfe0103981ef99008e3027b",
+      "reason": "merged_pr_exact_head",
+      "pr": 278
+    },
+    {
+      "branch": "fix/owner-ux-navigation-official-brand-20261114",
+      "sha": "a5d996a1bd7977f943c8d8724f66c996e7d9c49e",
+      "reason": "merged_pr_exact_head",
+      "pr": 420
+    },
+    {
+      "branch": "fix/production-hardening-20260731",
+      "sha": "9aa677056e90594d7b8ea7ec14f99a6ae2df66b3",
+      "reason": "merged_pr_exact_head",
+      "pr": 99
+    },
+    {
+      "branch": "fix/project-members-idempotency-20260801",
+      "sha": "93478fa7a14740da3526da10af394cda74710b5c",
+      "reason": "merged_pr_exact_head",
+      "pr": 104
+    },
+    {
+      "branch": "fix/public-topology-and-marketing-ux-20260801",
+      "sha": "c9c0b4ad1b320001f59a483d41d44b54278a08c7",
+      "reason": "merged_pr_exact_head",
+      "pr": 116
+    },
+    {
+      "branch": "fix/reconcile-nova-hosting-ui-20260921",
+      "sha": "a0854c91ca6e9ade1f00f92db223c842c1558880",
+      "reason": "merged_pr_exact_head",
+      "pr": 389
+    },
+    {
+      "branch": "fix/reconciliation-queue-orphan-semantics",
+      "sha": "bbcadad7e3f31b74c4eb69c85506b548ca4920cb",
+      "reason": "merged_pr_exact_head",
+      "pr": 325
+    },
+    {
+      "branch": "fix/recover-migration-sql-ledger-20261112",
+      "sha": "4f3d02235c05f658044fc942390e1658ad2d5725",
+      "reason": "merged_pr_exact_head",
+      "pr": 405
+    },
+    {
+      "branch": "fix/restrict-dashboard-snapshot-20260730",
+      "sha": "7c1ec992e7669bd73a70c667292d79a9bd1988d9",
+      "reason": "merged_pr_exact_head",
+      "pr": 90
+    },
+    {
+      "branch": "fix/runtime-oidc-header-20260809",
+      "sha": "a1bb7dd6268acf10b393a7113144a7c088e09efe",
+      "reason": "merged_pr_exact_head",
+      "pr": 138
+    },
+    {
+      "branch": "fix/security-rls-replay-20260801",
+      "sha": "e04da55d5680b5e85fa7d2b87a56d5be0323a02f",
+      "reason": "merged_pr_exact_head",
+      "pr": 107
+    },
+    {
+      "branch": "fix/serverless-core-health-optional-node-20261116",
+      "sha": "270d5bbd24250f157638f8e3aa9f03356bc612f1",
+      "reason": "merged_pr_exact_head",
+      "pr": 457
+    },
+    {
+      "branch": "fix/specialist-worker-provenance-proof-20261116",
+      "sha": "304f4f69712cdf1cd267b85e99b4d5f74b9d6d84",
+      "reason": "merged_pr_exact_head",
+      "pr": 442
+    },
+    {
+      "branch": "fix/supabase-key-contract",
+      "sha": "54654206db50d1cc51e375aa6dcb831e1dd24ab3",
+      "reason": "merged_pr_exact_head",
+      "pr": 324
+    },
+    {
+      "branch": "fix/supabase-migration-history-20260731",
+      "sha": "9c758ceaabb68162dfae46a94d025033cc2b4898",
+      "reason": "merged_pr_exact_head",
+      "pr": 100
+    },
+    {
+      "branch": "fix/supabase-migration-provenance-20260814",
+      "sha": "0a24a24dcad76c3f9681d9f2b89e88366427968f",
+      "reason": "merged_pr_exact_head",
+      "pr": 199
+    },
+    {
+      "branch": "fix/supabase-openai-mcp-auth-provider-boundaries-20261113",
+      "sha": "c952e79ca73bed36e674a39661872cbd84a6f4d0",
+      "reason": "merged_pr_exact_head",
+      "pr": 416
+    },
+    {
+      "branch": "fix/supabase-performance-alignment-20260801",
+      "sha": "a6a2295423c3fc72d37370b65d22385b59aa15e8",
+      "reason": "merged_pr_exact_head",
+      "pr": 111
+    },
+    {
+      "branch": "fix/supabase-version-collision-20260801",
+      "sha": "5c0c18bb83a966aa08857491a66a33d9717dfa83",
+      "reason": "merged_pr_exact_head",
+      "pr": 103
+    },
+    {
+      "branch": "fix/syntia-evidence-ui-20260821",
+      "sha": "eb0a291028e91cb8ad6af2978e60aca921481852",
+      "reason": "merged_pr_exact_head",
+      "pr": 268
+    },
+    {
+      "branch": "fix/upgrade-pdfkit-20260801",
+      "sha": "b3eab45b05407cca3423c1d4d4024c763d92ce94",
+      "reason": "merged_pr_exact_head",
+      "pr": 113
+    },
+    {
+      "branch": "fix/vercel-rest-uid-normalization-20261115",
+      "sha": "b64a52790e531c862340a9557414d34da6a78116",
+      "reason": "merged_pr_exact_head",
+      "pr": 431
+    },
+    {
+      "branch": "fix/vercel-us-west-region-20260808",
+      "sha": "01dd5943c7028202fb158d5345b8f081d5d30c97",
+      "reason": "merged_pr_exact_head",
+      "pr": 137
+    },
+    {
+      "branch": "fix/verifiable-worker-migration-syntax-20260731",
+      "sha": "6b68cd377d3e297cc84d7d20e7b653407f7d9e90",
+      "reason": "merged_pr_exact_head",
+      "pr": 98
+    },
+    {
+      "branch": "fix/work-session-owner-policy-20260918",
+      "sha": "5896c298d70b0ff028149aed6816e56dff1eab73",
+      "reason": "merged_pr_exact_head",
+      "pr": 381
+    },
+    {
+      "branch": "fix/workers-owner-triage-mobile-20261114",
+      "sha": "2df0c4332fc576e709f00e0b7d2e058fca0425d1",
+      "reason": "merged_pr_exact_head",
+      "pr": 424
+    },
+    {
+      "branch": "governance/chido-private-repos-v2-20260813",
+      "sha": "a0d6bb894e56737473209e9a8f682f62a2c4437b",
+      "reason": "merged_pr_exact_head",
+      "pr": 189
+    },
+    {
+      "branch": "hardening/hocker-one-audit-2026-04-24_225608",
+      "sha": "d8eebbf7baa7d844d86513c426e1262938594007",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "hardening/owner-api-gate-20260507_210709",
+      "sha": "1fa4f9947bc51f34e365ea9c0b8f8366c0741b82",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "hardening/private-server-guard-20260508_164654",
+      "sha": "8c0555ed10dfd1ffae913efaea5238a338bfc6d2",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "hardening/production-readiness-20260807",
+      "sha": "9cf08f223693ca0a3e08de56c2000e65688eeb14",
+      "reason": "merged_pr_exact_head",
+      "pr": 127
+    },
+    {
+      "branch": "hardening/security-definer-rpc-20260830-r2",
+      "sha": "e5000fbdfa5dddcdb52865b83ba2ddf791232dac",
+      "reason": "merged_pr_exact_head",
+      "pr": 310
+    },
+    {
+      "branch": "hardening/system-readiness-write-gate-20260508_200033",
+      "sha": "e1d97145b2bf96aac009e1089fdef62f24776e3c",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "hocker/correction-pack-20260617-211127",
+      "sha": "df2fc060fadabd733395c5adbf363e9e7195437a",
+      "reason": "merged_pr_exact_head",
+      "pr": 71
+    },
+    {
+      "branch": "hocker/design-system-v5",
+      "sha": "7e907566918d658606009befa028f0cce22e5fb8",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "hocker/design-system-v5-primitives",
+      "sha": "ed83176e3003d9132ee7f169476a8df4c43bda2d",
+      "reason": "merged_pr_exact_head",
+      "pr": 85
+    },
+    {
+      "branch": "hocker/fusion-helpers",
+      "sha": "39417edb2c7b6cbf4a61cbc2e8351e926a471ca8",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "hocker/public-ui-alignment-v4",
+      "sha": "cb9e73e5f33a560c6d543467662370e302a33b44",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "maintenance/actions-gradle-991-20261112",
+      "sha": "8302b92091971445946dbf8f8310af0a7751b120",
+      "reason": "merged_pr_exact_head",
+      "pr": 402
+    },
+    {
+      "branch": "maintenance/retire-cloudflare-placeholder-main-android-qa-20261112",
+      "sha": "e00a5f7c86a95eb535bd87cc05722239aa75011f",
+      "reason": "merged_pr_exact_head",
+      "pr": 403
+    },
+    {
+      "branch": "noop",
+      "sha": "259185f1d3d81abcf63b10630bf743b1fa8f682d",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "nova/12-6h4-ux-agi16",
+      "sha": "4706a19f8567d2043258f73b9c41a2ee1ceb9229",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "nova/app-shell-seo-cleanup-127l2a",
+      "sha": "5f93eef238beadf60df03f5ec63651b0f1fe039a",
+      "reason": "merged_pr_exact_head",
+      "pr": 26
+    },
+    {
+      "branch": "nova/capabilities-contract-127e",
+      "sha": "bdacbf87f1707fdc0219b15d3d7aa79d5604ffa5",
+      "reason": "merged_pr_exact_head",
+      "pr": 10
+    },
+    {
+      "branch": "nova/chat-action-drafts-127j1",
+      "sha": "665f21b8f7ce11ddb56ce20f551375e66dbf9014",
+      "reason": "merged_pr_exact_head",
+      "pr": 18
+    },
+    {
+      "branch": "nova/chat-action-drafts-local-response-127j1a",
+      "sha": "fe16b105c41512935cb9d5c051a07dfb621b4239",
+      "reason": "merged_pr_exact_head",
+      "pr": 19
+    },
+    {
+      "branch": "nova/chat-capabilities-compact-127e2",
+      "sha": "45f5157e8ae181984a66606250bb2137060252b9",
+      "reason": "merged_pr_exact_head",
+      "pr": 11
+    },
+    {
+      "branch": "nova/chat-guided-github-execution-127k2b",
+      "sha": "a570821707845dacf762f79373d7553a2a6fa01d",
+      "reason": "merged_pr_exact_head",
+      "pr": 22
+    },
+    {
+      "branch": "nova/chat-production-gate-127c",
+      "sha": "0fb32dfdd7c79e929ea0cc10622df84ae349d765",
+      "reason": "merged_pr_exact_head",
+      "pr": 8
+    },
+    {
+      "branch": "nova/clean-topology-headers-127l2cA1",
+      "sha": "19f50479fff09bf5b988e82f2df1fdcd7ebc9583",
+      "reason": "merged_pr_exact_head",
+      "pr": 29
+    },
+    {
+      "branch": "nova/context-pack-127c-sync",
+      "sha": "d6dc4d6bf256be1b513c160dba38609fc7207183",
+      "reason": "merged_pr_exact_head",
+      "pr": 9
+    },
+    {
+      "branch": "nova/context-trace-cleanup-127l2cA1c",
+      "sha": "4f9c026169a8d7226bca4044a53d6753e11c776a",
+      "reason": "merged_pr_exact_head",
+      "pr": 31
+    },
+    {
+      "branch": "nova/diagnostics-provider-router-127l2cB",
+      "sha": "921d8025be6ab207e58d4911f095c451ed95cf75",
+      "reason": "merged_pr_exact_head",
+      "pr": 32
+    },
+    {
+      "branch": "nova/github-action-materializer-127k2a",
+      "sha": "d5194c8f141fe8c2a10f3239c73529b14134528e",
+      "reason": "merged_pr_exact_head",
+      "pr": 21
+    },
+    {
+      "branch": "nova/local-capability-self-answer-127e2b",
+      "sha": "45b3d8c546d59c60ae6fea6a026af0aef416303c",
+      "reason": "merged_pr_exact_head",
+      "pr": 12
+    },
+    {
+      "branch": "nova/memory-review-ui-hardening-127h1",
+      "sha": "2882afe89bac09dc3f6a7e31c04e2b21243ff84a",
+      "reason": "merged_pr_exact_head",
+      "pr": 16
+    },
+    {
+      "branch": "nova/memory-rollback-audit-127i1",
+      "sha": "7abee83b85fe9640c734278622e07d3bab036d9b",
+      "reason": "merged_pr_exact_head",
+      "pr": 17
+    },
+    {
+      "branch": "nova/memory-write-gate-127g1",
+      "sha": "2984dc7a0b9583cea2ac29d6df6abbc44078156e",
+      "reason": "merged_pr_exact_head",
+      "pr": 15
+    },
+    {
+      "branch": "nova/minimal-upstream-runtime-127e2c",
+      "sha": "77346389fc2394c60f38d9a6e4e7b3eaca7d8e7b",
+      "reason": "merged_pr_exact_head",
+      "pr": 13
+    },
+    {
+      "branch": "nova/nova-always-on-awareness-sync-127m2",
+      "sha": "97bcce41a88cf6d2c6d130384b6a7cfff07e95c0",
+      "reason": "merged_pr_exact_head",
+      "pr": 33
+    },
+    {
+      "branch": "nova/nova-chat-ux-foundation-127kux1",
+      "sha": "7a2214fa3e3edc9d2406bdd52f06daee70f2a1f7",
+      "reason": "merged_pr_exact_head",
+      "pr": 20
+    },
+    {
+      "branch": "nova/phase13-2c-a-product-foundation",
+      "sha": "4dac479590d455842cc541ab667a1ecb1b4fa850",
+      "reason": "merged_pr_exact_head",
+      "pr": 44
+    },
+    {
+      "branch": "nova/phase13-2c-b-visual-human-copy",
+      "sha": "6ca92debc58fedfecce21737da4afa5471278b2f",
+      "reason": "merged_pr_exact_head",
+      "pr": 45
+    },
+    {
+      "branch": "nova/phase13-2c-c-owner-shell-base",
+      "sha": "53a18c886ffb056f05d05686bb6aa42074d597c8",
+      "reason": "merged_pr_exact_head",
+      "pr": 46
+    },
+    {
+      "branch": "nova/phase13-2c-d-live-actions-evidence",
+      "sha": "ced3632735314b2202d9df17a10cc139972602d6",
+      "reason": "merged_pr_exact_head",
+      "pr": 47
+    },
+    {
+      "branch": "nova/phase13-2c-e-owner-nova-bridge",
+      "sha": "2afc8fd2d8d94d0be64034079801d7df3dd535eb",
+      "reason": "merged_pr_exact_head",
+      "pr": 48
+    },
+    {
+      "branch": "nova/phase13-2c-f-owner-live-summary",
+      "sha": "b12c5aa66370d6f0a6b6f3d4246da81749d20b57",
+      "reason": "merged_pr_exact_head",
+      "pr": 49
+    },
+    {
+      "branch": "nova/phase13-2c-g-owner-route-hardening",
+      "sha": "dfc235b2e48e3b860edca3487002f18fb81bd689",
+      "reason": "merged_pr_exact_head",
+      "pr": 50
+    },
+    {
+      "branch": "nova/phase13-2c-h-a-owner-gate-schema-audit",
+      "sha": "e742f258a9362f6a2f09dd20841793800abf4042",
+      "reason": "merged_pr_exact_head",
+      "pr": 51
+    },
+    {
+      "branch": "nova/phase13-2c-h-b-nova-inline-approval",
+      "sha": "1d39f468db04e8bf5e58f54d67e4f9c22dc4770e",
+      "reason": "merged_pr_exact_head",
+      "pr": 52
+    },
+    {
+      "branch": "nova/phase13-2c-h-c-inline-execute-approved",
+      "sha": "6b6bfc2b1e4773f97f60ac566f623551d96ffa06",
+      "reason": "merged_pr_exact_head",
+      "pr": 53
+    },
+    {
+      "branch": "nova/phase13-2c-h-d-inline-result-evidence",
+      "sha": "25377a53b031c3d99d9f8b45041bf3082e620131",
+      "reason": "merged_pr_exact_head",
+      "pr": 54
+    },
+    {
+      "branch": "nova/phase13-2c-h-e-a-rollback-audit",
+      "sha": "04151d03cdc75f5b694ce73c321d58824dd6e3c3",
+      "reason": "merged_pr_exact_head",
+      "pr": 55
+    },
+    {
+      "branch": "nova/phase13-2c-h-e-b-rollback-preview",
+      "sha": "73ec70259fe4ec19c771c3ca685a60b5057d3170",
+      "reason": "merged_pr_exact_head",
+      "pr": 56
+    },
+    {
+      "branch": "nova/phase13-2c-h-f-a-nova-inline-flow-smoke",
+      "sha": "324086a45f6301ae0eaa7be529e7785ab2c848cf",
+      "reason": "merged_pr_exact_head",
+      "pr": 57
+    },
+    {
+      "branch": "nova/phase13-2c-h-f-b-live-route-api-smoke",
+      "sha": "61e60e37fa95d32178dbd9e5866cbf37be2e91c3",
+      "reason": "merged_pr_exact_head",
+      "pr": 58
+    },
+    {
+      "branch": "nova/phase13-2c-h-f-c-owner-api-auth-audit",
+      "sha": "ee9d36d78d0ecca9c37a4f340b6a68663880a1fb",
+      "reason": "merged_pr_exact_head",
+      "pr": 59
+    },
+    {
+      "branch": "nova/phase13-2c-h-f-d-owner-auth-diagnostic",
+      "sha": "0cace075ec8959ed32d571fa47c4fc49a3cdea77",
+      "reason": "merged_pr_exact_head",
+      "pr": 60
+    },
+    {
+      "branch": "nova/phase13-2c-i-a-nova-voice-fusion",
+      "sha": "6566d9c9cd0771af8373fa4526f8376cd4dbb172",
+      "reason": "merged_pr_exact_head",
+      "pr": 61
+    },
+    {
+      "branch": "nova/phase13-2c-i-b-connect-2c-registries",
+      "sha": "16a7597c24a357bc8485d62d1e06525205bca2bc",
+      "reason": "merged_pr_exact_head",
+      "pr": 62
+    },
+    {
+      "branch": "nova/phase13-2c-i-c-fuse-novachat-tools",
+      "sha": "d835a76b3577d35e4b08b6bd335d08f1f9cf3a41",
+      "reason": "merged_pr_exact_head",
+      "pr": 63
+    },
+    {
+      "branch": "nova/phase13-2c-i-c2-ui-legacy-value-fusion",
+      "sha": "ec2edde17900ab4a5e9c9fca179543ca9c34f025",
+      "reason": "merged_pr_exact_head",
+      "pr": 64
+    },
+    {
+      "branch": "nova/phase13-2c-i-c3a-auth-export-audit",
+      "sha": "53d095a4d20c08243d5e5bf06992e11fb86d80ae",
+      "reason": "merged_pr_exact_head",
+      "pr": 65
+    },
+    {
+      "branch": "nova/phase13-2c-i-c3b-authbox-login-fusion",
+      "sha": "ceb30be30ead233b082294492179fe29707bb7b6",
+      "reason": "merged_pr_exact_head",
+      "pr": 66
+    },
+    {
+      "branch": "nova/phase13-2c-i-c3c-evidence-export-server-only",
+      "sha": "b0891dadc796a92246dad0abc107ee2a2b180084",
+      "reason": "merged_pr_exact_head",
+      "pr": 67
+    },
+    {
+      "branch": "nova/phase13-2c-i-d-archive-legacy-after-full-fusion",
+      "sha": "a3417b36bea960fe4ee95b12fac1f79ebf91a378",
+      "reason": "merged_pr_exact_head",
+      "pr": 68
+    },
+    {
+      "branch": "nova/phase13-2c-i-e-post-archive-cleanup-audit",
+      "sha": "ef71d17ce442cf5431e5703f9f97feb812271997",
+      "reason": "merged_pr_exact_head",
+      "pr": 69
+    },
+    {
+      "branch": "nova/phase13-2c-i-f-second-archive-candidate-audit",
+      "sha": "4ec45f3c25e6680172d836d801b0d5bbf9a5d0ce",
+      "reason": "merged_pr_exact_head",
+      "pr": 70
+    },
+    {
+      "branch": "nova/phase13-fixa1-nova-command-center",
+      "sha": "e025f197b2413ad6ff9a0d486f6720937903539d",
+      "reason": "merged_pr_exact_head",
+      "pr": 43
+    },
+    {
+      "branch": "nova/private-noindex-headers-127l1b",
+      "sha": "e99d953b39d8127c3137a25b774c06ffe9449c9e",
+      "reason": "merged_pr_exact_head",
+      "pr": 25
+    },
+    {
+      "branch": "nova/provider-orchestrator-inventory-127l2cA",
+      "sha": "e74747ebf053a51a7ce13123ca7e704cede60be4",
+      "reason": "merged_pr_exact_head",
+      "pr": 28
+    },
+    {
+      "branch": "nova/public-header-config-fix-127l2cA1b",
+      "sha": "e94656b2664a8042b154b9bb34955276ccd89bf4",
+      "reason": "merged_pr_exact_head",
+      "pr": 30
+    },
+    {
+      "branch": "nova/public-private-seo-pwa-127l1",
+      "sha": "a922c4be39911421b53fbc47070f85f5bd82e835",
+      "reason": "merged_pr_exact_head",
+      "pr": 24
+    },
+    {
+      "branch": "nova/pwa-header-lighthouse-diagnostics-127l2b3",
+      "sha": "bdf0357bee95160d56fab20a89ae99345215d57d",
+      "reason": "merged_pr_exact_head",
+      "pr": 27
+    },
+    {
+      "branch": "nova/queue-integration-dry-smoke-127z1d",
+      "sha": "ee64fd13424b851a593cb4488b27b8602e02530e",
+      "reason": "merged_pr_exact_head",
+      "pr": 37
+    },
+    {
+      "branch": "nova/real-github-write-sandbox-evidence-127z1f",
+      "sha": "44ccde95b7c25565f5c9bb34dfd18c96e7ebd5a1",
+      "reason": "merged_pr_exact_head",
+      "pr": 41
+    },
+    {
+      "branch": "nova/real-write-rollback-drill-127z1g",
+      "sha": "7c8be5ecdd92b6d02d676d4ae3b16f354a7e17c1",
+      "reason": "merged_pr_exact_head",
+      "pr": 42
+    },
+    {
+      "branch": "nova/smoke-test",
+      "sha": "21fe622d98c3f5d53c9a0e9baf1d14232779bbfc",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "nova/sql-idempotent-github-worker-127z1a",
+      "sha": "5d02b97d34a5bd6490b666e5e85bc7a22b2a1b5f",
+      "reason": "merged_pr_exact_head",
+      "pr": 34
+    },
+    {
+      "branch": "nova/supabase-schema-verified-127z1b",
+      "sha": "3bf37a4edbc81cea7f930ae349fb23e1d16b6048",
+      "reason": "merged_pr_exact_head",
+      "pr": 35
+    },
+    {
+      "branch": "nova/syntia-operational-memory-127f1",
+      "sha": "96126d087d486f05c7d25627b6c291d65192f18a",
+      "reason": "merged_pr_exact_head",
+      "pr": 14
+    },
+    {
+      "branch": "nova/ux-polish-evidence-view-127k2c",
+      "sha": "3be32d8fc42e2f1484f4bc947ccefd18c5e0bb6c",
+      "reason": "merged_pr_exact_head",
+      "pr": 23
+    },
+    {
+      "branch": "nova/worker-dry-smoke-127z1c",
+      "sha": "28db59b61bc42c30a8799bb853e38b907d524f71",
+      "reason": "merged_pr_exact_head",
+      "pr": 36
+    },
+    {
+      "branch": "nova/worker-mock-execution-127z1eb",
+      "sha": "68aab89096e93078b96112aa5d76a777b2653fe1",
+      "reason": "merged_pr_exact_head",
+      "pr": 39
+    },
+    {
+      "branch": "nova/worker-mocked-github-boundary-127z1e",
+      "sha": "66f6f8346c0f1c5a08e11fa3afd883413cdd5f84",
+      "reason": "merged_pr_exact_head",
+      "pr": 38
+    },
+    {
+      "branch": "nova/write-gate-test",
+      "sha": "73c1b096d4cedf33e80a91440426d5c2dc027c83",
+      "reason": "merged_pr_exact_head",
+      "pr": 7
+    },
+    {
+      "branch": "ops/core-integration-ready-20260816",
+      "sha": "22fd5c04ed52dcfa7fcdb0141da059b4224389aa",
+      "reason": "merged_pr_exact_head",
+      "pr": 216
+    },
+    {
+      "branch": "ops/core-security-closure-20260816",
+      "sha": "133f720b501c7850c74199b15017c512dc13aca7",
+      "reason": "merged_pr_exact_head",
+      "pr": 217
+    },
+    {
+      "branch": "ops/record-supabase-remote-hotfix-20260508",
+      "sha": "93a2cef7a97db4f6af94bcb721dd609339a4f336",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "ops/remote-baseline-snapshot-20260509_112357",
+      "sha": "4b8f4f47d49e1a9061c7eb6d6a87143146852089",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "ops/revert-accidental-plan-docs-20260916",
+      "sha": "84da009cb8bf929968ed2960510394d246ac8504",
+      "reason": "merged_pr_exact_head",
+      "pr": 373
+    },
+    {
+      "branch": "ops/supabase-baseline-adoption-20260509_041537",
+      "sha": "239758aaacb0be8a9aaff56ecf5b84936a2effcd",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "ops/supabase-migration-ledger-20260816",
+      "sha": "3ec601e373adec8c31711239f8ecd4214f1d84f9",
+      "reason": "merged_pr_exact_head",
+      "pr": 218
+    },
+    {
+      "branch": "ops/supabase-migration-ledger-final-20260816",
+      "sha": "25764735938491483453420d57fa1ff020bec238",
+      "reason": "merged_pr_exact_head",
+      "pr": 219
+    },
+    {
+      "branch": "perf/agi-canonical-fk-indexes-20260816",
+      "sha": "1645a22a9d6c2240948e8de300ef89efeeaee94f",
+      "reason": "merged_pr_exact_head",
+      "pr": 227
+    },
+    {
+      "branch": "phase11/live-data-summary",
+      "sha": "b2d177a0bfafa925aaae0686c3f44f71cf381641",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "phase12/agent-live-bridge",
+      "sha": "0ce80df44495ed0b946df11c56cb81e7318c2ed9",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "please-stop",
+      "sha": "259185f1d3d81abcf63b10630bf743b1fa8f682d",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "pwa/safe-update-lifecycle-v3-20260813",
+      "sha": "195cba90e22c50b5d2088d71f60e4dbfccf5b10a",
+      "reason": "merged_pr_exact_head",
+      "pr": 193
+    },
+    {
+      "branch": "security/agi-backend-access-contract-20260814",
+      "sha": "4a7e97779d5aa58af3abec4d040a2ad440f28609",
+      "reason": "merged_pr_exact_head",
+      "pr": 195
+    },
+    {
+      "branch": "security/agi-canon-view-invoker-20260810",
+      "sha": "cec596a32492f0b5bd5859c34bb4b206bec89c08",
+      "reason": "merged_pr_exact_head",
+      "pr": 140
+    },
+    {
+      "branch": "security/backend-only-explicit-deny-20260816",
+      "sha": "4850a9d8d6fa383d8ea2a65cd01cacdc44138d34",
+      "reason": "merged_pr_exact_head",
+      "pr": 220
+    },
+    {
+      "branch": "security/chido-admin-owner-only-20260811",
+      "sha": "fad72ca143a7c22bce4a0d5404ada1f4784f46a6",
+      "reason": "merged_pr_exact_head",
+      "pr": 161
+    },
+    {
+      "branch": "security/chido-owner-mfa-stepup-20260811",
+      "sha": "5a244a89263a4b0fa319d0763633e5196fc48681",
+      "reason": "merged_pr_exact_head",
+      "pr": 162
+    },
+    {
+      "branch": "security/context-bridge-owner-aal2-20260811",
+      "sha": "f812da807a768a314e3e356df465fd4f2030f699",
+      "reason": "merged_pr_exact_head",
+      "pr": 170
+    },
+    {
+      "branch": "security/dependency-remediation-20261112",
+      "sha": "7ef94c3ca0e8d139c3b92b91c8b08b4b790c9a69",
+      "reason": "merged_pr_exact_head",
+      "pr": 401
+    },
+    {
+      "branch": "security/hide-internal-views-20260730",
+      "sha": "00061e20fc1c86ec45426ca1d049451a5050ddcb",
+      "reason": "merged_pr_exact_head",
+      "pr": 93
+    },
+    {
+      "branch": "security/high-impact-owner-aal2-20260811",
+      "sha": "6a76642025d110d290cc0c7c37d79c197843f0e7",
+      "reason": "merged_pr_exact_head",
+      "pr": 164
+    },
+    {
+      "branch": "security/hocker-ads-client-context-v2-20260813",
+      "sha": "8e38b591f5bfc70e2c2ff4e21d9cc4595242ee5c",
+      "reason": "merged_pr_exact_head",
+      "pr": 187
+    },
+    {
+      "branch": "security/memory-publication-owner-aal2-20260811",
+      "sha": "282f9e1ec0bffdd37921dba94116030c1a77c089",
+      "reason": "merged_pr_exact_head",
+      "pr": 163
+    },
+    {
+      "branch": "security/nanoid-3-3-18-20260813",
+      "sha": "0978f8aecdf2dde4babc1dcf5bcafc6084172c3c",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "security/owner-gate-audit-proof-20260810",
+      "sha": "b44b0297897438dfa4c09eb66d83298f125e4a3c",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "security/project-members-owner-admin-hardening-20260816",
+      "sha": "8da74eaf759c935926594dad21d301a2128f3da8",
+      "reason": "merged_pr_exact_head",
+      "pr": 221
+    },
+    {
+      "branch": "security/punto-readonly-governance-20261112",
+      "sha": "e89655236d79ffb1b2ac19cfdd6fdf8d61e36776",
+      "reason": "merged_pr_exact_head",
+      "pr": 404
+    },
+    {
+      "branch": "security/remove-client-owner-key-chido-20260811",
+      "sha": "d2372ab4c9178f1b2fc5638136495e206b0ed271",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "security/supabase-advisor-contracts-20260816",
+      "sha": "e69a21a1e6138cb0c61a0cd0f2b341ef44f6ac9f",
+      "reason": "merged_pr_exact_head",
+      "pr": 228
+    },
+    {
+      "branch": "stabilize/nanoid-3-3-18-20260813",
+      "sha": "c584b69b64b99d97387045074f921c73b2baf21b",
+      "reason": "merged_pr_exact_head",
+      "pr": 186
+    },
+    {
+      "branch": "stabilize/shell-navigation-20260813",
+      "sha": "30d3ed1975880d74d0def0158d76d36ff1dd06e2",
+      "reason": "merged_pr_exact_head",
+      "pr": 178
+    },
+    {
+      "branch": "stabilize/system-status-auth-20260813",
+      "sha": "24c252873ec9f463b2a8b7539c58987f10dd6443",
+      "reason": "merged_pr_exact_head",
+      "pr": 176
+    },
+    {
+      "branch": "stop-creating-branches",
+      "sha": "259185f1d3d81abcf63b10630bf743b1fa8f682d",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "test/continuity-semantic-contracts-20260819",
+      "sha": "e1014f3d2227a378fb827de1ca127c292bf470c9",
+      "reason": "merged_pr_exact_head",
+      "pr": 249
+    },
+    {
+      "branch": "test/recovery-snapshot-semantics-20260816",
+      "sha": "012c48bb01e03546ec7bbfe19f076761477bca8a",
+      "reason": "merged_pr_exact_head",
+      "pr": 225
+    },
+    {
+      "branch": "tmp-do-not-use",
+      "sha": "3de9faed0c7114864dd6062337aeffbc1946c74d",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "tmp/should-not-create",
+      "sha": "259185f1d3d81abcf63b10630bf743b1fa8f682d",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "ux/hocker-one-cleanup-v2",
+      "sha": "2f0d5ec6347dddae5e9d39b30e84da2f33d1e432",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "ux/hocker-one-premium-v3",
+      "sha": "5f17eac635729df35983bbafcc5a52f8381bb2ab",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "ux/hocker-one-premium-v31",
+      "sha": "2df4b9a72c6071ba1e1c0f8ec78cb94ba77be238",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "ux/operations-discovery-20260731",
+      "sha": "2310723e11db531d3602ad1bb6119c2859a85837",
+      "reason": "merged_pr_exact_head",
+      "pr": 95
+    },
+    {
+      "branch": "ux/tools-command-center-20260730",
+      "sha": "9c1572a1133892a5cdb25fd0f60f32c3c1c9bdd2",
+      "reason": "merged_pr_exact_head",
+      "pr": 92
+    },
+    {
+      "branch": "ux/verifiable-workers-console-20260731",
+      "sha": "363cbaafa2acb8b49a854829d08ed1dfed0ef109",
+      "reason": "merged_pr_exact_head",
+      "pr": 97
+    },
+    {
+      "branch": "vercel/install-and-configure-vercel-w-4limp6",
+      "sha": "e94fabd79e3753f0623a7b438a99094f69e8a6b5",
+      "reason": "merged_pr_exact_head",
+      "pr": 72
+    },
+    {
+      "branch": "work/p0-provider-independent-agi-memory-20260816",
+      "sha": "a8b736940900dd78c79097a8bb9f4f7808c60f7c",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "x",
+      "sha": "259185f1d3d81abcf63b10630bf743b1fa8f682d",
+      "reason": "ancestor_of_main"
+    },
+    {
+      "branch": "y",
+      "sha": "259185f1d3d81abcf63b10630bf743b1fa8f682d",
+      "reason": "ancestor_of_main"
+    }
+  ]
+}

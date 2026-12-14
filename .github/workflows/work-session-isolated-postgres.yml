@@ -1,0 +1,56 @@
+name: Work Session isolated PostgreSQL
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tests/fixtures/work-session-performance/**'
+      - '.github/workflows/work-session-isolated-postgres.yml'
+permissions:
+  contents: read
+concurrency:
+  group: work-session-isolated-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validate:
+    name: PostgreSQL 17.6 isolated work-session contract
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_DB: hocker_validation
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hocker_validation"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify baseline and candidate SQL twice
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          dir=tests/fixtures/work-session-performance
+          sql() {
+            docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d hocker_validation < "$1"
+          }
+          sql "$dir/baseline.sql"
+          sql "$dir/verify-rls.sql"
+          # The original baseline must fail the new index contract (RED).
+          if sql "$dir/verify-indexes.sql"; then
+            echo "Unexpected baseline GREEN" >&2
+            exit 1
+          fi
+          sql "$dir/candidate.sql"
+          sql "$dir/verify-indexes.sql"
+          sql "$dir/verify-rls.sql"
+          sql "$dir/candidate.sql"
+          sql "$dir/verify-indexes.sql"
+          sql "$dir/verify-rls.sql"

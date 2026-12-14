@@ -13,6 +13,14 @@ test("continuity reconciler is read-only toward GitHub and writes normalized che
   assert.match(code, /github\.ecosystem/);
   assert.match(code, /supabase\.agi-evidence/);
   assert.match(code, /vercel\.hocker-one-runtime/);
+  assert.match(code, /listVercelDeployments/);
+  assert.match(code, /HOCKER_ONE_VERCEL_PROJECT_ID/);
+  assert.match(code, /latestProduction\.state !== "READY"/);
+  assert.match(code, /gitRef !== "main"/);
+  assert.match(code, /main\.object\?\.sha/);
+  assert.match(code, /sha !== expectedMainSha/);
+  assert.match(code, /observed_at: new Date\(\)\.toISOString\(\)/);
+  assert.match(code, /observed_at: observedAt/);
   assert.doesNotMatch(code, /method:\s*["'](?:POST|PUT|PATCH|DELETE)["']/i);
 });
 
@@ -33,10 +41,16 @@ test("Vercel continuity backstop stays compatible with once-daily Hobby cron", a
   assert.equal(continuity.schedule, "17 8 * * *");
 });
 
-test("general CI does not spend a full run on Markdown-only changes", async () => {
+test("required CI check reports on Markdown-only changes without running the full suite", async () => {
   const workflow = await source(".github/workflows/ci.yml");
-  assert.match(workflow, /paths-ignore:/);
-  assert.match(workflow, /"\*\*\/\*\.md"/);
+  assert.doesNotMatch(workflow, /paths-ignore:/);
+  assert.match(workflow, /name: Verify Hocker ONE/);
+  assert.match(workflow, /git diff --name-only -z --no-renames/);
+  assert.match(workflow, /if \[\[ "\$path" != \*\.md \]\]/);
+  assert.match(workflow, /name: Check documentation diff\n\s+if: steps\.scope\.outputs\.full_suite == 'false'/);
+  for (const step of ["Setup Node 22", "Install dependencies", "Regression tests", "Typecheck", "Lint", "Build", "Full dependency audit"]) {
+    assert.match(workflow, new RegExp(`name: ${step}\\n\\s+if: steps\\.scope\\.outputs\\.full_suite == 'true'`));
+  }
 });
 
 test("backend-only Hocker One and NOVA tables get explicit deny policies without new grants", async () => {
@@ -165,4 +179,34 @@ test("live summary does not claim the dedicated NOVA runtime is live before cert
   const live = await source("src/lib/hocker-live-summary.ts");
   assert.match(live, /runtime dedicado nova\.agi permanece sin certificación live/i);
   assert.doesNotMatch(live, /NOVA está viva y responde desde Railway/i);
+});
+
+
+test("Vercel checkpoint freshness comes from existing REST credentials and exact current main", async () => {
+  const code = await source("src/lib/project-continuity.ts");
+  const executor = await source("src/lib/vercel-runtime-executor.ts");
+  assert.match(executor, /VERCEL_TOKEN/);
+  assert.match(executor, /VERCEL_TEAM_ID/);
+  assert.match(code, /readVercelProductionEvidence/);
+  assert.match(code, /target: "production"/);
+  assert.match(executor, /query\.set\("target", input\.target\)/);
+  assert.match(code, /row\) => row\.target === "production"/);
+  assert.match(code, /\/repos\/HockerAGI\/hocker\.one\/git\/ref\/heads\/main/);
+  assert.match(code, /status: verified \? "verified" : "partial"/);
+  assert.match(code, /vercel_production_rest_verification_unavailable/);
+  assert.doesNotMatch(code, /VERCEL_TOKEN\s*=/);
+});
+
+test("continuity focuses PR tracking on exactly the three HOCKER core repos", async () => {
+  const code = await source("src/lib/project-continuity.ts");
+  const declaration = code.match(/const FOCUS_REPOSITORIES = new Set\(\[([^\]]+)\]\);/);
+  assert.ok(declaration, "explicit core repo allowlist must exist");
+  const repositories = [...declaration[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(repositories.sort(), [
+    "hocker-node-agent",
+    "hocker.one",
+    "nova.agi",
+  ]);
+  assert.match(code, /\.filter\(\(repo\) => FOCUS_REPOSITORIES\.has\(repo\.name\)\)/);
+  assert.match(code, /const pulls = await listOpenPulls\(owner, repo\.name\)/);
 });

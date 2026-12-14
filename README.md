@@ -11,6 +11,7 @@ Hocker One es el **control plane privado y gobernado** del ecosistema HOCKER. Ce
 - **Owner Gate:** acciones materiales, relajación de safeguards y certificación crítica permanecen protegidas. `allow_actions=false` es el baseline de las 16 AGIs.
 - **Native Tool Fabric:** las capacidades MCP llegan al modelo como native function tools; NOVA descubre herramientas y AGIs por capability/contexto sin selección manual ordinaria.
 - **AGI federation:** NOVA puede delegar a AGIs especialistas mediante la cola canónica de tareas/runs, con lineage y límites; SYNTIA reutiliza el Learning Extractor/Memory Mirror para conocimiento selectivo.
+- **Web Research:** el runtime admite búsqueda nativa del proveedor y citas normalizadas cuando hay una ruta autorizada y configurada. El modo `AGI_ZERO_CREDIT_ONLY` la rechaza; código presente no demuestra un proveedor vivo.
 - **Dynamic MCP:** futuros providers pueden entrar por manifest gobernado y HTTPS allowlist sin crear otro registry.
 - **Operating Loop:** Work Session, Research, Candidate y Approval son una envoltura de orquestación sobre stores/gates existentes; no crean una segunda autoridad.
 - **Proveedores:** Gateway, modelos y conectores son reemplazables; provider/model son telemetría, no identidad pública ni autorización.
@@ -64,7 +65,7 @@ CI usa instalación reproducible y ejecuta esos gates de forma secuencial. Los w
 - No confundir adapter/configuración con conexión verificada.
 - No ampliar grants/RLS para silenciar Supabase Advisor.
 - Un `unused_index` de Advisor es una señal de investigación; no implica `DROP INDEX` automático.
-- Leaked Password Protection permanece como provider gate hasta que exista evidencia de configuración activa.
+- Leaked Password Protection sigue desactivada y visible como limitación del plan Supabase Free; no se considera corregida ni se oculta el riesgo. Reabrir su activación si cambia el plan o el alcance de seguridad.
 
 ## Continuidad
 
@@ -72,10 +73,11 @@ Orden recomendado para recuperar contexto:
 
 1. `AGENTS.md`
 2. `docs/operations/INDEX.md`
-3. `docs/operations/HANDOFF_2026-09-05-R2.md`
-4. `docs/operations/LAST_KNOWN_STATE.md`
-5. `docs/operations/PLATFORM_CLOSURE_2026-08-19.md`
-6. reconsultar GitHub, Vercel y Supabase antes de mutar.
+3. [Issue #306](https://github.com/HockerAGI/hocker.one/issues/306) para el estado E2E actual.
+4. `docs/operations/LIVE_RECONCILIATION_2026-12-01.md` y `docs/operations/LAST_KNOWN_STATE.md` como cortes fechados.
+5. reconsultar GitHub, Vercel, Supabase y proveedores mutables antes de actuar.
+
+El handoff de septiembre y los cierres de agosto son evidencia histórica, no punteros de producción actual.
 
 La jerarquía de verdad es: **producción/configuración y evidencia conectada > `main`/migraciones > contratos ejecutables > documentación canónica > visión/historia**.
 

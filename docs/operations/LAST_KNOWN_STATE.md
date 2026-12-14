@@ -1,24 +1,28 @@
 # HOCKER — Last Known State
 
 Status: **ACTIVE RECOVERY CARD — REQUERY MUTABLE FACTS BEFORE ACTION**
-Evidence cut: **2026-09-13 16:41 UTC-07:00**
+Evidence cut: **2026-11-18 (verified GitHub/Vercel snapshot; re-query mutable facts)**
 Scope: **Hocker One + NOVA + canonical AGI Core**.
 
-Live operational source: `docs/operations/HANDOFF_2026-09-05-R2.md`.
-Current production-readiness gate: `docs/operations/PLATFORM_CLOSURE_2026-08-30.md`.
-Historical sources remain preserved for audit and are not live pointers.
+**Newer audit cut:** `LIVE_RECONCILIATION_2026-12-01.md`. The November 18 pointers below are preserved as a dated release snapshot, not today's provider state. In particular, Production GitHub App and `VERCEL_TOKEN` metadata, main/deployment SHA, branch inventory and current Advisor state have changed; use the newer cut and re-query providers.
 
-## Current verified pointers
+Live NOVA Developer E2E evidence and Owner signoff: **https://github.com/HockerAGI/hocker.one/issues/306**.
+Historical September handoff: `HANDOFF_2026-09-05-R2.md`; historical August platform closure: `PLATFORM_CLOSURE_2026-08-30.md`.
+This recovery card is dated, not an independent production certification.
 
-- Hocker One `main`: `0994e6df5cba44c2929605a21f01eac595a721d5`.
-- Latest merged milestone: Operating Loop v1 contract slice, PR #368.
-- Prior unified NOVA streaming milestone: PR #365 -> `2ab17d56468ba47ca980f138b3679bcc99367f30`.
-- Core AGI certification baseline: `2026.08.21-8` + `score-v5`, 16/16 AGIs, 48/48 PASS; durable baseline only.
-- Tool certification baseline: 19/19 read-only PASS; no external writes.
-- All 16 AGIs remain `allow_actions=false` unless current evidence proves otherwise.
-- `nova.agi/main`: re-query before mutation.
-- `hocker-node-agent/main`: re-query before mutation.
-- Supabase production project: re-query before mutation.
+## Current verified pointers (2026-11-18 release snapshot; re-query before action)
+
+- Hocker One `main=f9b34f77b9b056a99cda31199adfe963060a5a41` and Vercel Production `dpl_4GXPTL9X5GEXjo4H6vShUF3vcJ2t` READY, with `hockerone.vercel.app` assigned to this deployment.
+- **MERGED PR #460** (2026-11-18): GitHub App support and disabled independent Cron monitor are deployed as code. Last checked: **0 open PRs** across `hocker.one`, `nova.agi`, `hocker-node-agent`.
+- Candidate SHA `0d70e10d3fa61694683480f6b6cb39b1450530bb` completed CI rerun 44263124722 successfully: regressions, TypeScript, lint, build and **mandatory `npm audit --audit-level=high` PASS**; Codex reviewed last SHA with 0 outstanding threads; exact Preview was READY. GHSA-fc5q-39xc-vjpf was officially withdrawn, but no picomatch patch is claimed.
+- GitHub App server-side Production credentials have **not** been configured; ChatGPT's connected GitHub App is not the NOVA runtime identity. `VERCEL_TOKEN` remains Preview-only; a declared `AI_GATEWAY_API_KEY` is not itself a live provider certification.
+- Core AGI certification baseline: `2026.08.21-8` + `score-v5`, 16/16 profiles, 48/48 evaluations; existing scope evidence only, **not** autonomous developer E2E. Do not repeat.
+- Read-only tool assignment baseline: 19/19 verified; no material writes were certified by that contract.
+- Global material capability: `allow_actions=false` across all 16 AGIs at last SQL verification. Owner Gate remains required for each applicable material action.
+- Cloudflare Cron historical successful observations exist. Independent absence detection is included in `main` but **not enabled** or certified for real alert delivery.
+- Supabase was ACTIVE_HEALTHY at release cut; no isolated restore drill is certified and no paid branch was created.
+- Historical sources remain preserved for audit; dated September/August documents are archival context, not present-day live provider truth.
+- `nova.agi/main`, `hocker-node-agent/main`, provider secrets, migrations, alerts and runtime state are mutable; query them directly.
 
 ## Current architecture
 
@@ -54,15 +58,13 @@ Not yet implemented by this slice:
 
 Registry presence is not liveness. Re-query `agi_runs`, integration checks and node signals before current AGI/runtime claims.
 
-## Remaining hard gates
+## Remaining NOVA Developer release gates (scope-aware)
 
-- Fresh 16/16 AGI runtime certification.
-- Dedicated `nova.agi` physical runtime certification.
-- Node Agent physical heartbeat.
-- Owner AAL1/AAL2 ceremony and negative-path evidence.
-- Backup/restore and measured RPO/RTO.
-- Full files/artifacts/voice/browser/code-execution parity.
-- Supabase leaked-password protection provider-plan gate.
+1. **Completed code gate:** PR #460 had mandatory audit and exact-head CI green, Codex/Preview reviewed, merged with SHA check and deployed to Production; do not reopen the retired picomatch advisory as an unresolved gate without new evidence.
+2. **Owner identity and readiness:** install/configure a least-privilege GitHub App or approved alternative directly in the Vercel Production secrets manager, separately validate Vercel service credentials; new environment variables require a new deployment. Do not copy tokens from ChatGPT or paste them into issues.
+3. **Genuine NOVA/AGI-origin PR:** Owner AAL2, authenticated GitHub repo reads, specialist proposal, Owner Gate, branch/file/PR, CI/Codex, rollback and durable evidence; no artificial AGI actions or permissive global `allow_actions`.
+4. **SRE/recovery:** activate and validate independent missed-Cron alert delivery using controlled observation checks, then complete an isolated Supabase database + Storage restore drill with explicit cost authorization before creating billable resources.
+5. Physical Node Agent is optional for the serverless scope. Do not claim 24/7 dedicated runtimes or broad voice/browser/tool parity without separate evidence.
 
 ## Release rule
 

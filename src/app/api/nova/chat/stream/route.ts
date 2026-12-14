@@ -2,7 +2,8 @@ import { z } from "zod";
 import { getRuntimeToolCatalog } from "@/lib/agi-runtime-core";
 import { buildNovaProductionGateContext, getAgiQueueLock } from "@/lib/agi-queue-lock";
 import { requireProjectRole } from "@/app/api/_lib";
-import { runToolEnabledUnifiedNovaChat } from "@/lib/unified-nova-chat-runtime";
+import { runToolEnabledUnifiedNovaChat, decideNovaChatRoutes } from "@/lib/unified-nova-chat-runtime";
+import { cloudflareZeroCreditMode } from "@/lib/cloudflare-zero-credit-policy";
 import { buildNovaCapabilitiesReply, buildNovaChatCapabilitiesContext, buildNovaUpstreamRuntimeContext, shouldAnswerCapabilitiesLocally } from "@/lib/hocker-tool-router";
 
 export const runtime = "nodejs";
@@ -16,7 +17,7 @@ const StreamChatSchema = z.object({
   mode: z.enum(["auto", "fast", "pro"]).default("auto"),
   allow_actions: z.boolean().default(false),
   tools_requested: z.array(z.string()).default([]),
-  context_data: z.record(z.unknown()).optional(),
+  context_data: z.record(z.string(), z.unknown()).optional(),
 });
 
 type NovaChatResponse = {
@@ -175,6 +176,7 @@ export async function POST(req: Request): Promise<Response> {
             user_email: chatCtx.user.email ?? null,
             context_data: parsed.data.context_data,
             allow_actions: false,
+            tools_requested: parsed.data.tools_requested,
             oidc_token: req.headers.get("x-vercel-oidc-token"),
           });
           controller.enqueue(sse("message", {
@@ -189,7 +191,18 @@ export async function POST(req: Request): Promise<Response> {
           controller.enqueue(sse("done", { ok: true }));
           return;
         } catch {
-          // Compatibility fallback below.
+          // Do not send a free-only request to an uncertified dedicated runtime.
+        }
+
+        // The streaming endpoint must enforce the same strict financial policy
+        // as /api/nova/chat: never fail open to a potentially paid provider.
+        if (cloudflareZeroCreditMode() || decideNovaChatRoutes({ project_id: chatCtx.project_id, message: parsed.data.message, allow_actions: false, tools_requested: parsed.data.tools_requested }).freeOnlyChat) {
+          controller.enqueue(sse("error", {
+            ok: false,
+            error: "NOVA Free-only inference was unavailable; no paid fallback executed.",
+          }));
+          controller.enqueue(sse("done", { ok: false }));
+          return;
         }
 
         if (!baseUrl || !key) {

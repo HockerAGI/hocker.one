@@ -7,6 +7,7 @@ import {
 } from "@/lib/hocker-agi-operational";
 import { buildAgiInferenceContext } from "@/lib/agi-context-builder";
 import { completeAgi, configuredAgiRoutes } from "@/lib/agi-model-router";
+import { novaChatFreeOnlyRequest } from "@/lib/cloudflare-zero-credit-policy";
 import {
   buildAgiMcpPromptBlock,
   buildAgiMcpResultBlock,
@@ -24,6 +25,10 @@ import {
 } from "@/lib/agi-session-store";
 import { extractLearningCandidate } from "@/lib/agi-learning-extractor";
 import { createAdminSupabase } from "@/lib/supabase-admin";
+import {
+  inspectNovaDelegationReadiness,
+  persistVerifiedNovaDelegationParent,
+} from "@/lib/nova-agi-delegation-gate";
 import type { AgiCompletionResult, AgiModelMessage, AgiToolCall, AgiToolResult } from "@/lib/agi-model-providers/types";
 
 type JsonRecord = Record<string, unknown>;
@@ -75,6 +80,10 @@ function combinedAttempts(...completions: AgiCompletionResult[]): JsonRecord[] {
   );
 }
 
+const MAX_MCP_FOLLOW_UPS = 2;
+const INITIAL_MCP_TIMEOUT_MS = 28_000;
+const FOLLOW_UP_MCP_TIMEOUT_MS = 12_000;
+
 function mcpSummary(results: AgiMcpToolResult[]) {
   return {
     parsed: results.length,
@@ -100,6 +109,42 @@ function publicReplyFromToolEnvelope(input: {
   return safeText(input.raw_text);
 }
 
+/**
+ * One authoritative routing decision used by execution and both API fallback
+ * guards. Never infer "free-only" from a smaller subset of these conditions.
+ */
+export function decideNovaChatRoutes(input: {
+  project_id: string;
+  message: string;
+  allow_actions?: boolean;
+  tools_requested?: string[];
+}): { webSearchRequired: boolean; engineeringTask: boolean; freeOnlyChat: boolean } {
+  const specialistId = routeChatProfile(input.message);
+  const engineeringTask = /\b(app|aplicaci[oó]n|plataforma|proyecto|sitio|web|portal|sistema|repo|repositorio|c[oó]digo|codigo|bug|error|issue|fix|corrige|corregir|modifica|modificar|actualiza|actualizar|refactor|integra|integrar|implementa|implementar|github|branch|rama|pull request|commit)\b/i.test(input.message);
+  // Repository lifecycle requests must use the tool-capable engineering route.
+  // "SHA actual" and "auditoría" describe local GitHub verification, not
+  // external web research. Otherwise the model router excludes AI Gateway
+  // and can fail before NOVA proposes any Owner Gate actions.
+  const internalGitHubWorkflow = /\b(github|repo|repositorio|branch|rama|pull request|commit|owner gate)\b/i.test(input.message)
+    && /\b(prepara|preparar|ejecuta|ejecutar|crea|crear|corrige|corregir|modifica|modificar|actualiza|actualizar|verifica|verificar|comprueba|certifica|certificación|certificacion)\b/i.test(input.message);
+  // Explicit research still requires native web-search support, including
+  // when the investigation concerns GitHub. Ambiguous freshness does not.
+  const explicitResearch = /\b(investiga|investigación|investigacion|compara|benchmark|fuentes|citas|latest|research)\b/i.test(input.message);
+  const contextualFreshness = /\b(actual|reciente|hoy|auditoría|auditoria)\b/i.test(input.message);
+  const webSearchRequired = input.message.trim().length > 0 && (
+    specialistId === "curvewind"
+    || explicitResearch
+    || (contextualFreshness && !internalGitHubWorkflow)
+  );
+  const freeOnlyChat = !engineeringTask && !webSearchRequired && specialistId !== "curvewind" &&
+    novaChatFreeOnlyRequest({
+      project_id: input.project_id, message: input.message,
+      allow_actions: input.allow_actions,
+      tools_requested: Boolean(input.tools_requested?.length),
+    });
+  return { webSearchRequired, engineeringTask, freeOnlyChat };
+}
+
 export async function runToolEnabledUnifiedNovaChat(params: {
   project_id: string;
   thread_id?: string | null;
@@ -108,6 +153,7 @@ export async function runToolEnabledUnifiedNovaChat(params: {
   user_email?: string | null;
   context_data?: JsonRecord;
   allow_actions?: boolean;
+  tools_requested?: string[];
   oidc_token?: string | null;
   trace_id?: string | null;
 }): Promise<JsonRecord> {
@@ -147,14 +193,12 @@ export async function runToolEnabledUnifiedNovaChat(params: {
     },
   });
 
-  const routes = configuredAgiRoutes(params.oidc_token);
+  const { webSearchRequired, engineeringTask, freeOnlyChat } = decideNovaChatRoutes(params);
+  const routes = configuredAgiRoutes(params.oidc_token, { free_only: freeOnlyChat });
   if (!routes.length) throw new Error("AGI_INFERENCE_NOT_CONFIGURED");
 
-  const webSearchRequired = params.message.trim().length > 0 && (
-    specialist.id === "curvewind"
-    || /\b(investiga|investigación|investigacion|compara|benchmark|fuentes|citas|actual|reciente|hoy|latest|research|auditoría|auditoria)\b/i.test(params.message)
-  );
-  const nativeMcpTools = await buildAgiNativeMcpTools(params.message);
+  // Free-only chat neither exposes nor executes external tools.
+  const nativeMcpTools = freeOnlyChat ? [] : await buildAgiNativeMcpTools(params.message, Boolean(params.allow_actions));
 
   const [context, mcpPrompt] = await Promise.all([
     buildAgiInferenceContext({
@@ -164,7 +208,7 @@ export async function runToolEnabledUnifiedNovaChat(params: {
       user_id: params.user_id,
       operational_context: params.context_data ?? {},
     }),
-    buildAgiMcpPromptBlock(),
+    freeOnlyChat ? Promise.resolve("") : buildAgiMcpPromptBlock(Boolean(params.allow_actions)),
   ]);
 
   const system = [
@@ -185,86 +229,136 @@ export async function runToolEnabledUnifiedNovaChat(params: {
 
   const first = await completeAgi({
     messages: baseMessages,
-    timeout_ms: 40_000,
+    timeout_ms: engineeringTask ? INITIAL_MCP_TIMEOUT_MS : 40_000,
     oidc_token: params.oidc_token,
     tools: nativeMcpTools,
+    free_only: freeOnlyChat,
     web_search: webSearchRequired,
     web_max_uses: webSearchRequired ? 8 : undefined,
   });
 
-  const legacyEnvelope = parseAgiMcpEnvelope(first.text);
-  const nativeCalls = first.tool_calls ?? [];
-  const resolvedCalls = nativeCalls.length > 0 ? toLegacyAgiMcpToolCalls(nativeCalls) : legacyEnvelope.tool_calls;
-  const toolResults = resolvedCalls.length
-    ? await executeAgiMcpToolCalls(resolvedCalls, {
-        project_id: params.project_id,
-        allow_actions: Boolean(params.allow_actions),
-        parent_run_id: null,
-        source_agi_id: "nova",
-      })
-    : [];
-
-  const nativeToolResults: AgiToolResult[] = toolResults.map((item) => {
-    const native = nativeCalls.find((call) => call.id === item.id);
-    return {
-      id: item.id,
-      name: native?.name ?? item.name.replace(".", "__"),
-      qualified_name: item.name,
-      result: item.result,
-      ok: item.executed,
-    };
-  });
-
-  const executedReads = toolResults.filter((item) => item.executed);
+  const maxFollowUps = engineeringTask ? MAX_MCP_FOLLOW_UPS : 1;
+  let currentCompletion = first;
+  let currentEnvelope = freeOnlyChat ? { reply: first.text, tool_calls: [] } : parseAgiMcpEnvelope(first.text);
+  let currentNativeCalls = freeOnlyChat ? [] : (first.tool_calls ?? []);
   let finalCompletion = first;
   let finalReply = publicReplyFromToolEnvelope({
     raw_text: first.text,
-    reply: first.tool_calls.length ? first.text : legacyEnvelope.reply,
-    tool_call_count: resolvedCalls.length,
+    reply: first.tool_calls.length ? first.text : currentEnvelope.reply,
+    tool_call_count: currentNativeCalls.length || currentEnvelope.tool_calls.length,
     phase: "initial",
   });
+  const allToolResults: AgiMcpToolResult[] = [];
+  let verifiedNovaParentRunId: string | null = null;
 
-  if (executedReads.length > 0) {
+  for (let followUp = 0; followUp <= maxFollowUps; followUp += 1) {
+    const resolvedCalls = freeOnlyChat ? [] : currentNativeCalls.length > 0
+      ? toLegacyAgiMcpToolCalls(currentNativeCalls)
+      : currentEnvelope.tool_calls;
+
+    const delegationRequested = resolvedCalls.some((call) =>
+      call.provider === "agi" && call.tool === "delegate");
+    let delegationBlockReason: string | null = null;
+    if (delegationRequested && !verifiedNovaParentRunId && params.allow_actions) {
+      // Only a real provider completion can be the parent of specialist work.
+      // Fail closed BEFORE any root run insert if the existing worker has not
+      // demonstrated recent real execution or dispatch is not approved.
+      const readiness = await inspectNovaDelegationReadiness(params.project_id, params.oidc_token);
+      if (!readiness.ready) {
+        delegationBlockReason = readiness.reason;
+      } else {
+        try {
+          verifiedNovaParentRunId = await persistVerifiedNovaDelegationParent({
+            project_id: params.project_id,
+            trace_id: traceId,
+            session_id: session.session_id,
+            user_message_id: userMessage.id,
+            completion: first,
+          });
+        } catch {
+          delegationBlockReason = "AGI_DELEGATION_PARENT_PROVENANCE_PERSIST_FAILED";
+        }
+      }
+    }
+    const roundResults = resolvedCalls.length
+      ? await executeAgiMcpToolCalls(resolvedCalls, {
+          project_id: params.project_id,
+          allow_actions: Boolean(params.allow_actions),
+          parent_run_id: verifiedNovaParentRunId,
+          source_agi_id: "nova",
+          created_by: params.user_id,
+          oidc_token: params.oidc_token,
+          delegation_block_reason: delegationBlockReason,
+        })
+      : [];
+
+    allToolResults.push(...roundResults);
+    finalReply = publicReplyFromToolEnvelope({
+      raw_text: currentCompletion.text,
+      reply: currentCompletion.tool_calls?.length ? currentCompletion.text : currentEnvelope.reply,
+      tool_call_count: resolvedCalls.length,
+      phase: followUp === 0 ? "initial" : "post-tool",
+    });
+
+    const executedReads = roundResults.some((item) => item.executed);
+    const hasMoreRounds = executedReads && resolvedCalls.length > 0 && followUp < maxFollowUps;
+    if (!hasMoreRounds) break;
+
     await recordIntermediateUsage({
       project_id: params.project_id,
       thread_id: threadId,
-      completion: first,
+      completion: currentCompletion,
       trace_id: traceId,
-      phase: "mcp-planning",
+      phase: "mcp-planning-" + String(followUp + 1),
       session_id: session.session_id,
+    });
+
+    const nativeToolResults: AgiToolResult[] = roundResults.map((item) => {
+      const native = currentNativeCalls.find((call) => call.id === item.id);
+      return {
+        id: item.id,
+        name: native?.name ?? item.name.replace(".", "__"),
+        qualified_name: item.name,
+        result: item.result,
+        ok: item.executed,
+      };
     });
 
     const followUpMessages: AgiModelMessage[] = [
       ...baseMessages,
       {
         role: "assistant",
-        content: first.text || legacyEnvelope.reply || "Voy a consultar las herramientas disponibles.",
+        content: currentCompletion.text || currentEnvelope.reply || "Voy a consultar las herramientas disponibles.",
       },
-      { role: "user", content: buildAgiMcpResultBlock(toolResults) },
+      { role: "user", content: buildAgiMcpResultBlock(roundResults) },
     ];
+
     finalCompletion = await completeAgi({
       messages: followUpMessages,
-      timeout_ms: 40_000,
+      timeout_ms: FOLLOW_UP_MCP_TIMEOUT_MS,
       oidc_token: params.oidc_token,
       tools: nativeMcpTools,
-      tool_calls: nativeCalls,
+    free_only: freeOnlyChat,
+      tool_calls: currentNativeCalls,
       tool_results: nativeToolResults,
       web_search: webSearchRequired,
       web_max_uses: webSearchRequired ? 8 : undefined,
     });
-    const followUpEnvelope = parseAgiMcpEnvelope(finalCompletion.text);
-    finalReply = publicReplyFromToolEnvelope({
-      raw_text: finalCompletion.text,
-      reply: followUpEnvelope.reply,
-      tool_call_count: followUpEnvelope.tool_calls.length,
-      phase: "post-tool",
-    });
+
+    currentCompletion = finalCompletion;
+    currentEnvelope = parseAgiMcpEnvelope(finalCompletion.text);
+    currentNativeCalls = finalCompletion.tool_calls ?? [];
   }
 
+  const toolResults = allToolResults;
   if (!finalReply) {
+    const githubCommitReadFailed = toolResults.some((item) =>
+      item.name === "github.list_commits" && !item.executed);
     finalReply = toolResults.some((item) => item.needs_approval)
       ? "Preparé la solicitud para revisión mediante Owner Gate. No ejecuté ninguna acción."
-      : "No pude generar una respuesta verificable con la evidencia disponible.";
+      : githubCommitReadFailed
+        ? "GitHub MCP no completó la consulta de commits. No obtuve un SHA verificable y no modifiqué ningún repositorio."
+        : "No pude generar una respuesta verificable con la evidencia disponible.";
   }
 
   const deferredActions = collectAgiMcpDeferredActions(toolResults);
@@ -282,6 +376,7 @@ export async function runToolEnabledUnifiedNovaChat(params: {
     tokens_out: finalCompletion.usage.tokens_out,
     meta: {
       route: finalCompletion.route,
+      scoped_cloudflare_free_only: freeOnlyChat,
       route_attempts: combinedAttempts(first, ...(finalCompletion === first ? [] : [finalCompletion])),
       internal_specialist_agi: specialist.id,
       runtime: "hocker-one-unified",

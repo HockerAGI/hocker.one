@@ -70,6 +70,7 @@ La creación y activación mantienen fronteras distintas:
 
 - `POST /api/context-bridge/manifests`: crea drafts internos; `activate=true` falla cerrado.
 - `POST /api/context-bridge/manifests/activate`: única ruta web de activación; exige usuario autenticado, membership exacta Owner y `auth.mfa.getAuthenticatorAssuranceLevel().currentLevel = aal2`.
+- La sesión Owner AAL2 debe cubrir también el `project_id` solicitado. Para activaciones `global` o `release` de `hocker-one`, el servidor exige los seis proveedores canónicos y `max_staleness_hours <= 168`; los drafts y otros alcances conservan su contrato general.
 - `/owner/context-bridge`: aplica el mismo gate Owner+AAL2 antes de leer/controlar activación.
 
 Antes de activar:

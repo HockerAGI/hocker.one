@@ -1,10 +1,11 @@
+import { cloudflareZeroCreditMode } from "@/lib/cloudflare-zero-credit-policy";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { buildNovaProductionGateContext, getAgiQueueLock } from "@/lib/agi-queue-lock";
 import { requireProjectRole, toApiError } from "@/app/api/_lib";
 import { buildNovaChatActionDraftPreview } from "@/lib/nova-chat-action-drafts";
-import { materializeNovaGitHubActionsFromChat } from "@/lib/nova-github-action-materializer";
+import { materializeNovaApplicationDeliveryFromChat } from "@/lib/nova-application-delivery-materializer";
 import { materializeNovaMcpActionsFromUpstream } from "@/lib/nova-mcp-action-materializer";
 import {
   buildNovaCapabilitiesReply,
@@ -14,7 +15,7 @@ import {
 } from "@/lib/hocker-tool-router";
 import { log } from "@/lib/logger";
 import { persistDedicatedNovaFallbackTurn } from "@/lib/agi-session-store";
-import { runToolEnabledUnifiedNovaChat } from "@/lib/unified-nova-chat-runtime";
+import { runToolEnabledUnifiedNovaChat, decideNovaChatRoutes } from "@/lib/unified-nova-chat-runtime";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -29,7 +30,7 @@ const ChatSchema = z.object({
   allow_actions: z.boolean().default(false),
   user_id: z.string().nullable().optional(),
   user_email: z.string().email().nullable().optional(),
-  context_data: z.record(z.unknown()).optional(),
+  context_data: z.record(z.string(), z.unknown()).optional(),
 });
 
 type NovaChatResponse = {
@@ -158,21 +159,33 @@ export async function POST(req: Request): Promise<Response> {
     queue_lock: queueLock,
   });
 
+  const routeThroughEngineeringRuntime =
+    draftPreview?.scope === "github_code";
+
   if (draftPreview && parsed.data.allow_actions) {
     try {
       const actionCtx = await requireProjectRole(chatCtx.project_id, ["owner", "admin", "operator"]);
       upstreamActionActorId = actionCtx.user.id;
-      localActionDraft = await materializeNovaGitHubActionsFromChat({
-        project_id: actionCtx.project_id,
-        message: parsed.data.message,
-        queue_lock: queueLock,
-        created_by: actionCtx.user.id,
-      }) as Record<string, unknown> | null;
+
+      // New-app bootstrap keeps its deterministic GitHub -> Vercel chain.
+      // Existing-app engineering always reaches the real NOVA tool loop so
+      // read-only inspection can happen before any mutation is proposed.
+      if (draftPreview.scope === "application_delivery") {
+        localActionDraft = (await materializeNovaApplicationDeliveryFromChat({
+          project_id: actionCtx.project_id,
+          message: parsed.data.message,
+          queue_lock: queueLock,
+          created_by: actionCtx.user.id,
+        })) as Record<string, unknown> | null;
+      }
     } catch (error) {
       const apiError = toApiError(error);
       return NextResponse.json(apiError.payload, { status: apiError.status });
     }
-  } else if (draftPreview) {
+  } else if (draftPreview && !routeThroughEngineeringRuntime) {
+    // Non-engineering action requests stay in the safe local draft path.
+    // Engineering requests must still execute READ-only MCP inspection even
+    // when allow_actions=false; writes remain blocked until Owner Gate.
     localActionDraft = draftPreview as Record<string, unknown>;
   }
 
@@ -327,6 +340,31 @@ export async function POST(req: Request): Promise<Response> {
     const currentActions = Array.isArray(safePayload.actions) ? safePayload.actions : [];
     safePayload.actions = [...currentActions, ...mcpBridge.actions];
 
+    // The model only PROPOSES; report the actual durable queue outcome.
+    // Do not claim that code was changed when validation/Queue Lock rejected it.
+    const githubProposalRequested = Array.isArray(responseMcp.deferred_actions) &&
+      responseMcp.deferred_actions.some((item: unknown) => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+        const draft = item as Record<string, unknown>;
+        return draft.provider === "github" && draft.tool === "propose_code_change";
+      });
+    if (githubProposalRequested) {
+      const githubDraft = (responseMcp.deferred_actions as unknown[]).find((item) => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+        const value = item as Record<string, unknown>;
+        return value.provider === "github" && value.tool === "propose_code_change";
+      }) as Record<string, unknown> | undefined;
+      const draftArgs = githubDraft?.args && typeof githubDraft.args === "object" &&
+        !Array.isArray(githubDraft.args) ? githubDraft.args as Record<string, unknown> : {};
+      const fileCount = Array.isArray(draftArgs.changes) ? draftArgs.changes.length : 1;
+      const expectedCount = fileCount + 2; // branch + N governed file writes + draft PR
+      safePayload.reply = mcpBridge.actions.length === expectedCount && mcpBridge.rejected.length === 0
+        ? "NOVA preparó " + String(expectedCount) + " acciones GitHub protegidas: crear rama, actualizar " +
+          String(fileCount) + (fileCount === 1 ? " archivo" : " archivos") +
+          " y abrir PR draft. Están pendientes de aprobación Owner Gate; todavía no se modificó GitHub."
+        : "La propuesta de código no se materializó completamente y no se autorizó ninguna ejecución. Revisa el detalle de rechazo y las acciones que pudieran haber quedado pendientes en Owner Gate.";
+    }
+
     const safeMeta =
       safePayload.meta &&
       typeof safePayload.meta === "object" &&
@@ -389,6 +427,17 @@ export async function POST(req: Request): Promise<Response> {
       detail: localError instanceof Error ? localError.message.slice(0, 240) : "unknown",
       request_trace_id: requestTraceId,
     });
+  }
+
+  // In explicit Free-only mode, NEVER fall back to the dedicated runtime:
+  // its provider plan and token spending controls have not been certified.
+  if (cloudflareZeroCreditMode() || decideNovaChatRoutes({ project_id: chatCtx.project_id, message: parsed.data.message, allow_actions: Boolean(upstreamActionActorId) }).freeOnlyChat) {
+    return NextResponse.json({
+      ok: false, error: "NOVA Free-only inference was unavailable; no paid fallback executed.",
+      meta: { ...injectedMeta, runtime_primary: "hocker-one-unified",
+        dedicated_fallback_used: false, cloudflare_free_only: true,
+        request_trace_id: requestTraceId },
+    }, { status: 503, headers: { "Cache-Control": "no-store" } });
   }
 
   if (!baseUrl || !key) {

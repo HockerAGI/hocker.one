@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readdir } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
 // Full production snapshot from supabase_migrations.schema_migrations.
@@ -115,7 +116,10 @@ const REMOTE_PRODUCTION_MIGRATIONS = [
   { version: "20260904120000", name: "align_queue_orphan_view_with_reconciler" },
   { version: "20260905192000", name: "bound_agi_delegation_trace" },
   { version: "20260918081119", name: "20260913170000_hocker_operating_loop_work_sessions" },
-  { version: "20260923070000", name: "hocker_work_session_performance_hardening" },
+  { version: "20261115044903", name: "owner_cancel_stale_agi_task_v1" },
+  { version: "20261115093001", name: "free_readonly_agi_pilot_v1" },
+  { version: "20261116045906", name: "free_readonly_hostia_specialist_v1" },
+  { version: "20261116235003", name: "owner_granted_serverless_inventory_v1" },
 ];
 
 test("Hocker One migration ledger matches production version/name multiplicity exactly", async () => {
@@ -143,4 +147,17 @@ test("Hocker One migration ledger matches production version/name multiplicity e
     [...expected.entries()].sort(),
     "local Supabase migration ledger must match production version/name multiplicity exactly",
   );
+});
+
+
+test("recovered production migration SQL matches exact recorded source hashes", async () => {
+  const expected = [
+    ["20260830153247_revoke_dead_public_agi_catalog_view_grants.sql", "239eb9922cc9d7c9be1934de8ffc06a9"],
+    ["20260902225257_rollback_operational_event_fabric.sql", "eb6f12fe9c6b8be8065994e12646b007"],
+  ];
+  for (const [filename, productionMd5] of expected) {
+    const sql = await readFile(new URL(`../supabase/migrations/${filename}`, import.meta.url), "utf8");
+    const actualMd5 = createHash("md5").update(sql).digest("hex");
+    assert.equal(actualMd5, productionMd5, `${filename} must match the original Supabase production statements[1]`);
+  }
 });

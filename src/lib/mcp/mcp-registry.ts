@@ -29,6 +29,9 @@ import {
   isOpenAIMcpConfigured,
 } from "./mcp-openai";
 import { log } from "@/lib/logger";
+import { normalizeGitHubListCommitsArguments } from "./mcp-github-read-arguments";
+import { GitHubRuntimeReadConnector } from "./mcp-github-runtime-read";
+import { isGitHubRuntimeIdentityConfigured } from "@/lib/github-runtime-identity";
 import { alertMcpProviderDown } from "@/lib/hocker-alerts";
 
 // ── Base44 MCP Connector ─────────────────────────────────────
@@ -209,6 +212,7 @@ type ProviderEntry = {
     | McpSupabaseConnector
     | McpVercelConnector
     | McpGitHubConnector
+    | GitHubRuntimeReadConnector
     | McpOpenAIConnector
     | McpBase44Connector
     | McpClient
@@ -332,11 +336,18 @@ class McpRegistrySingleton {
     });
 
     // GitHub
-    const githubConfigured = isGitHubMcpConfigured();
+    // An App-only runtime must not depend on a GITHUB_TOKEN for model reads.
+    // Its JWT/installation token is used only with the GitHub REST API, never
+    // forwarded to the remote GitHub Copilot MCP origin.
+    const githubRemoteMcp = isGitHubMcpConfigured();
+    const githubRestIdentity = isGitHubRuntimeIdentityConfigured();
+    const githubConfigured = githubRemoteMcp || githubRestIdentity;
     this.providers.set("github", {
       id: "github",
       type: "github",
-      connector: githubConfigured ? createGitHubMcpConnector() : null,
+      connector: githubRemoteMcp
+        ? createGitHubMcpConnector()
+        : githubRestIdentity ? new GitHubRuntimeReadConnector() : null,
       configured: githubConfigured,
       client: null,
     });
@@ -510,13 +521,18 @@ class McpRegistrySingleton {
       if (providerId === "base44") {
         const base44Connector = entry.connector as { callTool: (name: string, a?: Record<string, unknown>) => Promise<unknown> };
         result = await base44Connector.callTool(toolName, args);
+      } else if (providerId === "github" && entry.connector instanceof GitHubRuntimeReadConnector) {
+        result = await entry.connector.executeReadTool(toolName, args ?? {});
       } else {
         const connector = entry.connector as { getClient: () => McpClient };
         const client = connector.getClient();
         if (!client) {
           throw new Error(`MCP provider ${providerId} client not available.`);
         }
-        result = await client.callTool(toolName, args);
+        const sanitizedArgs = providerId === "github" && toolName === "list_commits"
+          ? normalizeGitHubListCommitsArguments(args ?? {})
+          : args;
+        result = await client.callTool(toolName, sanitizedArgs);
       }
 
       log.info("MCP tool executed", {
@@ -532,6 +548,9 @@ class McpRegistrySingleton {
         provider: providerId,
         tool: toolName,
         detail: msg,
+        ...(providerId === "github" && toolName === "list_commits"
+          ? { argument_keys: Object.keys(args ?? {}).sort().slice(0, 20) }
+          : {}),
       });
       alertMcpProviderDown(providerId, msg);
       throw err;
@@ -646,11 +665,11 @@ export function getMcpConfigurationSummary(): Record<string, { configured: boole
   return {
     supabase: {
       configured: isSupabaseMcpConfigured(),
-      required: ["NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SECRET_KEY or SUPABASE_PUBLISHABLE_KEY"],
+      required: ["NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_MCP_ACCESS_TOKEN (project-scoped PAT)"],
     },
     vercel: {
       configured: isVercelMcpConfigured(),
-      required: ["VERCEL_TOKEN"],
+      required: ["VERCEL_MCP_OAUTH_TOKEN (approved OAuth client)"],
     },
     github: {
       configured: isGitHubMcpConfigured(),
@@ -658,7 +677,7 @@ export function getMcpConfigurationSummary(): Record<string, { configured: boole
     },
     openai: {
       configured: isOpenAIMcpConfigured(),
-      required: ["OPENAI_API_KEY"],
+      required: ["OPENAI_DOCS_MCP_ENABLED=true (public docs only)"],
     },
     base44: {
       configured: isBase44McpConfigured(),

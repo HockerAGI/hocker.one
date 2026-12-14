@@ -87,10 +87,11 @@ export const HOCKER_NAVIGATION: HockerNavigationSection[] = [
   },
   {
     id: "mas", label: "Más", shortLabel: "Más", href: "/security", icon: MoreHorizontal,
-    matchPrefixes: ["/owner/evidence", "/admin/jurix"],
+    matchPrefixes: ["/owner/evidence", "/owner/context-bridge", "/admin/jurix"],
     items: [
       { id: "security", href: "/security", label: "Seguridad", icon: ShieldCheck, keywords: "seguridad rls permisos" },
       { id: "governance", href: "/governance", label: "Reglas", icon: Landmark, keywords: "reglas gobierno políticas" },
+      { id: "context-bridge", href: "/owner/context-bridge", label: "Continuidad", icon: Network, keywords: "context bridge continuidad checkpoints owner mfa aval aprobacion" },
       { id: "owner-evidence", href: "/owner/evidence", label: "Evidencia", icon: FileCheck2, keywords: "evidencia auditoria registros" },
       { id: "jurix", href: "/admin/jurix", label: "Legal", icon: FileCheck2, keywords: "jurix legal cumplimiento" },
     ],
@@ -103,7 +104,7 @@ export const HOCKER_MOBILE_NAVIGATION: HockerNavigationItem[] = [
   { id: "inicio", href: "/owner", label: "Inicio", shortLabel: "Inicio", icon: Home, keywords: "inicio" },
   { id: "nova", href: "/chat", label: "NOVA", shortLabel: "NOVA", icon: Bot, keywords: "nova chat" },
   { id: "trabajo", href: "/commands", label: "Trabajo", shortLabel: "Trabajo", icon: CheckSquare, keywords: "tareas aprobaciones" },
-  { id: "ecosistema", href: "/apps", label: "Ecosistema", shortLabel: "Ecosistema", icon: Grid2X2, keywords: "apps agis" },
+  { id: "ecosistema", href: "/apps", label: "Ecosistema", shortLabel: "Apps", icon: Grid2X2, keywords: "apps agis" },
   { id: "mas", href: "/security", label: "Más", shortLabel: "Más", icon: MoreHorizontal, keywords: "operacion seguridad reglas evidencia" },
 ];
 

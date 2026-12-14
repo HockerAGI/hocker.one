@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isGitHubRuntimeIdentityConfigured } from "@/lib/github-runtime-identity";
 import { HOCKER_AGI_CANON, HOCKER_AGI_CANON_VERSION, HOCKER_AGI_IDS } from "@/lib/hocker-agi-canon";
 import {
   HOCKER_AGI_ALIASES,
@@ -143,12 +144,16 @@ const TOOL_CATALOG: RuntimeTool[] = [
     name: "GitHub",
     provider: "GitHub",
     category: "code",
-    required_env: ["HOCKER_GITHUB_TOKEN"],
+    required_env: [],
+    env_groups: [{
+      label: "GitHub runtime identity",
+      any_of: ["HOCKER_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "HOCKER_GITHUB_APP_ID"],
+      required: true,
+    }],
     optional_env: [
-      "GITHUB_TOKEN",
-      "GH_TOKEN",
-      "GITHUB_APP_ID",
-      "GITHUB_INSTALLATION_ID",
+      "HOCKER_GITHUB_APP_INSTALLATION_ID",
+      "HOCKER_GITHUB_APP_PRIVATE_KEY",
+      "HOCKER_GITHUB_APP_REPOSITORIES",
       "HOCKER_GITHUB_REPO",
       "GITHUB_REPOSITORY",
     ],
@@ -173,8 +178,8 @@ const TOOL_CATALOG: RuntimeTool[] = [
     supports_realtime: false,
     dry_run_first: true,
     owner_gate_required: true,
-    implementation_status: "code_only",
-    next_step: "Validar executor de deployments, logs y dominios antes de habilitar escritura.",
+    implementation_status: "executor_ready",
+    next_step: "Executor Vercel disponible: lectura controlada y escritura sólo por cola + Owner Gate.",
     safe_note: "Deploys, dominios, logs y estado de producción.",
   },
   {
@@ -374,22 +379,6 @@ const TOOL_CATALOG: RuntimeTool[] = [
     safe_note: "Dominios y disponibilidad.",
   },
   {
-    tool_key: "cloudflare",
-    name: "Cloudflare",
-    provider: "Cloudflare",
-    category: "security",
-    required_env: ["CLOUDFLARE_API_TOKEN"],
-    optional_env: ["CLOUDFLARE_ZONE_ID", "CF_API_TOKEN"],
-    supports_read: true,
-    supports_write: true,
-    supports_realtime: false,
-    dry_run_first: true,
-    owner_gate_required: true,
-    implementation_status: "code_only",
-    next_step: "Conectar lectura de DNS y seguridad antes de permitir cambios.",
-    safe_note: "DNS, seguridad, cache y reglas.",
-  },
-  {
     tool_key: "hetzner",
     name: "Hetzner",
     provider: "Hetzner",
@@ -462,7 +451,11 @@ function statusFor(tool: RuntimeTool): RuntimeToolStatus {
     if ((group.required ?? true) && hits.length === 0) missingGroups.push(group.label);
   }
 
-  const hasCredentials = missing.length === 0 && missingGroups.length === 0;
+  // GitHub App requires app ID + installation ID + valid PEM together;
+  // a single ID must never enable assignments or execution.
+  const hasCredentials = tool.tool_key === "github"
+    ? isGitHubRuntimeIdentityConfigured()
+    : missing.length === 0 && missingGroups.length === 0;
   const hasAnySignal =
     configuredRequired > 0 || optionalHits.length > 0 || configuredGroupSignals > 0;
 

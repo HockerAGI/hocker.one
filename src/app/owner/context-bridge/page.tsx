@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import PageShell from "@/components/PageShell";
-import { getActiveContextBridgeManifest } from "@/lib/context-bridge";
+import { getActiveContextBridgeManifest, getContextBridgeCurrentProofs } from "@/lib/context-bridge";
 import { requireOwnerAal2Page } from "@/lib/owner-session-gate";
 import ContextBridgeActivationPanel from "./ContextBridgeActivationPanel";
+import ChatgptHandoffReviewPanel from "./ChatgptHandoffReviewPanel";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -24,6 +25,15 @@ export default async function OwnerContextBridgePage() {
   const coverage = Array.isArray(active.coverage)
     ? active.coverage.map(asRecord)
     : [];
+  const legacyActiveWithoutApproval = active.state === "active" && !String(active.approval_id ?? "").trim();
+  // The historical active manifest and the live activation readiness are
+  // separate facts; failure to read fresh evidence must never imply success.
+  let currentProofs: Awaited<ReturnType<typeof getContextBridgeCurrentProofs>> | null = null;
+  try {
+    currentProofs = await getContextBridgeCurrentProofs("hocker-one");
+  } catch {
+    currentProofs = null;
+  }
 
   return (
     <PageShell
@@ -43,7 +53,9 @@ export default async function OwnerContextBridgePage() {
               </div>
               <div>
                 <p className="text-xs text-slate-500">Estado</p>
-                <p className="mt-1 text-sm font-bold text-emerald-300">{String(active.state ?? "active")}</p>
+                <p className={`mt-1 text-sm font-bold ${legacyActiveWithoutApproval ? "text-amber-300" : "text-emerald-300"}`}>
+                  {legacyActiveWithoutApproval ? "Histórico · verificar" : String(active.state ?? "sin verificar")}
+                </p>
               </div>
               <div>
                 <p className="text-xs text-slate-500">Aprobación</p>
@@ -56,8 +68,20 @@ export default async function OwnerContextBridgePage() {
             <p className="mt-3 text-sm text-amber-200">No existe un manifiesto activo para hocker-one.</p>
           )}
 
+          {legacyActiveWithoutApproval ? (
+            <p role="status" className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[0.055] p-3 text-sm leading-6 text-amber-100">
+              El manifiesto marcado activo es histórico y no tiene un approval_id asociado.
+              No equivale a una nueva aprobación Owner ni a cobertura reciente de las seis fuentes.
+              Revisa la evidencia antes de activar una actualización con MFA.
+            </p>
+          ) : null}
+
           {coverage.length > 0 ? (
-            <div className="mt-5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            <details className="mt-4 rounded-xl border border-white/10 bg-white/[0.02] p-3">
+              <summary className="flex min-h-11 cursor-pointer items-center text-xs font-bold text-slate-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300">
+                Mostrar cobertura del manifiesto histórico · {coverage.length} fuentes
+              </summary>
+              <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
               {coverage.map((item, index) => (
                 <div key={String(item.domain_key ?? `coverage-${index}`)} className="rounded-xl border border-white/8 bg-black/20 p-3">
                   <p className="text-[10px] font-bold text-white">{String(item.domain_key ?? "provider")}</p>
@@ -68,11 +92,13 @@ export default async function OwnerContextBridgePage() {
                   </p>
                 </div>
               ))}
-            </div>
+              </div>
+            </details>
           ) : null}
         </section>
 
-        <ContextBridgeActivationPanel />
+        <ChatgptHandoffReviewPanel />
+        <ContextBridgeActivationPanel currentProofs={currentProofs} />
       </div>
     </PageShell>
   );

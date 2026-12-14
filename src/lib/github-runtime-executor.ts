@@ -1,11 +1,16 @@
+import { assertGithubRepositoryWriteAuthorized, assertGithubAgiExecutionRepositoryAllowed } from "@/lib/github-repository-governance";
+import { getGitHubRuntimeAccessToken, getGitHubRepositoryCreationAccessToken, getGitHubRuntimeIdentityKind, isGitHubRuntimeIdentityConfigured, requiresStaticGitHubIdentityForRepositoryCreation } from "@/lib/github-runtime-identity";
+
 export type GitHubRuntimeReadOperation =
   | "get_repo"
+  | "list_commits"
   | "list_tree"
   | "read_file"
   | "compare_refs"
   | "audit_paths";
 
 export type GitHubRuntimeWriteOperation =
+  | "create_repository"
   | "create_branch"
   | "upsert_file"
   | "create_pr";
@@ -31,6 +36,10 @@ export type GitHubRuntimeInput = {
   message?: string;
   content?: string;
   expected_sha?: string;
+  name?: string;
+  description?: string;
+  private?: boolean;
+  visibility?: "private" | "internal" | "public";
 };
 
 type GitHubRepo = {
@@ -89,15 +98,33 @@ export function getGitHubRuntimeToken(): string {
 }
 
 export function hasGitHubRuntimeToken(): boolean {
-  return getGitHubRuntimeToken().length > 0;
+  return isGitHubRuntimeIdentityConfigured();
 }
 
 export function isGitHubWriteOperation(operation: string): operation is GitHubRuntimeWriteOperation {
-  return ["create_branch", "upsert_file", "create_pr"].includes(operation);
+  return ["create_repository", "create_branch", "upsert_file", "create_pr"].includes(operation);
 }
 
 export function isGitHubReadOperation(operation: string): operation is GitHubRuntimeReadOperation {
-  return ["get_repo", "list_tree", "read_file", "compare_refs", "audit_paths"].includes(operation);
+  return ["get_repo", "list_commits", "list_tree", "read_file", "compare_refs", "audit_paths"].includes(operation);
+}
+
+
+function safeRepositoryName(value: unknown): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) throw new Error("Falta name para crear repositorio.");
+  if (raw.length > 100) throw new Error("Nombre de repositorio demasiado largo.");
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(raw)) {
+    throw new Error("Nombre de repositorio no permitido.");
+  }
+  return raw;
+}
+
+function ensureHockerOrganization(owner: string): void {
+  const allowedOwner = envValue("HOCKER_GITHUB_ORG") || "HockerAGI";
+  if (owner !== allowedOwner) {
+    throw new Error(`Organización GitHub no permitida: ${owner}`);
+  }
 }
 
 function defaultRepository(): string {
@@ -106,9 +133,14 @@ function defaultRepository(): string {
 
 function parseRepository(input: GitHubRuntimeInput): { owner: string; repo: string; fullName: string } {
   const raw = input.repository || (input.owner && input.repo ? `${input.owner}/${input.repo}` : defaultRepository());
-  const [owner, repo] = String(raw).split("/").map((part) => part.trim()).filter(Boolean);
-
-  if (!owner || !repo) {
+  const parts = String(raw).trim().split("/").map((part) => part.trim());
+  if (parts.length !== 2) {
+    throw new Error("Repositorio inválido. Usa formato owner/repo.");
+  }
+  const owner = parts[0] ?? "";
+  const repo = parts[1] ?? "";
+  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo) ||
+      [".", ".."].includes(owner) || [".", ".."].includes(repo)) {
     throw new Error("Repositorio inválido. Usa formato owner/repo.");
   }
 
@@ -133,9 +165,8 @@ function encodeSegment(value: string): string {
   return encodeURIComponent(value).replace(/%2F/g, "/");
 }
 
-async function githubRequest<T>(endpoint: string, init: RequestInit = {}): Promise<T> {
-  const token = getGitHubRuntimeToken();
-  if (!token) throw new Error("GitHub no configurado: falta HOCKER_GITHUB_TOKEN, GITHUB_TOKEN o GH_TOKEN.");
+async function githubRequest<T>(endpoint: string, init: RequestInit = {}, overrideToken?: string): Promise<T> {
+  const token = overrideToken ?? await getGitHubRuntimeAccessToken();
 
   const response = await fetch(`https://api.github.com${endpoint}`, {
     ...init,
@@ -178,6 +209,101 @@ function trimContent(content: string): { content: string; truncated: boolean; by
   return { content: content.slice(0, max), truncated: true, bytes };
 }
 
+
+/** Read the exact GitHub branch tip using the configured REST executor token. */
+export async function readGitHubBranchHeadSha(repository: string, branch: string): Promise<string | null> {
+  const { owner, repo } = parseRepository({ repository });
+  if (!/^(main|nova\/[a-z0-9/_-]+)$/i.test(branch) ||
+      branch.includes("..") || branch.includes("//")) {
+    throw new Error("GITHUB_BRANCH_REF_NOT_ALLOWED");
+  }
+  try {
+    const ref = await githubRequest<{ object: { sha: string } }>(
+      "/repos/" + encodeURIComponent(owner) + "/" + encodeURIComponent(repo) +
+      "/git/ref/heads/" + encodeSegment(branch),
+    );
+    if (!/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/i.test(ref.object.sha)) {
+      throw new Error("GITHUB_REF_MISSING_VERIFIABLE_SHA");
+    }
+    return ref.object.sha;
+  } catch (error) {
+    if ((error as Error & { status?: number }).status === 404) return null;
+    throw error;
+  }
+}
+
+/**
+ * GitHub exposes different creation endpoints for User and Organization owners.
+ * Never create in the authenticated token holder's account without confirming
+ * it is the specifically allowed HOCKER account.
+ */
+async function repositoryCreationEndpoint(owner: string, creationToken: string): Promise<string> {
+  const profile = await githubRequest<{ login?: string; type?: string }>(
+    `/users/${encodeSegment(owner)}`, {}, creationToken,
+  );
+  if (String(profile?.login ?? "").toLowerCase() !== owner.toLowerCase()) {
+    throw new Error("GITHUB_REPOSITORY_OWNER_TYPE_UNVERIFIED");
+  }
+  if (profile.type === "Organization") {
+    return `/orgs/${encodeSegment(owner)}/repos`;
+  }
+  if (profile.type !== "User") {
+    throw new Error("GITHUB_REPOSITORY_OWNER_TYPE_UNVERIFIED");
+  }
+  const authenticated = await githubRequest<{ login?: string }>("/user", {}, creationToken);
+  if (String(authenticated?.login ?? "").toLowerCase() !== owner.toLowerCase()) {
+    throw new Error("GITHUB_REPOSITORY_OWNER_SESSION_MISMATCH");
+  }
+  return "/user/repos";
+}
+
+export async function executeGitHubCreateRepository(input: GitHubRuntimeInput) {
+  return createRepository(input);
+}
+
+async function createRepository(input: GitHubRuntimeInput) {
+  const owner = String(input.owner ?? (defaultRepository().split("/")[0] || "HockerAGI")).trim();
+  ensureHockerOrganization(owner);
+  const name = safeRepositoryName(input.name ?? input.repo);
+  if (!requiresStaticGitHubIdentityForRepositoryCreation()) {
+    throw new Error("GITHUB_REPOSITORY_CREATION_REQUIRES_EXPLICIT_ORG_IDENTITY");
+  }
+
+  const body = {
+    name,
+    description: String(input.description ?? "").trim().slice(0, 500),
+    private: input.private !== false,
+    visibility: input.visibility ?? "private",
+    has_issues: true,
+    has_projects: true,
+    has_wiki: false,
+    auto_init: true,
+  };
+
+  const creationToken = getGitHubRepositoryCreationAccessToken();
+  if (!creationToken) throw new Error("GITHUB_REPOSITORY_CREATION_REQUIRES_EXPLICIT_ORG_IDENTITY");
+  const endpoint = await repositoryCreationEndpoint(owner, creationToken);
+  const response = await githubRequest<Record<string, unknown>>(
+    endpoint,
+    {
+      method: "POST",
+      body: JSON.stringify(endpoint === "/user/repos"
+        ? { ...body, visibility: undefined }
+        : body),
+    },
+    creationToken,
+  );
+
+  return {
+    operation: "create_repository",
+    repository: String(response.full_name ?? `${owner}/${name}`),
+    created: true,
+    private: Boolean(response.private),
+    default_branch: response.default_branch ?? "main",
+    html_url: response.html_url ?? null,
+  };
+}
+
 async function getRepo(input: GitHubRuntimeInput) {
   const { owner, repo } = parseRepository(input);
   const data = await githubRequest<GitHubRepo>(`/repos/${owner}/${repo}`);
@@ -191,6 +317,31 @@ async function getRepo(input: GitHubRuntimeInput) {
     pushed_at: data.pushed_at,
     updated_at: data.updated_at,
   };
+}
+
+async function listCommits(input: GitHubRuntimeInput) {
+  const { owner, repo, fullName } = parseRepository(input);
+  const ref = safeRef(input.ref ?? "main", "main");
+  if (!/^(main|nova\/[a-z0-9/_-]+)$/i.test(ref) ||
+      ref.includes("..") || ref.includes("//")) {
+    throw new Error("GITHUB_BRANCH_REF_NOT_ALLOWED");
+  }
+  const limit = Math.max(1, Math.min(Number(input.limit ?? 3) || 3, 5));
+  const entries = await githubRequest<Array<{
+    sha: string;
+    html_url?: string;
+    commit?: { message?: string };
+  }>>(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits?sha=${encodeURIComponent(ref)}&per_page=${limit}`);
+  if (!Array.isArray(entries)) throw new Error("GITHUB_COMMITS_RESPONSE_INVALID");
+  const commits = entries.map((entry) => {
+    if (!/^[a-f0-9]{40}$/i.test(String(entry.sha ?? ""))) throw new Error("GITHUB_COMMITS_SHA_INVALID");
+    return {
+      sha: entry.sha,
+      html_url: entry.html_url ?? null,
+      message: String(entry.commit?.message ?? "").slice(0, 240),
+    };
+  });
+  return { repository: fullName, ref, commits, count: commits.length };
 }
 
 async function listTree(input: GitHubRuntimeInput) {
@@ -385,7 +536,16 @@ function buildRollbackPlan(operation: GitHubRuntimeWriteOperation, path: string 
 }
 
 export function createGitHubWriteGatePlan(operation: GitHubRuntimeWriteOperation, input: GitHubRuntimeInput) {
-  const { fullName } = parseRepository(input);
+  const rawRepository = input.repository || (input.owner && input.repo ? `${input.owner}/${input.repo}` : defaultRepository());
+  const { fullName } = operation === "create_repository"
+    ? { fullName: rawRepository }
+    : parseRepository(input);
+  if (operation !== "create_repository") assertGithubRepositoryWriteAuthorized(fullName);
+  if (operation !== "create_repository") assertGithubAgiExecutionRepositoryAllowed(fullName);
+  if (operation === "create_repository") {
+    const owner = String(input.owner ?? rawRepository.split("/")[0] ?? "HockerAGI");
+    ensureHockerOrganization(owner);
+  }
   const base = safeRef(input.base || input.base_branch || input.ref || "main", "main");
   const defaultBranch = `nova/${operation}-${Date.now()}`;
   const targetBranch = safeBranchName(input.branch || input.target_branch || input.head || defaultBranch, defaultBranch);
@@ -396,7 +556,13 @@ export function createGitHubWriteGatePlan(operation: GitHubRuntimeWriteOperation
   let message = safeOptionalText(input.message);
   const stats = contentStats(input.content);
 
-  if (operation === "upsert_file") {
+  if (operation === "create_repository") {
+    try {
+      safeRepositoryName(input.name ?? input.repo);
+    } catch {
+      missing_fields.push("name");
+    }
+  } else if (operation === "upsert_file") {
     try {
       path = safePath(input.path);
     } catch {
@@ -412,29 +578,37 @@ export function createGitHubWriteGatePlan(operation: GitHubRuntimeWriteOperation
     title = title || "NOVA proposed change";
   }
 
-  if (operation === "create_branch" && !message) {
+  if (operation === "create_repository" && !message) {
+    message = `Create repository ${safeOptionalText(input.name || input.repo)}`;
+  } else if (operation === "create_branch" && !message) {
     message = `Create ${targetBranch}`;
   }
 
   const steps =
-    operation === "create_branch"
+    operation === "create_repository"
       ? [
-          "Validar repositorio y rama base.",
-          "Crear rama nueva desde base solo después de aprobación owner.",
-          "Registrar resultado en auditoría.",
+          "Validar organización HockerAGI y nombre de repositorio.",
+          "Crear repositorio privado por defecto sólo después de aprobación owner.",
+          "Registrar URL, visibilidad y SHA/estado resultante en auditoría.",
         ]
-      : operation === "upsert_file"
+      : operation === "create_branch"
         ? [
-            "Validar path seguro y tamaño de contenido.",
-            "Leer SHA previo si el archivo existe.",
-            "Aplicar cambio únicamente en rama no-main aprobada.",
-            "Registrar diff, SHA previo y SHA nuevo en auditoría.",
+            "Validar repositorio y rama base.",
+            "Crear rama nueva desde base solo después de aprobación owner.",
+            "Registrar resultado en auditoría.",
           ]
-        : [
-            "Validar head/base antes de abrir PR.",
-            "Crear PR draft o listo según política owner.",
-            "Adjuntar resumen, rollback y evidencia de validación.",
-          ];
+        : operation === "upsert_file"
+          ? [
+              "Validar path seguro y tamaño de contenido.",
+              "Leer SHA previo si el archivo existe.",
+              "Aplicar cambio únicamente en rama no-main aprobada.",
+              "Registrar diff, SHA previo y SHA nuevo en auditoría.",
+            ]
+          : [
+              "Validar head/base antes de abrir PR.",
+              "Crear PR draft o listo según política owner.",
+              "Adjuntar resumen, rollback y evidencia de validación.",
+            ];
 
   return {
     valid: missing_fields.length === 0,
@@ -475,6 +649,8 @@ export async function executeGitHubReadOperation(operation: GitHubRuntimeReadOpe
   switch (operation) {
     case "get_repo":
       return getRepo(input);
+    case "list_commits":
+      return listCommits(input);
     case "list_tree":
       return listTree(input);
     case "read_file":
@@ -493,10 +669,12 @@ export function getGitHubExecutorStatus() {
     ok: hasGitHubRuntimeToken(),
     provider: "GitHub",
     token_present: hasGitHubRuntimeToken(),
-    accepted_env: ["HOCKER_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"],
+    identity_type: getGitHubRuntimeIdentityKind(),
+    accepted_env: ["HOCKER_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN", "HOCKER_GITHUB_APP_ID", "HOCKER_GITHUB_APP_INSTALLATION_ID", "HOCKER_GITHUB_APP_PRIVATE_KEY", "HOCKER_GITHUB_APP_REPOSITORIES"],
+    github_app_repo_creation_supported: false,
     default_repository: defaultRepository(),
-    read_operations: ["get_repo", "list_tree", "read_file", "compare_refs", "audit_paths"],
-    write_operations_guarded: ["create_branch", "upsert_file", "create_pr"],
+    read_operations: ["get_repo", "list_commits", "list_tree", "read_file", "compare_refs", "audit_paths"],
+    write_operations_guarded: ["create_repository", "create_branch", "upsert_file", "create_pr"],
     safety: {
       read_operations_execute_now: true,
       write_operations_execute_now: false,
