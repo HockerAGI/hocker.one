@@ -1,7 +1,7 @@
 import { getErrorMessage } from "@/lib/errors";
 import { normalizeNodeId, normalizeProjectId } from "@/lib/project";
 import { createServerSupabase } from "@/lib/supabase-server";
-import type { ControlRow, JsonObject, NodeRow, Role } from "@/lib/types";
+import type { ControlRow, JsonObject, Role } from "@/lib/types";
 import { NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -75,7 +75,13 @@ export function toApiError(e: unknown): ApiError {
 }
 
 export async function requireProjectRole(project_id: string, allowedRoles: Role[]) {
-  const pid = normalizeProjectId(project_id);
+  let pid;
+  try {
+    pid = normalizeProjectId(project_id);
+  } catch (err: unknown) {
+    throw new ApiError(400, { error: getErrorMessage(err) });
+  }
+
   const sb = await createServerSupabase();
 
   const {

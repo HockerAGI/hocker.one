@@ -1,12 +1,12 @@
-import { tasks } from "@trigger.dev/sdk/v3";
+import { z } from "zod";
 import { getLangfuse } from "@/lib/langfuse-safe";
 import { auditTrailEvent } from "@/lib/audit-chain";
+import { requireOwnerAal2Api } from "@/lib/owner-session-gate";
 import { getCommandHmacSecret, signCommand } from "@/lib/security";
 import {
   ApiError,
   getControls,
   json,
-  parseBody,
   requireProjectRole,
   toApiError,
 } from "../../_lib";
@@ -16,16 +16,22 @@ export const dynamic = "force-dynamic";
 
 const langfuse = getLangfuse();
 
-function asBool(value: unknown, fallback = true): boolean {
-  if (typeof value === "boolean") return value;
-  if (typeof value === "number") return value !== 0;
-  if (typeof value === "string") {
-    const s = value.trim().toLowerCase();
-    if (["1", "true", "yes", "on"].includes(s)) return true;
-    if (["0", "false", "no", "off"].includes(s)) return false;
-  }
-  return fallback;
-}
+const ApproveCommandSchema = z.object({
+  id: z.string().min(1, "Falta el ID del comando."),
+  project_id: z.string().min(1, "project_id es obligatorio."),
+  projectId: z.string().optional(),
+  approved: z
+    .union([z.boolean(), z.string(), z.number()])
+    .default(true)
+    .transform((v) => {
+      if (typeof v === "boolean") return v;
+      if (typeof v === "number") return v !== 0;
+      const s = String(v).trim().toLowerCase();
+      if (["1", "true", "yes", "on"].includes(s)) return true;
+      if (["0", "false", "no", "off"].includes(s)) return false;
+      return true;
+    }),
+});
 
 function isCloudNode(nodeId: string | null | undefined): boolean {
   return String(nodeId ?? "").startsWith("cloud-");
@@ -38,18 +44,13 @@ export async function POST(req: Request): Promise<Response> {
   });
 
   try {
-    const body = await parseBody(req);
-    const id = String(body.id ?? "").trim();
-    const project_id = String(body.project_id ?? body.projectId ?? "").trim();
-    const approved = asBool(body.approved, true);
-
-    if (!project_id) {
-      throw new ApiError(400, { error: "project_id es obligatorio." });
+    const raw = await req.json().catch(() => ({}));
+    const parsed = ApproveCommandSchema.safeParse(raw);
+    if (!parsed.success) {
+      const firstError = parsed.error.issues[0];
+      throw new ApiError(400, { error: firstError?.message ?? "Body inválido." });
     }
-
-    if (!id) {
-      throw new ApiError(400, { error: "Falta el ID del comando." });
-    }
+    const { id, project_id, approved } = parsed.data;
 
     const ctx = await requireProjectRole(project_id, ["owner", "admin"]);
     const controls = await getControls(ctx.sb, ctx.project_id);
@@ -84,11 +85,16 @@ export async function POST(req: Request): Promise<Response> {
         })
         .eq("project_id", ctx.project_id)
         .eq("id", id)
+        .eq("status", "needs_approval")
         .select("*")
-        .single();
+        .maybeSingle();
 
-      if (error || !data) {
+      if (error) {
         throw new ApiError(500, { error: "No se pudo registrar el rechazo." });
+      }
+
+      if (!data) {
+        throw new ApiError(409, { error: "La orden ya no está pendiente de aprobación." });
       }
 
       await ctx.sb.from("events").insert({
@@ -116,6 +122,9 @@ export async function POST(req: Request): Promise<Response> {
       trace.event({ name: "ORDEN_RECHAZADA", input: { commandId: id } });
       return json({ ok: true, item: data });
     }
+
+    const ownerGate = await requireOwnerAal2Api(project_id);
+    if (!ownerGate.ok) return ownerGate.response;
 
     const approvedAt = new Date().toISOString();
     const commandSecret = getCommandHmacSecret();
@@ -148,6 +157,21 @@ export async function POST(req: Request): Promise<Response> {
       approvedAt,
     );
 
+    // Sella la auditoría firmada ANTES de habilitar la ejecución: si la cadena
+    // de auditoría falla, la orden NO pasa a "queued" y el agente nunca la ejecuta.
+    await auditTrailEvent({
+      project_id: ctx.project_id,
+      event_type: "command.approved",
+      entity_type: "command",
+      entity_id: id,
+      actor_type: "user",
+      actor_id: ctx.user.id,
+      role: ctx.role,
+      action: "approve_command",
+      severity: "info",
+      payload: { command_id: id, command: commandName, node_id: nodeId || null },
+    });
+
     const { data, error } = await ctx.sb
       .from("commands")
       .update({
@@ -160,11 +184,16 @@ export async function POST(req: Request): Promise<Response> {
       })
       .eq("project_id", ctx.project_id)
       .eq("id", id)
+      .eq("status", "needs_approval")
       .select("*")
-      .single();
+      .maybeSingle();
 
-    if (error || !data) {
+    if (error) {
       throw new ApiError(500, { error: "No se pudo autorizar la orden." });
+    }
+
+    if (!data) {
+      throw new ApiError(409, { error: "La orden ya no está pendiente de aprobación." });
     }
 
     await ctx.sb.from("events").insert({
@@ -176,21 +205,32 @@ export async function POST(req: Request): Promise<Response> {
       data: { command_id: id },
     });
 
-    await auditTrailEvent({
-      project_id: ctx.project_id,
-      event_type: "command.approved",
-      entity_type: "command",
-      entity_id: id,
-      actor_type: "user",
-      actor_id: ctx.user.id,
-      role: ctx.role,
-      action: "approve_command",
-      severity: "info",
-      payload: { command_id: id },
-    });
-
     if (isCloudNode((data as { node_id?: string | null }).node_id ?? null)) {
-      const baseUrl = new URL(req.url).origin.replace(/\/+$/, "");
+      const configuredBaseUrl = String(
+        process.env.HOCKER_ONE_BASE_URL ??
+        process.env.APP_BASE_URL ??
+        "",
+      ).trim();
+
+      if (!configuredBaseUrl) {
+        throw new ApiError(500, {
+          error: "HOCKER_ONE_BASE_URL / APP_BASE_URL no configurado para despachar cloud.",
+        });
+      }
+
+      let baseUrl: string;
+      try {
+        const parsed = new URL(configuredBaseUrl);
+        if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+          throw new Error("Invalid protocol");
+        }
+        baseUrl = parsed.origin.replace(/\/+$/, "");
+      } catch {
+        throw new ApiError(500, {
+          error: "HOCKER_ONE_BASE_URL / APP_BASE_URL inválido.",
+        });
+      }
+
       const internalSecret = String(
         process.env.HOCKER_ONE_INTERNAL_TOKEN ??
         process.env.CRON_SECRET ??
@@ -216,14 +256,7 @@ export async function POST(req: Request): Promise<Response> {
         throw new ApiError(500, { error: `No se pudo disparar el orquestador cloud: HTTP ${runRes.status}` });
       }
     } else {
-      try {
-        await tasks.trigger("hocker-core-executor", {
-          commandId: id,
-          projectId: ctx.project_id,
-        });
-      } catch {
-        // fallback al polling del agente físico
-      }
+      // El agente físico consume la cola firmada desde Supabase mediante polling.
     }
 
     trace.event({ name: "ORDEN_AUTORIZADA", input: { commandId: id } });

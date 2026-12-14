@@ -1,10 +1,21 @@
+import { cloudflareZeroCreditMode } from "@/lib/cloudflare-zero-credit-policy";
+import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { buildNovaProductionGateContext, getAgiQueueLock } from "@/lib/agi-queue-lock";
-import { requireProjectRole } from "@/app/api/_lib";
+import { requireProjectRole, toApiError } from "@/app/api/_lib";
 import { buildNovaChatActionDraftPreview } from "@/lib/nova-chat-action-drafts";
-import { materializeNovaGitHubActionsFromChat } from "@/lib/nova-github-action-materializer";
-import { buildNovaCapabilitiesReply, buildNovaChatCapabilitiesContext, buildNovaUpstreamRuntimeContext, shouldAnswerCapabilitiesLocally } from "@/lib/hocker-tool-router";
+import { materializeNovaApplicationDeliveryFromChat } from "@/lib/nova-application-delivery-materializer";
+import { materializeNovaMcpActionsFromUpstream } from "@/lib/nova-mcp-action-materializer";
+import {
+  buildNovaCapabilitiesReply,
+  buildNovaChatCapabilitiesContext,
+  buildNovaUpstreamRuntimeContext,
+  shouldAnswerCapabilitiesLocally,
+} from "@/lib/hocker-tool-router";
+import { log } from "@/lib/logger";
+import { persistDedicatedNovaFallbackTurn } from "@/lib/agi-session-store";
+import { runToolEnabledUnifiedNovaChat, decideNovaChatRoutes } from "@/lib/unified-nova-chat-runtime";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,7 +30,7 @@ const ChatSchema = z.object({
   allow_actions: z.boolean().default(false),
   user_id: z.string().nullable().optional(),
   user_email: z.string().email().nullable().optional(),
-  context_data: z.record(z.unknown()).optional(),
+  context_data: z.record(z.string(), z.unknown()).optional(),
 });
 
 type NovaChatResponse = {
@@ -33,6 +44,14 @@ type NovaChatResponse = {
   agi_id?: string;
   actions?: unknown[];
   trace_id?: string | null;
+  citations?: Array<{
+    url: string;
+    title?: string;
+    cited_text?: string;
+    start_index?: number;
+    end_index?: number;
+    provider: string;
+  }>;
   meta?: Record<string, unknown>;
   error?: string;
 };
@@ -45,7 +64,11 @@ function getNovaKey(): string {
   return String(process.env.NOVA_ORCHESTRATOR_KEY ?? "").trim();
 }
 
-function sanitizeNovaPayload(payload: NovaChatResponse, injectedMeta: Record<string, unknown>, localActionDraft: Record<string, unknown> | null = null): Record<string, unknown> {
+function sanitizeNovaPayload(
+  payload: NovaChatResponse,
+  injectedMeta: Record<string, unknown>,
+  localActionDraft: Record<string, unknown> | null = null,
+): Record<string, unknown> {
   if (!payload.ok) {
     return {
       ok: false,
@@ -72,6 +95,7 @@ function sanitizeNovaPayload(payload: NovaChatResponse, injectedMeta: Record<str
     agi_id: payload.agi_id,
     actions: localActionDraft ? [localActionDraft] : [],
     trace_id: payload.trace_id ?? null,
+    citations: payload.citations ?? [],
     meta: {
       reason: payload.meta?.reason,
       agi_registry: payload.meta?.agi_registry,
@@ -81,11 +105,17 @@ function sanitizeNovaPayload(payload: NovaChatResponse, injectedMeta: Record<str
         allow_write: false,
         requested_actions: false,
         enqueued_actions: localActionDraft ? [localActionDraft] : [],
-        action_policy: localActionDraft ? "nova_chat_action_draft_12_7j_no_execution" : "production_gate_12_7c_1_chat_does_not_enqueue_actions",
+        action_policy: localActionDraft
+          ? "nova_chat_action_draft_12_7j_no_execution"
+          : "production_gate_12_7c_1_chat_does_not_enqueue_actions",
         upstream_requested_actions: controls.requested_actions,
       },
       context_data: payload.meta?.context_data ?? {},
       chat_action_draft: localActionDraft,
+      web: {
+        citations: Array.isArray(payload.citations) ? payload.citations.length : 0,
+        grounded: Array.isArray(payload.citations) && payload.citations.length > 0,
+      },
       ...injectedMeta,
     },
   };
@@ -94,14 +124,6 @@ function sanitizeNovaPayload(payload: NovaChatResponse, injectedMeta: Record<str
 export async function POST(req: Request): Promise<Response> {
   const baseUrl = getNovaBaseUrl();
   const key = getNovaKey();
-
-  if (!baseUrl || !key) {
-    return NextResponse.json(
-      { ok: false, error: "NOVA no está configurada en el entorno de producción." },
-      { status: 500 },
-    );
-  }
-
   const jsonBody: unknown = await req.json().catch(() => ({}));
   const parsed = ChatSchema.safeParse(jsonBody);
 
@@ -112,28 +134,58 @@ export async function POST(req: Request): Promise<Response> {
     );
   }
 
-  const queueLock = await getAgiQueueLock(parsed.data.project_id);
+  let chatCtx: Awaited<ReturnType<typeof requireProjectRole>>;
+  try {
+    chatCtx = await requireProjectRole(parsed.data.project_id, ["owner", "admin", "operator", "viewer"]);
+  } catch (error) {
+    const apiError = toApiError(error);
+    return NextResponse.json(apiError.payload, { status: apiError.status });
+  }
+
+  const queueLock = await getAgiQueueLock(chatCtx.project_id);
   const productionGateContext = buildNovaProductionGateContext(queueLock);
-  const capabilitiesContract = buildNovaChatCapabilitiesContext(parsed.data.message, parsed.data.project_id);
+  const capabilitiesContract = buildNovaChatCapabilitiesContext(parsed.data.message, chatCtx.project_id);
   const injectedMeta = { ...productionGateContext, capabilities_contract: capabilitiesContract };
-  const upstreamRuntimeContext = buildNovaUpstreamRuntimeContext(capabilitiesContract, productionGateContext);
+  const upstreamRuntimeContext = buildNovaUpstreamRuntimeContext(
+    capabilitiesContract,
+    productionGateContext,
+  );
 
   let localActionDraft: Record<string, unknown> | null = null;
+  let upstreamActionActorId: string | null = null;
   const draftPreview = buildNovaChatActionDraftPreview({
-    project_id: parsed.data.project_id,
+    project_id: chatCtx.project_id,
     message: parsed.data.message,
     queue_lock: queueLock,
   });
 
+  const routeThroughEngineeringRuntime =
+    draftPreview?.scope === "github_code";
+
   if (draftPreview && parsed.data.allow_actions) {
-    const ctx = await requireProjectRole(parsed.data.project_id, ["owner", "admin", "operator"]);
-    localActionDraft = await materializeNovaGitHubActionsFromChat({
-      project_id: ctx.project_id,
-      message: parsed.data.message,
-      queue_lock: queueLock,
-      created_by: ctx.user.id,
-    }) as Record<string, unknown> | null;
-  } else if (draftPreview) {
+    try {
+      const actionCtx = await requireProjectRole(chatCtx.project_id, ["owner", "admin", "operator"]);
+      upstreamActionActorId = actionCtx.user.id;
+
+      // New-app bootstrap keeps its deterministic GitHub -> Vercel chain.
+      // Existing-app engineering always reaches the real NOVA tool loop so
+      // read-only inspection can happen before any mutation is proposed.
+      if (draftPreview.scope === "application_delivery") {
+        localActionDraft = (await materializeNovaApplicationDeliveryFromChat({
+          project_id: actionCtx.project_id,
+          message: parsed.data.message,
+          queue_lock: queueLock,
+          created_by: actionCtx.user.id,
+        })) as Record<string, unknown> | null;
+      }
+    } catch (error) {
+      const apiError = toApiError(error);
+      return NextResponse.json(apiError.payload, { status: apiError.status });
+    }
+  } else if (draftPreview && !routeThroughEngineeringRuntime) {
+    // Non-engineering action requests stay in the safe local draft path.
+    // Engineering requests must still execute READ-only MCP inspection even
+    // when allow_actions=false; writes remain blocked until Owner Gate.
     localActionDraft = draftPreview as Record<string, unknown>;
   }
 
@@ -146,7 +198,7 @@ export async function POST(req: Request): Promise<Response> {
 
     return Response.json({
       ok: true,
-      project_id: parsed.data.project_id,
+      project_id: chatCtx.project_id,
       thread_id: null,
       reply: materialized
         ? "Preparé acciones GitHub reales en cola segura. No ejecuté nada: quedaron esperando autorización Owner Gate."
@@ -182,7 +234,7 @@ export async function POST(req: Request): Promise<Response> {
     return NextResponse.json(
       {
         ok: true,
-        project_id: parsed.data.project_id,
+        project_id: chatCtx.project_id,
         thread_id: parsed.data.thread_id ?? null,
         reply: buildNovaCapabilitiesReply(capabilitiesContract),
         intent: "capabilities",
@@ -190,7 +242,7 @@ export async function POST(req: Request): Promise<Response> {
         actions: [],
         trace_id: null,
         meta: {
-          reason: "Respuesta local desde capabilities_contract. No se llamó a nova.agi porque es estado real del sistema.",
+          reason: "Respuesta local desde capabilities_contract. No se llamó a un runtime de inferencia porque es estado real del sistema.",
           controls: {
             allow_write: false,
             requested_actions: false,
@@ -205,56 +257,305 @@ export async function POST(req: Request): Promise<Response> {
     );
   }
 
+  if (parsed.data.allow_actions && !upstreamActionActorId) {
+    try {
+      const actionCtx = await requireProjectRole(chatCtx.project_id, ["owner", "admin", "operator"]);
+      upstreamActionActorId = actionCtx.user.id;
+    } catch (error) {
+      const apiError = toApiError(error);
+      return NextResponse.json(apiError.payload, { status: apiError.status });
+    }
+  }
+
+  const requestThreadId = parsed.data.thread_id ?? randomUUID();
+  const requestTraceId = randomUUID();
   const guardedPayload = {
     ...parsed.data,
+    thread_id: requestThreadId,
+    project_id: chatCtx.project_id,
+    user_id: chatCtx.user.id,
+    user_email: chatCtx.user.email ?? null,
     mode: "auto",
     prefer: "auto",
-    allow_actions: false,
+    allow_actions: Boolean(upstreamActionActorId),
     context_data: {
       ...(parsed.data.context_data ?? {}),
       hocker_runtime: {
-        ...(typeof parsed.data.context_data?.hocker_runtime === "object" ? parsed.data.context_data.hocker_runtime : {}),
+        ...(typeof parsed.data.context_data?.hocker_runtime === "object"
+          ? parsed.data.context_data.hocker_runtime
+          : {}),
         ...upstreamRuntimeContext,
+        request_trace_id: requestTraceId,
       },
     },
   };
 
-  const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 55_000);
+  const finalizeRuntimeResponse = async (
+    responseJson: NovaChatResponse,
+    runtimeMeta: Record<string, unknown>,
+    status = 200,
+  ): Promise<Response> => {
+    let mcpBridge: Awaited<ReturnType<typeof materializeNovaMcpActionsFromUpstream>> = {
+      actions: [],
+      rejected: [],
+    };
 
+    const responseMeta = responseJson.meta;
+    const responseMcp =
+      responseMeta &&
+      typeof responseMeta.mcp === "object" &&
+      responseMeta.mcp !== null &&
+      !Array.isArray(responseMeta.mcp)
+        ? (responseMeta.mcp as Record<string, unknown>)
+        : {};
+    const hasDeferredMcpActions =
+      Array.isArray(responseMcp.deferred_actions) && responseMcp.deferred_actions.length > 0;
+
+    if (upstreamActionActorId && hasDeferredMcpActions) {
+      try {
+        mcpBridge = await materializeNovaMcpActionsFromUpstream({
+          project_id: chatCtx.project_id,
+          created_by: upstreamActionActorId,
+          original_message: parsed.data.message,
+          trace_id: responseJson.trace_id ?? requestTraceId,
+          upstream_meta: responseMeta,
+        });
+      } catch (error) {
+        mcpBridge = {
+          actions: [],
+          rejected: [{ reason: "El borrador MCP no pasó la validación de Hocker One." }],
+        };
+        log.error("NOVA MCP Owner Gate materialization rejected", {
+          route: "/api/nova/chat",
+          detail: error instanceof Error ? error.message.slice(0, 240) : "unknown",
+        });
+      }
+    }
+
+    const safePayload = sanitizeNovaPayload(
+      responseJson,
+      { ...injectedMeta, ...runtimeMeta },
+      localActionDraft,
+    );
+    const currentActions = Array.isArray(safePayload.actions) ? safePayload.actions : [];
+    safePayload.actions = [...currentActions, ...mcpBridge.actions];
+
+    // The model only PROPOSES; report the actual durable queue outcome.
+    // Do not claim that code was changed when validation/Queue Lock rejected it.
+    const githubProposalRequested = Array.isArray(responseMcp.deferred_actions) &&
+      responseMcp.deferred_actions.some((item: unknown) => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+        const draft = item as Record<string, unknown>;
+        return draft.provider === "github" && draft.tool === "propose_code_change";
+      });
+    if (githubProposalRequested) {
+      const githubDraft = (responseMcp.deferred_actions as unknown[]).find((item) => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+        const value = item as Record<string, unknown>;
+        return value.provider === "github" && value.tool === "propose_code_change";
+      }) as Record<string, unknown> | undefined;
+      const draftArgs = githubDraft?.args && typeof githubDraft.args === "object" &&
+        !Array.isArray(githubDraft.args) ? githubDraft.args as Record<string, unknown> : {};
+      const fileCount = Array.isArray(draftArgs.changes) ? draftArgs.changes.length : 1;
+      const expectedCount = fileCount + 2; // branch + N governed file writes + draft PR
+      safePayload.reply = mcpBridge.actions.length === expectedCount && mcpBridge.rejected.length === 0
+        ? "NOVA preparó " + String(expectedCount) + " acciones GitHub protegidas: crear rama, actualizar " +
+          String(fileCount) + (fileCount === 1 ? " archivo" : " archivos") +
+          " y abrir PR draft. Están pendientes de aprobación Owner Gate; todavía no se modificó GitHub."
+        : "La propuesta de código no se materializó completamente y no se autorizó ninguna ejecución. Revisa el detalle de rechazo y las acciones que pudieran haber quedado pendientes en Owner Gate.";
+    }
+
+    const safeMeta =
+      safePayload.meta &&
+      typeof safePayload.meta === "object" &&
+      !Array.isArray(safePayload.meta)
+        ? (safePayload.meta as Record<string, unknown>)
+        : {};
+    const safeControls =
+      safeMeta.controls &&
+      typeof safeMeta.controls === "object" &&
+      !Array.isArray(safeMeta.controls)
+        ? (safeMeta.controls as Record<string, unknown>)
+        : {};
+
+    safeControls.requested_actions = parsed.data.allow_actions;
+    safeControls.enqueued_actions = safePayload.actions;
+    safeControls.upstream_requested_actions = Boolean(upstreamActionActorId);
+    if (mcpBridge.actions.length > 0) {
+      safeControls.action_policy = "nova_mcp_actions_waiting_owner_gate";
+    }
+
+    safeMeta.controls = safeControls;
+    safeMeta.mcp_owner_gate = {
+      requested: parsed.data.allow_actions,
+      drafts_received: hasDeferredMcpActions,
+      materialized: mcpBridge.actions.length,
+      rejected: mcpBridge.rejected,
+    };
+    safePayload.meta = safeMeta;
+
+    return NextResponse.json(safePayload, {
+      status,
+      headers: { "Cache-Control": "no-store, max-age=0" },
+    });
+  };
+
+  try {
+    const local = await runToolEnabledUnifiedNovaChat({
+      project_id: chatCtx.project_id,
+      thread_id: requestThreadId,
+      message: parsed.data.message,
+      user_id: chatCtx.user.id,
+      user_email: chatCtx.user.email ?? null,
+      context_data: guardedPayload.context_data,
+      allow_actions: Boolean(upstreamActionActorId),
+      oidc_token: req.headers.get("x-vercel-oidc-token"),
+      trace_id: requestTraceId,
+    });
+
+    return await finalizeRuntimeResponse(
+      local as unknown as NovaChatResponse,
+      {
+        runtime_primary: "hocker-one-unified",
+        dedicated_fallback_used: false,
+      },
+      200,
+    );
+  } catch (localError) {
+    log.error("NOVA unified runtime failure", {
+      route: "/api/nova/chat",
+      detail: localError instanceof Error ? localError.message.slice(0, 240) : "unknown",
+      request_trace_id: requestTraceId,
+    });
+  }
+
+  // In explicit Free-only mode, NEVER fall back to the dedicated runtime:
+  // its provider plan and token spending controls have not been certified.
+  if (cloudflareZeroCreditMode() || decideNovaChatRoutes({ project_id: chatCtx.project_id, message: parsed.data.message, allow_actions: Boolean(upstreamActionActorId) }).freeOnlyChat) {
+    return NextResponse.json({
+      ok: false, error: "NOVA Free-only inference was unavailable; no paid fallback executed.",
+      meta: { ...injectedMeta, runtime_primary: "hocker-one-unified",
+        dedicated_fallback_used: false, cloudflare_free_only: true,
+        request_trace_id: requestTraceId },
+    }, { status: 503, headers: { "Cache-Control": "no-store" } });
+  }
+
+  if (!baseUrl || !key) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "NOVA no pudo completar la solicitud con las rutas disponibles.",
+        meta: {
+          ...injectedMeta,
+          runtime_primary: "hocker-one-unified",
+          dedicated_fallback_available: false,
+          request_trace_id: requestTraceId,
+        },
+      },
+      { status: 503, headers: { "Cache-Control": "no-store, max-age=0" } },
+    );
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 8_000);
   try {
     const res = await fetch(`${baseUrl}/api/v1/chat`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${key}`,
-        "X-Hocker-Source": "hocker.one.production-gate",
+        "X-Hocker-Source": "hocker.one.compatibility-fallback",
       },
       body: JSON.stringify(guardedPayload),
       signal: controller.signal,
       cache: "no-store",
     });
-
     const responseJson = (await res.json().catch(() => ({}))) as NovaChatResponse;
-    const safePayload = sanitizeNovaPayload(responseJson, injectedMeta, localActionDraft);
+    if (!res.ok || responseJson.ok !== true || !String(responseJson.reply ?? "").trim()) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "NOVA no pudo completar la solicitud con las rutas disponibles.",
+          meta: {
+            ...injectedMeta,
+            runtime_primary: "hocker-one-unified",
+            dedicated_fallback_used: true,
+            dedicated_fallback_result: "unavailable",
+            request_trace_id: requestTraceId,
+          },
+        },
+        { status: 502, headers: { "Cache-Control": "no-store, max-age=0" } },
+      );
+    }
 
-    return NextResponse.json(safePayload, {
-      status: res.status,
-      headers: { "Cache-Control": "no-store, max-age=0" },
-    });
+    try {
+      await persistDedicatedNovaFallbackTurn({
+        thread_id: requestThreadId,
+        project_id: chatCtx.project_id,
+        user_id: chatCtx.user.id,
+        user_message: parsed.data.message,
+        assistant_message: String(responseJson.reply),
+        request_trace_id: requestTraceId,
+        provider: responseJson.provider ?? null,
+        model: responseJson.model ?? null,
+        meta: {
+          dedicated_trace_id: responseJson.trace_id ?? null,
+          imported_at: new Date().toISOString(),
+        },
+      });
+    } catch (memoryError) {
+      log.error("NOVA dedicated fallback memory import failed", {
+        route: "/api/nova/chat",
+        detail: memoryError instanceof Error ? memoryError.message.slice(0, 240) : "unknown",
+        request_trace_id: requestTraceId,
+      });
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "NOVA obtuvo una respuesta, pero no pudo asegurar la continuidad de memoria. Reintenta la solicitud.",
+          meta: {
+            ...injectedMeta,
+            runtime_primary: "hocker-one-unified",
+            dedicated_fallback_used: true,
+            dedicated_fallback_result: "memory_import_failed",
+            request_trace_id: requestTraceId,
+          },
+        },
+        { status: 503, headers: { "Cache-Control": "no-store, max-age=0" } },
+      );
+    }
+
+    return await finalizeRuntimeResponse(
+      { ...responseJson, thread_id: requestThreadId },
+      {
+        runtime_primary: "hocker-one-unified",
+        dedicated_fallback_used: true,
+        dedicated_fallback_runtime: "nova-dedicated-compatibility",
+        fallback_memory_imported: true,
+        request_trace_id: requestTraceId,
+      },
+      res.status,
+    );
   } catch (error) {
     const isTimeout = error instanceof Error && error.name === "AbortError";
+    log.error("NOVA compatibility fallback failure", {
+      route: "/api/nova/chat",
+      timeout: isTimeout,
+      request_trace_id: requestTraceId,
+    });
     return NextResponse.json(
       {
         ok: false,
-        error: isTimeout
-          ? "Timeout: NOVA excedió la ventana de respuesta de 55s."
-          : error instanceof Error
-            ? error.message
-            : "Fallo de conexión con NOVA.",
-        meta: injectedMeta,
+        error: "NOVA no pudo completar la solicitud con las rutas disponibles.",
+        meta: {
+          ...injectedMeta,
+          runtime_primary: "hocker-one-unified",
+          dedicated_fallback_used: true,
+          dedicated_fallback_result: isTimeout ? "timeout" : "unavailable",
+          request_trace_id: requestTraceId,
+        },
       },
-      { status: 502 },
+      { status: 502, headers: { "Cache-Control": "no-store, max-age=0" } },
     );
   } finally {
     clearTimeout(timeoutId);

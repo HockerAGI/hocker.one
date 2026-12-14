@@ -1,8 +1,18 @@
+import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
+
+/** Timing-safe string comparison to prevent side-channel attacks. */
+function safeTokenEqual(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const aBuf = Buffer.from(a);
+  const bBuf = Buffer.from(b);
+  if (aBuf.length !== bBuf.length) return false;
+  return crypto.timingSafeEqual(aBuf, bBuf);
+}
 
 async function runOrchestrator(req: Request): Promise<NextResponse> {
   const cronSecret = String(process.env.CRON_SECRET ?? "").trim();
@@ -14,11 +24,28 @@ async function runOrchestrator(req: Request): Promise<NextResponse> {
     );
   }
 
-  const auth = req.headers.get("authorization") ?? "";
-  if (auth !== `Bearer ${cronSecret}`) {
+  const auth = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "").trim();
+  if (!safeTokenEqual(auth, cronSecret)) {
     return NextResponse.json(
       { ok: false, error: "Unauthorized" },
       { status: 401 },
+    );
+  }
+
+  // El forward interno a /api/orchestrator/run debe usar EXACTAMENTE la misma
+  // precedencia de token que ese endpoint valida (HOCKER_ONE_INTERNAL_TOKEN, y
+  // si no existe, CRON_SECRET). Reenviar solo CRON_SECRET provoca un 401 cuando
+  // ambos secretos difieren. Mismo patrón que commands/ y commands/approve/.
+  const internalSecret = String(
+    process.env.HOCKER_ONE_INTERNAL_TOKEN ??
+      process.env.CRON_SECRET ??
+      "",
+  ).trim();
+
+  if (!internalSecret) {
+    return NextResponse.json(
+      { ok: false, error: "HOCKER_ONE_INTERNAL_TOKEN / CRON_SECRET no configurado para despachar al orquestador." },
+      { status: 500 },
     );
   }
 
@@ -34,7 +61,7 @@ async function runOrchestrator(req: Request): Promise<NextResponse> {
     const res = await fetch(new URL("/api/orchestrator/run", baseUrl), {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${cronSecret}`,
+        Authorization: `Bearer ${internalSecret}`,
         "content-type": "application/json",
       },
       cache: "no-store",

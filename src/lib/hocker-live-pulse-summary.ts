@@ -1,4 +1,4 @@
-import { createClient } from "@supabase/supabase-js";
+import { createAdminSupabase } from "@/lib/supabase-admin";
 
 export type HockerLivePulseSummary = {
   ok: boolean;
@@ -47,34 +47,34 @@ function empty(source: HockerLivePulseSummary["source"], message: string): Hocke
   };
 }
 
+type AdminClient = ReturnType<typeof createAdminSupabase>;
+type CountQuery = ReturnType<ReturnType<AdminClient["from"]>["select"]>;
+
 async function safeCount(
-  sb: any,
+  sb: AdminClient,
   table: string,
-  apply?: (q: any) => any,
+  apply?: (q: CountQuery) => CountQuery,
 ) {
   try {
-    let q = sb.from(table).select("*", { count: "exact", head: true });
+    let q: CountQuery = sb.from(table).select("*", { count: "exact", head: true });
     if (apply) q = apply(q);
     const { count, error } = await q;
-    if (error) return 0;
-    return count || 0;
+    if (error || typeof count !== "number") throw new Error("SUPABASE_PULSE_COUNT_UNAVAILABLE");
+    return count;
   } catch {
-    return 0;
+    throw new Error("SUPABASE_PULSE_COUNT_UNAVAILABLE");
   }
 }
 
 export async function getHockerLivePulseSummary(): Promise<HockerLivePulseSummary> {
-  const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-
-  if (!url || !key) {
+  let sb: AdminClient;
+  try {
+    sb = createAdminSupabase();
+  } catch {
     return empty("no_config", "Sin conexión privada a Supabase.");
   }
 
   try {
-    const sb = createClient(url, key, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
 
     const [
       approvedLearning,
@@ -102,12 +102,22 @@ export async function getHockerLivePulseSummary(): Promise<HockerLivePulseSummar
         .maybeSingle(),
     ]);
 
-    const repeatedSeen =
-      (learningSeen.data || []).reduce((sum: number, row: any) => sum + Math.max(0, num(row.times_seen) - 1), 0) +
-      (memorySeen.data || []).reduce((sum: number, row: any) => sum + Math.max(0, num(row.times_seen) - 1), 0) +
-      (errorSeen.data || []).reduce((sum: number, row: any) => sum + Math.max(0, num(row.times_seen) - 1), 0);
+    if (learningSeen.error || memorySeen.error || errorSeen.error || latestMemoryRes.error) {
+      throw new Error("SUPABASE_PULSE_READ_UNAVAILABLE");
+    }
 
-    const latest = latestMemoryRes.data as any | null;
+    const repeatedSeen =
+      (learningSeen.data || []).reduce((sum: number, row: { times_seen?: unknown }) => sum + Math.max(0, num(row.times_seen) - 1), 0) +
+      (memorySeen.data || []).reduce((sum: number, row: { times_seen?: unknown }) => sum + Math.max(0, num(row.times_seen) - 1), 0) +
+      (errorSeen.data || []).reduce((sum: number, row: { times_seen?: unknown }) => sum + Math.max(0, num(row.times_seen) - 1), 0);
+
+    const latest = latestMemoryRes.data as {
+      title?: unknown;
+      source_agi_id?: unknown;
+      target_agi_ids?: unknown;
+      times_seen?: unknown;
+      created_at?: unknown;
+    } | null;
 
     return {
       ok: true,

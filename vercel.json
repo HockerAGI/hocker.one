@@ -1,0 +1,35 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "nextjs",
+  "buildCommand": "npm run build",
+  "installCommand": "npm ci",
+  "outputDirectory": ".next",
+  "regions": ["sfo1"],
+  "crons": [
+    {
+      "path": "/api/context-bridge/reconcile",
+      "schedule": "17 8 * * *"
+    }
+  ],
+  "git": {
+    "deploymentEnabled": {
+      "ci-repair-no-deploy-20260803": false,
+      "fix/oidc-gateway-auth-20260803": false
+    }
+  },
+  "headers": [
+    {
+      "source": "/api/health/ping",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-store, max-age=0" },
+        { "key": "X-Content-Type-Options", "value": "nosniff" }
+      ]
+    },
+    {
+      "source": "/api/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "no-store, max-age=0" }
+      ]
+    }
+  ]
+}

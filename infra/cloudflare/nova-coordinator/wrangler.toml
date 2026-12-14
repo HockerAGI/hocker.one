@@ -1,0 +1,21 @@
+name = "hocker-nova-coordinator"
+main = "index.mjs"
+compatibility_date = "2026-11-13"
+workers_dev = true
+
+# Mirrors settings already configured in Cloudflare Production.
+# Keep all credentials in Cloudflare Secrets, NEVER in this file.
+[vars]
+NOVA_COORDINATOR_ENABLED = "true"
+NOVA_FREE_INVENTORY_ENABLED = "true"
+
+# The ONE existing production cron; do not add another scheduled Worker.
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Free Workers Logs: bounded existing Cron, no extra provider.
+# Logs contain only safe Worker event/status fields; no bindings/secrets.
+[observability]
+enabled = true
+head_sampling_rate = 1
+redact_query_string = true

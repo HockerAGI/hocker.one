@@ -1,36 +1,91 @@
-# HOCKER ONE | Control Plane (Matriz Central)
+# Hocker One
 
-**Estado:** Operativo | **Fase:** Omni-Sync 2025
-**Director:** Armando (Hocker)
-**Orquestación:** NOVA Central Intelligence
+Hocker One es el **control plane privado y gobernado** del ecosistema HOCKER. Centraliza NOVA, las 16 AGIs canónicas, aprobaciones Owner, evidencia operativa, integraciones y superficies de administración sin convertir el chat en autoridad de escritura.
 
-Centro de mando táctico (Control Plane) multi-proyecto diseñado bajo la arquitectura *Dark Glass*. Este ecosistema supervisa, despliega y administra funciones avanzadas en sincronía con `nova.agi`.
+## Arquitectura actual
 
-## ⚙️ Arquitectura de Sincronización
-- **Enlace Directo:** Comunicación bidireccional con `nova.agi` vía `/api/nova/chat`.
-- **Seguridad de Trasmisión:** Autenticación estricta mediante `Authorization: Bearer ${NOVA_ORCHESTRATOR_KEY}`.
-- **Telemetría Aislada:** Monitoreo de eventos y ejecución de comandos filtrados y segmentados por `project_id`.
-- **Gobernanza Total:** Control absoluto de permisos de escritura (`allow_write`) y detención de emergencia (`kill_switch`) por proyecto.
-- **Memoria Eficiente:** **NO** se duplica la memoria. `nova.agi` es la única fuente de verdad y persiste su propia información en `nova_threads` / `nova_messages`.
+- **NOVA primaria:** `/chat` es la experiencia inmersiva de conversación. Hocker One intenta resolver el flujo ordinario desde su runtime unificado.
+- **Fallback dedicado:** `nova.agi` permanece como compatibilidad/supervivencia. No debe tratarse como runtime certificado sin deployment/revision, readiness, logs y E2E verificables.
+- **AGIs:** `/agis` muestra estado y decisión primero; una sola acción Owner coordina la certificación resumible. La evidencia técnica vive en detalle progresivo.
+- **Persistencia:** Supabase mantiene Auth, estado durable, ejecuciones, feedback, evidencia y contratos RLS/RPC. Compartir proyecto no elimina boundaries de rol/proyecto.
+- **Owner Gate:** acciones materiales, relajación de safeguards y certificación crítica permanecen protegidas. `allow_actions=false` es el baseline de las 16 AGIs.
+- **Native Tool Fabric:** las capacidades MCP llegan al modelo como native function tools; NOVA descubre herramientas y AGIs por capability/contexto sin selección manual ordinaria.
+- **AGI federation:** NOVA puede delegar a AGIs especialistas mediante la cola canónica de tareas/runs, con lineage y límites; SYNTIA reutiliza el Learning Extractor/Memory Mirror para conocimiento selectivo.
+- **Web Research:** el runtime admite búsqueda nativa del proveedor y citas normalizadas cuando hay una ruta autorizada y configurada. El modo `AGI_ZERO_CREDIT_ONLY` la rechaza; código presente no demuestra un proveedor vivo.
+- **Dynamic MCP:** futuros providers pueden entrar por manifest gobernado y HTTPS allowlist sin crear otro registry.
+- **Operating Loop:** Work Session, Research, Candidate y Approval son una envoltura de orquestación sobre stores/gates existentes; no crean una segunda autoridad.
+- **Proveedores:** Gateway, modelos y conectores son reemplazables; provider/model son telemetría, no identidad pública ni autorización.
 
----
+## Navegación privada
 
-## 🛠️ Requisitos de Infraestructura
-Para levantar el escudo y activar la Matriz, el nodo local/servidor debe cumplir con:
-- **Motor:** Node.js 18+ (Se recomienda Node 20+ para máxima estabilidad).
-- **Base de Datos:** Proyecto activo en Supabase (DB + Auth configurado).
-- **Conectividad:** `nova.agi` debe estar desplegado, en línea y accesible públicamente (obligatorio HTTPS).
+La interfaz usa seis destinos conceptuales en escritorio: **Inicio, NOVA, Trabajo, Ecosistema, Operación y Más**. En móvil se compacta a cinco: **Inicio, NOVA, Trabajo, Ecosistema y Más**.
 
-### Dependencias Tácticas Críticas
-- `@supabase/supabase-js` (Gestión de estado y telemetría en tiempo real)
-- `@supabase/ssr` (Soberanía de autenticación Server-Side)
+No se deben reintroducir menús técnicos permanentes, tarjetas duplicadas o controles de workspace que no ayuden a decidir. La búsqueda global conserva acceso a rutas secundarias sin saturar el shell.
 
----
+## Certificación AGI
 
-## 🚀 Despliegue de la Matriz (Setup Rápido)
+La versión de scoring vigente en código es **`score-v5`**. La certificación sólo puede derivarse de evidencia del suite/scoring vigente y referencias de ejecución verificables.
 
-### 1) Inicialización del Entorno
-Clona la estructura y sincroniza las dependencias. El entorno se encargará de instalar los paquetes sin comprometer el Lockfile.
+- evidencia `score-v1` / `score-v2` = histórica;
+- evidencia histórica no se reescribe ni se promociona silenciosamente a `score-v5`;
+- snapshot parcial = fail closed;
+- ceremonia Owner requiere AAL2 real;
+- no insertar filas de eval manualmente;
+- ninguna prueba de certificación puede ejecutar writes externos.
+
+## Requisitos
+
+- Node.js **22.x**
+- npm con `package-lock.json`
+- proyecto Supabase configurado para el entorno correspondiente
+
+## Desarrollo local
 
 ```bash
-npm install
+npm ci
+npm run dev
+```
+
+Antes de proponer un merge funcional:
+
+```bash
+npm test
+npm run typecheck
+npm run lint
+npm run build
+npm audit
+```
+
+CI usa instalación reproducible y ejecuta esos gates de forma secuencial. Los workflows Android se activan sólo para superficies Android/PWA relevantes y Lighthouse Diagnostics es manual.
+
+## Seguridad y evidencia
+
+- No guardar secrets ni shared Owner keys en cliente.
+- No usar un Preview histórico como evidencia de un SHA nuevo.
+- No confundir adapter/configuración con conexión verificada.
+- No ampliar grants/RLS para silenciar Supabase Advisor.
+- Un `unused_index` de Advisor es una señal de investigación; no implica `DROP INDEX` automático.
+- Leaked Password Protection sigue desactivada y visible como limitación del plan Supabase Free; no se considera corregida ni se oculta el riesgo. Reabrir su activación si cambia el plan o el alcance de seguridad.
+
+## Continuidad
+
+Orden recomendado para recuperar contexto:
+
+1. `AGENTS.md`
+2. `docs/operations/INDEX.md`
+3. [Issue #306](https://github.com/HockerAGI/hocker.one/issues/306) para el estado E2E actual.
+4. `docs/operations/LIVE_RECONCILIATION_2026-12-01.md` y `docs/operations/LAST_KNOWN_STATE.md` como cortes fechados.
+5. reconsultar GitHub, Vercel, Supabase y proveedores mutables antes de actuar.
+
+El handoff de septiembre y los cierres de agosto son evidencia histórica, no punteros de producción actual.
+
+La jerarquía de verdad es: **producción/configuración y evidencia conectada > `main`/migraciones > contratos ejecutables > documentación canónica > visión/historia**.
+
+## Regla de depuración
+
+Todo elemento existente se clasifica así: aporta y sigue vigente → conservar; aporta pero quedó viejo → reconstruir/adaptar; se solapa → fusionar; no ayuda a comprender, operar, recuperar o auditar → eliminar/descartar.
+
+## Operating Loop v1
+
+El primer slice contractual está integrado en `main`: Work Session state machine, ResearchRecord, ExecutionCandidate, ApprovalEnvelope, WorkSessionEnvelope y hashing determinista. Los siguientes slices deben reutilizar la infraestructura existente y validar primero que no exista ya una implementación equivalente.
+

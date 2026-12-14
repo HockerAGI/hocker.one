@@ -1,3 +1,19 @@
+/**
+ * Hocker ONE — Master Stylesheet
+ *
+ * For maintainability, this file is also available as 7 split modules in src/styles/:
+ *   1. globals-base.css        — :root variables, html/body reset (lines 1-67)
+ *   2. globals-components.css  — @layer components (home, shell, status, access, dock) (lines 68-744)
+ *   3. globals-ux-polish.css   — Hocker UX v2/v3 backdrop, isotype, mobile cleanup (lines 745-1342)
+ *   4. globals-vfx.css         — VFX aurora, grid, scan, line, particles, network (lines 1343-1857)
+ *   5. globals-motion.css      — Cinematic motion system 12.6I-D + 12.6I-E (lines 1858-3671)
+ *   6. globals-nova-chat.css   — NOVA chat production gate, capabilities, self-exec bridge (lines 3672-4180)
+ *   7. globals-soft-shell.css  — Soft shell, bottom dock, hocker cards, focus rings (lines 4181-4456)
+ *
+ * Note: CSS @import with Tailwind @layer requires all @layer references
+ * to be in the same file as the @tailwind directive. The split files
+ * are kept for code review and development reference only.
+ */
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
@@ -32,7 +48,7 @@ body {
   margin: 0;
   background: #030711;
   color: var(--foreground);
-  font-family: var(--font-dm-sans), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--font-inter), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
   text-rendering: geometricPrecision;
 }
@@ -649,6 +665,33 @@ svg {
   text-transform: uppercase;
 }
 
+.hko-bottom-dock-search-btn {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  border-radius: 18px;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  background: rgba(56, 189, 248, 0.08);
+  padding: 11px 6px;
+  color: #67e8f9;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.hko-bottom-dock-search-btn:hover,
+.hko-bottom-dock-search-btn:focus-visible {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.4);
+  outline: none;
+}
+
 @media (max-width: 980px) {
   .hko-hero {
     grid-template-columns: 1fr;
@@ -674,7 +717,6 @@ svg {
   *::before,
   *::after {
     text-shadow: none !important;
-    animation: none !important;
   }
 
   main {
@@ -868,22 +910,31 @@ svg {
   html,
   body {
     background: #030711 !important;
-    font-family: Arial, Helvetica, sans-serif !important;
+    font-family: var(--font-inter), Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
   }
 
-  body *,
-  body *::before,
-  body *::after {
+  /* Mobile perf: reduce ONLY heavy decorative effects (blur / backdrop / canvas glow).
+     Never suppress transforms, transitions or animations globally — doing that breaks
+     the real UI (cards, buttons, menus) and is what produced the "diseño roto" look. */
+  .hko-live-bg,
+  .hko-live-bg *,
+  .hko-grid-glow,
+  .hko-final-vfx,
+  .hko-final-vfx * {
+    animation: none !important;
     -webkit-backdrop-filter: none !important;
     backdrop-filter: none !important;
     filter: none !important;
-    box-shadow: none !important;
-    text-shadow: none !important;
-    transform: none !important;
-    animation: none !important;
-    transition: none !important;
     mix-blend-mode: normal !important;
     will-change: auto !important;
+  }
+
+  .hocker-panel-pro,
+  .hko-page-card,
+  .shell-panel,
+  .shell-card {
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
   }
 
   .hko-home {
@@ -1099,96 +1150,6 @@ svg {
 @media (prefers-reduced-motion: reduce) {
   .hko-live-orb, .hko-fade-up, .hko-orb-pulse { animation: none !important; }
   .hko-module-card:hover, .hko-action-primary:hover, .hko-action-secondary:hover { transform: none !important; }
-}
-
-/* HOCKER ONE UX v3.1 — isotype contrast polish */
-.hko-page-flow { padding-bottom: 9.5rem; }
-@media (min-width: 768px) { .hko-page-flow { padding-bottom: 2rem; } }
-.hko-live-orb { opacity: 0.28; filter: blur(44px); }
-.hko-live-orb-a { width: 190px; height: 190px; }
-.hko-live-orb-b { width: 220px; height: 220px; }
-.hko-live-orb-c { width: 240px; height: 240px; }
-.hko-logo-frame {
-  isolation: isolate;
-  box-shadow:
-    0 16px 42px rgba(2, 8, 23, .42),
-    inset 0 0 0 1px rgba(255,255,255,.08);
-}
-.hko-logo-stage {
-  background:
-    radial-gradient(circle at 35% 25%, rgba(255,255,255,.16), transparent 44%),
-    linear-gradient(145deg, rgba(2,6,23,.88), rgba(15,23,42,.72));
-  border: 1px solid rgba(255,255,255,.10);
-  box-shadow:
-    inset 0 0 22px rgba(2, 8, 23, .55),
-    0 0 24px rgba(34, 211, 238, .10);
-}
-.hko-logo-img {
-  width: auto;
-  height: auto;
-  display: block;
-  filter: drop-shadow(0 8px 16px rgba(0,0,0,.35)) drop-shadow(0 0 10px rgba(125,211,252,.20));
-}
-.hko-logo-aura {
-  position: absolute;
-  inset: -34%;
-  opacity: .92;
-  background: conic-gradient(from 120deg, transparent, rgba(34,211,238,.18), transparent, rgba(168,85,247,.16), transparent);
-  animation: hko-spin-slow 16s linear infinite;
-}
-.hko-logo-cyan { background: linear-gradient(135deg, rgba(34,211,238,.30), rgba(15,23,42,.78) 52%, rgba(8,47,73,.72)); color: rgb(207 250 254); }
-.hko-logo-sky { background: linear-gradient(135deg, rgba(56,189,248,.30), rgba(15,23,42,.78) 52%, rgba(30,58,138,.70)); color: rgb(224 242 254); }
-.hko-logo-violet { background: linear-gradient(135deg, rgba(167,139,250,.32), rgba(15,23,42,.80) 52%, rgba(76,29,149,.68)); color: rgb(237 233 254); }
-.hko-logo-emerald { background: linear-gradient(135deg, rgba(52,211,153,.30), rgba(15,23,42,.78) 52%, rgba(6,78,59,.68)); color: rgb(209 250 229); }
-.hko-logo-amber { background: linear-gradient(135deg, rgba(251,191,36,.30), rgba(15,23,42,.78) 52%, rgba(120,53,15,.68)); color: rgb(254 243 199); }
-.hko-logo-rose { background: linear-gradient(135deg, rgba(251,113,133,.32), rgba(15,23,42,.80) 52%, rgba(136,19,55,.68)); color: rgb(255 228 230); }
-.hko-logo-pink { background: linear-gradient(135deg, rgba(244,114,182,.32), rgba(15,23,42,.80) 52%, rgba(112,26,117,.68)); color: rgb(252 231 243); }
-.hko-nova-panel { border-radius: 34px; }
-.hko-module-card.hko-card-tight { padding: 1.15rem; }
-.hko-card-tight .hko-action-primary,
-.hko-card-tight .hko-action-secondary,
-.hko-action-primary,
-.hko-action-secondary {
-  min-height: 44px;
-  align-items: center;
-  letter-spacing: .12em;
-  font-size: 11px;
-}
-.hko-mini-stat strong { font-size: 1.15rem; }
-.hko-map-panel {
-  position: relative;
-  overflow: hidden;
-  border-radius: 32px;
-  border: 1px solid rgba(255,255,255,.10);
-  background: linear-gradient(145deg, rgba(15,23,42,.64), rgba(2,6,23,.52));
-  padding: 1.25rem;
-}
-.hko-hierarchy-map { display: grid; gap: .75rem; }
-.hko-map-node {
-  border-radius: 22px;
-  border: 1px solid rgba(125,211,252,.18);
-  background: rgba(15,23,42,.58);
-  padding: .9rem 1rem;
-  text-align: center;
-  color: rgb(224 242 254);
-  font-weight: 900;
-}
-.hko-map-node-primary {
-  background: linear-gradient(135deg, rgba(34,211,238,.18), rgba(168,85,247,.12));
-  color: white;
-  box-shadow: 0 0 28px rgba(34,211,238,.12);
-}
-.hko-map-line {
-  height: 22px;
-  width: 1px;
-  margin: 0 auto;
-  background: linear-gradient(to bottom, rgba(125,211,252,.35), rgba(168,85,247,.22));
-}
-@keyframes hko-spin-slow { to { transform: rotate(360deg); } }
-@media (max-width: 520px) {
-  .hko-kicker { letter-spacing: .20em; }
-  .hko-module-card { border-radius: 28px; }
-  .hko-nova-panel { padding: 1.15rem; }
 }
 
 /* HOCKER ONE UX v3.1 — isotype contrast polish */
@@ -1966,7 +1927,7 @@ body {
     radial-gradient(circle at 48% 98%, rgba(47,140,255,.10), transparent 32%),
     linear-gradient(180deg, #02040a 0%, #040817 42%, #01030a 100%);
   color: var(--hko-text);
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-family: var(--font-inter), Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   text-rendering: geometricPrecision;
   -webkit-font-smoothing: antialiased;
   overflow-x: hidden;
@@ -4528,11 +4489,160 @@ html[data-hko-vfx="paused"] *::after {
   scrollbar-color: rgba(95, 231, 255, 0.34) transparent;
 }
 
+.hko-sidebar-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(95, 231, 255, 0.28) transparent;
+}
+
+.hko-sidebar-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.hko-sidebar-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.hko-sidebar-scroll::-webkit-scrollbar-thumb {
+  background: rgba(95, 231, 255, 0.28);
+  border-radius: 9999px;
+}
+
+.hko-sidebar-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(95, 231, 255, 0.45);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .nova-pulse,
   .hocker-card,
   .owner-action {
     animation: none !important;
     transition: none !important;
+  }
+}
+
+
+/* === HOCKER UI ALIGNMENT V4 === */
+.hko-page-shell {
+  position: relative;
+  isolation: isolate;
+  padding: clamp(1rem, 2vw, 1.5rem);
+  background:
+    radial-gradient(circle at 20% 0%, rgba(96, 165, 250, 0.10), transparent 30%),
+    radial-gradient(circle at 80% 16%, rgba(168, 85, 247, 0.08), transparent 28%);
+}
+
+.hko-page-shell::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.03), transparent 26%),
+    radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.05), transparent 34%);
+  opacity: 0.72;
+  mix-blend-mode: screen;
+}
+
+.hko-page-card,
+.hocker-card {
+  background:
+    linear-gradient(180deg, rgba(9, 14, 26, 0.92) 0%, rgba(6, 10, 18, 0.78) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 28px;
+  box-shadow:
+    0 1px 0 rgba(255, 255, 255, 0.04) inset,
+    0 24px 70px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(24px) saturate(1.15);
+}
+
+.hko-page-head {
+  gap: 1rem;
+  align-items: flex-start;
+}
+
+.hko-page-title-block h1 {
+  letter-spacing: -0.04em;
+  line-height: 0.95;
+}
+
+.hko-page-title-block > p {
+  max-width: 72ch;
+  line-height: 1.65;
+}
+
+.hko-page-actions {
+  align-items: flex-start;
+}
+
+.hko-page-actions .button,
+.hko-page-actions a,
+.hko-page-actions button,
+.hko-page-actions input,
+.hko-page-actions textarea {
+  min-height: 48px;
+  border-radius: 999px;
+}
+
+.hko-owner-page {
+  position: relative;
+  isolation: isolate;
+  background:
+    radial-gradient(circle at 20% 0%, rgba(96, 165, 250, 0.16), transparent 30%),
+    radial-gradient(circle at 82% 14%, rgba(168, 85, 247, 0.12), transparent 26%),
+    linear-gradient(180deg, #03060d 0%, #050816 44%, #03050b 100%);
+}
+
+.hko-owner-page::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, transparent 0%, rgba(255, 255, 255, 0.02) 50%, transparent 100%),
+    radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.05), transparent 34%);
+  opacity: 0.85;
+  mix-blend-mode: screen;
+}
+
+.hko-owner-page .hocker-card {
+  background:
+    linear-gradient(180deg, rgba(8, 13, 24, 0.88) 0%, rgba(5, 8, 16, 0.76) 100%);
+}
+
+.hko-owner-page .hocker-focus-ring:focus-visible,
+.hko-page-actions .button:focus-visible,
+.hko-page-actions a:focus-visible,
+.hko-page-actions button:focus-visible,
+.hko-page-actions input:focus-visible,
+.hko-page-actions textarea:focus-visible {
+  outline: 2px solid rgba(125, 211, 252, 0.85);
+  outline-offset: 3px;
+}
+
+@media (max-width: 768px) {
+  .hko-page-shell {
+    padding: 0.85rem;
+  }
+
+  .hko-page-card,
+  .hocker-card {
+    border-radius: 22px;
+  }
+
+  .hko-page-actions .button,
+  .hko-page-actions a,
+  .hko-page-actions button,
+  .hko-page-actions input,
+  .hko-page-actions textarea {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .hko-page-head {
+    flex-direction: column;
+  }
+
+  .hko-page-title-block h1 {
+    font-size: clamp(1.8rem, 9vw, 2.8rem);
   }
 }
