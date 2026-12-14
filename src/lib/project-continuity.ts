@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { deploymentIdFromRestRow } from "@/lib/vercel-deployment-id";
 
 import { getAgiCertificationSnapshot } from "@/lib/agi-certification";
+import { assessGithubInventory } from "@/lib/github-continuity-inventory";
 import { createContextBridgeCheckpoint } from "@/lib/context-bridge";
 import { createAdminSupabase } from "@/lib/supabase-admin";
 import {
@@ -242,8 +243,12 @@ async function reconcileGithub(): Promise<ContinuitySourceResult> {
   if (lifecycle.removed.length > 0) {
     openItems.push(`Verificar que la desaparición de repos sea intencional: ${lifecycle.removed.join(", ")}`);
   }
-  if (snapshots.some((repo) => !repo.head_sha)) {
-    openItems.push("Hay repositorios cuyo SHA de la rama por defecto no pudo verificarse.");
+  const inventory = assessGithubInventory(snapshots, FOCUS_REPOSITORIES);
+  if (inventory.unverifiedHeads.length > 0) {
+    openItems.push("Hay repositorios cuyo SHA de la rama por defecto no pudo verificarse: " + inventory.unverifiedHeads.join(", "));
+  }
+  if (inventory.missingCore.length > 0) {
+    openItems.push("Repositorios core ausentes o duplicados en el inventario: " + inventory.missingCore.join(", "));
   }
 
   const checkpoint = await createContextBridgeCheckpoint({
@@ -271,7 +276,7 @@ async function reconcileGithub(): Promise<ContinuitySourceResult> {
     capabilities: [{
       capability_key: "github.repository_inventory",
       access_mode: "read_only",
-      status: "verified",
+      status: inventory.verified ? "verified" : "partial",
       mutates_external: false,
       owner_gate_required: false,
       evidence_ref: `github://${owner}/repositories`,
@@ -280,9 +285,10 @@ async function reconcileGithub(): Promise<ContinuitySourceResult> {
 
   return {
     source: "github",
-    ok: true,
+    ok: inventory.verified,
     revision,
     checkpoint_id: checkpoint.content_hash,
+    ...(inventory.verified ? {} : { error: "github_continuity_inventory_incomplete" }),
   };
 }
 
