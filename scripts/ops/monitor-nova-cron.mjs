@@ -102,11 +102,12 @@ export async function syncIncident({ assessment, token, repo, dryRun = true, fet
 }
 
 export async function run(env = process.env, fetcher = fetch, now = Date.now()) {
-  if (env.HOCKER_CRON_MONITOR_ENABLED !== "true") throw Error("CRON_NOT_ENABLED");
+  const dryRun = env.HOCKER_CRON_MONITOR_DRY_RUN === "true";
+  if (!dryRun && env.HOCKER_CRON_MONITOR_ENABLED !== "true") throw Error("CRON_NOT_ENABLED");
   const assessment = await queryTelemetry({ accountId: env.HOCKER_CLOUDFLARE_ACCOUNT_ID,
     token: env.HOCKER_CLOUDFLARE_MONITOR_TOKEN, now, fetcher });
   const action = await syncIncident({ assessment, token: env.GITHUB_TOKEN,
-    repo: env.GITHUB_REPOSITORY, dryRun: env.HOCKER_CRON_MONITOR_DRY_RUN === "true", fetcher });
+    repo: env.GITHUB_REPOSITORY, dryRun, fetcher });
   return { ...assessment, action: action.code, issueNumber: action.issueNumber ?? null };
 }
 

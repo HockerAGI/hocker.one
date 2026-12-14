@@ -2,7 +2,7 @@ name: HOCKER NOVA Cron independent monitor
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '7,22,37,52 * * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   verify:
-    if: ${{ vars.HOCKER_CRON_MONITOR_ENABLED == 'true' }}
+    if: ${{ vars.HOCKER_CRON_MONITOR_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
@@ -30,7 +30,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Node 22
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: '22'
       - name: Check Cloudflare coordinator observations
