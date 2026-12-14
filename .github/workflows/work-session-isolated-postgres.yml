@@ -54,3 +54,20 @@ jobs:
           sql "$dir/candidate.sql"
           sql "$dir/verify-indexes.sql"
           sql "$dir/verify-rls.sql"
+      - name: Checkout exact NOVA candidate for isolated finalizer test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 54776ec8b9e24eb373d48277d440597b5688f039
+          path: _nova_candidate
+          persist-credentials: false
+      - name: Setup Node 22 for isolated runtime boundary
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "22"
+      - name: Exercise exact finalizer against concurrent PostgreSQL sessions
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          test "$(git -C _nova_candidate rev-parse HEAD)" = "54776ec8b9e24eb373d48277d440597b5688f039"
+          node tests/fixtures/work-session-performance/verify-runtime-concurrency.mjs
