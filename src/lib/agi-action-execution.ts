@@ -366,6 +366,34 @@ async function patchQueueItem(actionId: string, patch: Partial<AgiActionQueueRow
   return data;
 }
 
+// Finalization is a compare-and-set on the execution claim, not merely the row ID.
+// A stale worker must never overwrite a recovered or independently completed action.
+export async function finalizeClaimedAgiAction(
+  claimed: AgiActionQueueRow,
+  patch: Partial<AgiActionQueueRow>,
+): Promise<AgiActionQueueRow> {
+  if (claimed.status !== "executing" || !claimed.lock_owner || !claimed.locked_at) {
+    throw new Error("AGI_EXECUTION_CLAIM_REQUIRED");
+  }
+  if (patch.status !== "executed" && patch.status !== "execution_failed") {
+    throw new Error("AGI_EXECUTION_TERMINAL_STATUS_REQUIRED");
+  }
+  const sb = createAdminSupabase();
+  const { data, error } = await sb
+    .from("agi_action_queue")
+    .update({ ...patch, locked_at: null, lock_owner: null, updated_at: new Date().toISOString() })
+    .eq("project_id", claimed.project_id)
+    .eq("id", claimed.id)
+    .eq("status", "executing")
+    .eq("lock_owner", claimed.lock_owner)
+    .select("*")
+    .maybeSingle<AgiActionQueueRow>();
+
+  if (error) throw new Error(error.message);
+  if (!data) throw new Error("AGI_EXECUTION_CLAIM_LOST_RECONCILIATION_REQUIRED");
+  return data;
+}
+
 export async function listAgiActions(params: { project_id: string; status?: string; tool_key?: string; limit?: number; offset?: number; action_id?: string }): Promise<AgiActionQueueRow[]> {
   const sb = createAdminSupabase();
   const limit = Math.max(1, Math.min(Number(params.limit || 30), 100));
@@ -824,7 +852,7 @@ async function executeApprovedVercelProject(item: AgiActionQueueRow, actorId: st
       team_id: stringValue(payload.team_id) || undefined,
     });
 
-    return patchQueueItem(claimed.id, {
+    return finalizeClaimedAgiAction(claimed, {
       status: "executed",
       executed_by: actorId,
       executed_at: new Date().toISOString(),
@@ -849,7 +877,7 @@ async function executeApprovedVercelProject(item: AgiActionQueueRow, actorId: st
       ? error.message
       : "Falla desconocida al crear proyecto Vercel.";
 
-    await patchQueueItem(claimed.id, {
+    await finalizeClaimedAgiAction(claimed, {
       status: "execution_failed",
       executed_by: actorId,
       executed_at: new Date().toISOString(),
@@ -910,7 +938,7 @@ export async function executeApprovedAgiAction(params: { project_id: string; act
 
     const rollbackPlan = buildRollbackPlan(item, result as JsonRecord);
 
-    return patchQueueItem(item.id, {
+    return finalizeClaimedAgiAction(item, {
       status: "executed",
       executed_by: params.actor_id,
       executed_at: new Date().toISOString(),
@@ -931,7 +959,7 @@ export async function executeApprovedAgiAction(params: { project_id: string; act
   } catch (error) {
     const message = error instanceof Error ? error.message : "Falla desconocida al ejecutar acción AGI.";
 
-    await patchQueueItem(item.id, {
+    await finalizeClaimedAgiAction(item, {
       status: "execution_failed",
       executed_by: params.actor_id,
       executed_at: new Date().toISOString(),
