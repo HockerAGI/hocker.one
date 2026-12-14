@@ -58,6 +58,8 @@ export const ollamaProvider: AgiModelProvider = {
         provider: "ollama",
         model: model(),
         text,
+        tool_calls: [],
+        web_citations: [],
         usage: {
           tokens_in: tokensIn,
           tokens_out: tokensOut,

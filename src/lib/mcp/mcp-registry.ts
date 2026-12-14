@@ -7,7 +7,7 @@
  * available tools and execute operations across providers.
  */
 
-import { McpClient, type McpProviderState, type McpTool } from "./mcp-client";
+import { McpClient, type McpProviderState, type McpTool, type McpTransport } from "./mcp-client";
 import {
   McpSupabaseConnector,
   createSupabaseMcpConnector,
@@ -29,6 +29,9 @@ import {
   isOpenAIMcpConfigured,
 } from "./mcp-openai";
 import { log } from "@/lib/logger";
+import { normalizeGitHubListCommitsArguments } from "./mcp-github-read-arguments";
+import { GitHubRuntimeReadConnector } from "./mcp-github-runtime-read";
+import { isGitHubRuntimeIdentityConfigured } from "@/lib/github-runtime-identity";
 import { alertMcpProviderDown } from "@/lib/hocker-alerts";
 
 // ── Base44 MCP Connector ─────────────────────────────────────
@@ -200,7 +203,7 @@ export type McpRegistryStatus = {
   tools: Record<string, McpTool[]>;
 };
 
-export const MCP_REGISTRY_VERSION = "hocker-mcp-registry-v1.0.0";
+export const MCP_REGISTRY_VERSION = "hocker-mcp-registry-v1.1.0";
 
 type ProviderEntry = {
   id: string;
@@ -209,12 +212,63 @@ type ProviderEntry = {
     | McpSupabaseConnector
     | McpVercelConnector
     | McpGitHubConnector
+    | GitHubRuntimeReadConnector
     | McpOpenAIConnector
     | McpBase44Connector
+    | McpClient
     | null;
   configured: boolean;
   client: McpClient | null;
 };
+
+type DynamicMcpManifest = {
+  id: string;
+  name: string;
+  url: string;
+  auth_env?: Record<string, string>;
+  transport?: McpTransport;
+  enabled?: boolean;
+};
+
+function allowedDynamicMcpHosts(): Set<string> {
+  return new Set(String(process.env.HOCKER_MCP_ALLOWED_HOSTS ?? "").split(",").map((item) => item.trim().toLowerCase()).filter(Boolean));
+}
+
+function dynamicMcpManifests(): DynamicMcpManifest[] {
+  const raw = String(process.env.HOCKER_MCP_PROVIDERS_JSON ?? "").trim();
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) throw new Error("HOCKER_MCP_PROVIDERS_JSON must be an array");
+    return parsed.slice(0, 32).map((entry) => {
+      const item = entry && typeof entry === "object" ? entry as Record<string, unknown> : {};
+      const id = String(item.id ?? "").trim().toLowerCase();
+      const name = String(item.name ?? id).trim();
+      const url = String(item.url ?? "").trim();
+      const authEnv = item.auth_env && typeof item.auth_env === "object" && !Array.isArray(item.auth_env)
+        ? Object.fromEntries(Object.entries(item.auth_env as Record<string, unknown>).map(([header, env]) => [header, String(env)]))
+        : {};
+      if (!/^[a-z0-9][a-z0-9_-]{1,48}$/.test(id)) throw new Error(`Invalid dynamic MCP id: ${id}`);
+      const parsedUrl = new URL(url);
+      if (!["https:"].includes(parsedUrl.protocol)) throw new Error(`Invalid MCP URL protocol for ${id}`);
+      const allowedHosts = allowedDynamicMcpHosts();
+      if (!allowedHosts.has(parsedUrl.hostname.toLowerCase())) throw new Error(`Dynamic MCP host not allowlisted: ${parsedUrl.hostname}`);
+      return { id, name, url, auth_env: authEnv, transport: item.transport === "sse" ? "sse" : "http", enabled: item.enabled !== false };
+    });
+  } catch (error) {
+    log.error("MCP dynamic provider manifest invalid", {
+      route: "mcp-registry",
+      detail: error instanceof Error ? error.message : "invalid_manifest",
+    });
+    return [];
+  }
+}
+
+function dynamicAuthHeaders(manifest: DynamicMcpManifest): Record<string, string> {
+  return Object.fromEntries(Object.entries(manifest.auth_env ?? {})
+    .map(([header, envName]) => [header, String(process.env[envName] ?? "").trim()])
+    .filter(([, value]) => Boolean(value)));
+}
 
 class McpRegistrySingleton {
   private providers: Map<string, ProviderEntry> = new Map();
@@ -282,11 +336,18 @@ class McpRegistrySingleton {
     });
 
     // GitHub
-    const githubConfigured = isGitHubMcpConfigured();
+    // An App-only runtime must not depend on a GITHUB_TOKEN for model reads.
+    // Its JWT/installation token is used only with the GitHub REST API, never
+    // forwarded to the remote GitHub Copilot MCP origin.
+    const githubRemoteMcp = isGitHubMcpConfigured();
+    const githubRestIdentity = isGitHubRuntimeIdentityConfigured();
+    const githubConfigured = githubRemoteMcp || githubRestIdentity;
     this.providers.set("github", {
       id: "github",
       type: "github",
-      connector: githubConfigured ? createGitHubMcpConnector() : null,
+      connector: githubRemoteMcp
+        ? createGitHubMcpConnector()
+        : githubRestIdentity ? new GitHubRuntimeReadConnector() : null,
       configured: githubConfigured,
       client: null,
     });
@@ -300,6 +361,28 @@ class McpRegistrySingleton {
       configured: openaiConfigured,
       client: null,
     });
+
+    // Dynamic custom MCP providers share the canonical registry/client.
+    for (const manifest of dynamicMcpManifests()) {
+      const configured = manifest.enabled !== false && Boolean(manifest.url);
+      this.providers.set(manifest.id, {
+        id: manifest.id,
+        type: "custom",
+        connector: configured
+          ? new McpClient({
+              id: manifest.id,
+              name: manifest.name,
+              type: "custom",
+              url: manifest.url,
+              authHeaders: dynamicAuthHeaders(manifest),
+              transport: manifest.transport,
+              enabled: true,
+            })
+          : null,
+        configured,
+        client: null,
+      });
+    }
 
     // Base44
     const base44Configured = isBase44McpConfigured();
@@ -438,13 +521,18 @@ class McpRegistrySingleton {
       if (providerId === "base44") {
         const base44Connector = entry.connector as { callTool: (name: string, a?: Record<string, unknown>) => Promise<unknown> };
         result = await base44Connector.callTool(toolName, args);
+      } else if (providerId === "github" && entry.connector instanceof GitHubRuntimeReadConnector) {
+        result = await entry.connector.executeReadTool(toolName, args ?? {});
       } else {
         const connector = entry.connector as { getClient: () => McpClient };
         const client = connector.getClient();
         if (!client) {
           throw new Error(`MCP provider ${providerId} client not available.`);
         }
-        result = await client.callTool(toolName, args);
+        const sanitizedArgs = providerId === "github" && toolName === "list_commits"
+          ? normalizeGitHubListCommitsArguments(args ?? {})
+          : args;
+        result = await client.callTool(toolName, sanitizedArgs);
       }
 
       log.info("MCP tool executed", {
@@ -460,6 +548,9 @@ class McpRegistrySingleton {
         provider: providerId,
         tool: toolName,
         detail: msg,
+        ...(providerId === "github" && toolName === "list_commits"
+          ? { argument_keys: Object.keys(args ?? {}).sort().slice(0, 20) }
+          : {}),
       });
       alertMcpProviderDown(providerId, msg);
       throw err;
@@ -562,7 +653,8 @@ export function isAnyMcpConfigured(): boolean {
     isVercelMcpConfigured() ||
     isGitHubMcpConfigured() ||
     isOpenAIMcpConfigured() ||
-    isBase44McpConfigured()
+    isBase44McpConfigured() ||
+    dynamicMcpManifests().length > 0
   );
 }
 
@@ -573,11 +665,11 @@ export function getMcpConfigurationSummary(): Record<string, { configured: boole
   return {
     supabase: {
       configured: isSupabaseMcpConfigured(),
-      required: ["NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SECRET_KEY or SUPABASE_PUBLISHABLE_KEY"],
+      required: ["NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_MCP_ACCESS_TOKEN (project-scoped PAT)"],
     },
     vercel: {
       configured: isVercelMcpConfigured(),
-      required: ["VERCEL_TOKEN"],
+      required: ["VERCEL_MCP_OAUTH_TOKEN (approved OAuth client)"],
     },
     github: {
       configured: isGitHubMcpConfigured(),
@@ -585,11 +677,15 @@ export function getMcpConfigurationSummary(): Record<string, { configured: boole
     },
     openai: {
       configured: isOpenAIMcpConfigured(),
-      required: ["OPENAI_API_KEY"],
+      required: ["OPENAI_DOCS_MCP_ENABLED=true (public docs only)"],
     },
     base44: {
       configured: isBase44McpConfigured(),
       required: ["BASE44_API_KEY"],
+    },
+    custom: {
+      configured: dynamicMcpManifests().length > 0,
+      required: ["HOCKER_MCP_PROVIDERS_JSON", "HOCKER_MCP_ALLOWED_HOSTS"],
     },
   };
 }

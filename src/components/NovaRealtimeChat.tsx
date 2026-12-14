@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useSearchParams } from "next/navigation";
-import { Bot, ChevronLeft, CircleAlert, Info, Loader2, RotateCw, Send, Sparkles } from "lucide-react";
+import { Bot, ChevronLeft, CircleAlert, Cpu, Info, Loader2, RotateCw, Send, Sparkles } from "lucide-react";
 import { useWorkspace } from "@/components/WorkspaceContext";
 import { DraftCard } from "@/components/DraftCard";
 import type { ChatActionDraft, Msg, QueueLock, RuntimeAction, RuntimeSummary } from "@/components/nova-chat-types";
@@ -51,7 +51,7 @@ function readableError(value: unknown): string {
 
 function serviceLabel(status: string): string {
   if (status === "online") return "Listo";
-  if (status === "offline") return "Sin conexión";
+  if (status === "offline") return "Runtime dedicado sin señal";
   if (status === "configured") return "Pendiente";
   return "Comprobando";
 }
@@ -240,6 +240,7 @@ export default function NovaRealtimeChat() {
           <Link href="/owner" className="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-slate-400 hover:bg-white/[0.05] hover:text-white" aria-label="Volver a Inicio"><ChevronLeft className="h-5 w-5" /></Link>
           <Sparkles className="h-4 w-4 text-sky-300" />
           <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold text-white">NOVA</p><p className="text-xs text-slate-500">{serviceLabel(novaStatus)}</p></div>
+          <Link href="/chat/local" className="inline-flex min-h-11 items-center gap-1 rounded-xl border border-sky-300/20 px-2.5 text-xs font-medium text-sky-200 hover:bg-sky-300/10" title="Preflight WebGPU sin créditos ni ejecución"><Cpu className="h-4 w-4" /><span className="hidden sm:inline">Local</span></Link>
           {queueLock.blocking_count > 0 ? <Link href="/owner/actions" className="rounded-full bg-amber-400/10 px-3 py-1.5 text-xs font-semibold text-amber-200">{queueLock.blocking_count} por aprobar</Link> : null}
           <button type="button" onClick={() => setShowDetail((value) => !value)} className="inline-flex min-h-11 items-center gap-2 rounded-xl px-3 text-xs font-medium text-slate-400 hover:bg-white/[0.05] hover:text-white" aria-expanded={showDetail}><Info className="h-4 w-4" />Detalle</button>
         </div>
@@ -274,7 +275,7 @@ export default function NovaRealtimeChat() {
 
       <footer className="border-t border-white/[0.05] bg-[#030711]/94 px-3 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] pt-3 backdrop-blur-xl sm:px-5">
         <div className="mx-auto flex w-full max-w-[860px] items-end gap-2 rounded-[22px] border border-white/[0.10] bg-white/[0.04] p-2.5 focus-within:border-sky-300/30">
-          <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={onKeyDown} rows={1} placeholder={novaStatus === "offline" ? "NOVA está sin conexión" : "Escribe a NOVA…"} className="max-h-40 min-h-11 flex-1 resize-none bg-transparent px-2 py-2.5 text-base text-white outline-none placeholder:text-slate-600" aria-label="Mensaje para NOVA" />
+          <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={onKeyDown} rows={1} placeholder="Escribe a NOVA…" className="max-h-40 min-h-11 flex-1 resize-none bg-transparent px-2 py-2.5 text-base text-white outline-none placeholder:text-slate-600" aria-label="Mensaje para NOVA" />
           <button type="button" onClick={() => void send()} disabled={!canSend} className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-sky-300 text-slate-950 disabled:cursor-not-allowed disabled:opacity-35" aria-label="Enviar">{sending ? <Loader2 className="h-5 w-5 animate-spin" /> : <Send className="h-5 w-5" />}</button>
         </div>
       </footer>

@@ -27,14 +27,13 @@ test("brace-expansion vulnerable 1.1.x release is overridden", async () => {
   const manifest = await readJson("package.json");
   const lockfile = await readJson("package-lock.json");
 
-  assert.equal(manifest.overrides?.["brace-expansion"], "1.1.18");
-  assert.equal(lockfile.packages?.["node_modules/brace-expansion"]?.version, "1.1.18");
+  assert.equal(manifest.overrides?.["brace-expansion"], "1.1.21");
+  assert.ok(atLeast(lockfile.packages?.["node_modules/brace-expansion"]?.version, "1.1.21"));
 
   for (const [path, metadata] of Object.entries(lockfile.packages ?? {})) {
     if (!path.endsWith("node_modules/brace-expansion")) continue;
     const version = metadata?.version;
-    assert.notEqual(version, "1.1.16", `${path} must not use vulnerable brace-expansion 1.1.16`);
-    assert.notEqual(version, "1.1.17", `${path} must not use vulnerable brace-expansion 1.1.17`);
+    assert.ok(atLeast(version, "1.1.21"), `${path} must use a patched brace-expansion release`);
   }
 });
 
@@ -51,12 +50,12 @@ test("js-yaml legacy line is pinned to the CVE-2026-59870 patched release", asyn
   const manifest = await readJson("package.json");
   const lockfile = await readJson("package-lock.json");
 
-  assert.equal(manifest.overrides?.["js-yaml"], "4.3.1");
+  assert.equal(manifest.overrides?.["js-yaml"], "4.3.2");
 
   for (const [path, metadata] of Object.entries(lockfile.packages ?? {})) {
     if (!path.endsWith("node_modules/js-yaml")) continue;
     const version = metadata?.version;
-    assert.ok(atLeast(version, "4.3.1"), `${path} must use js-yaml >= 4.3.1; found ${version}`);
+    assert.ok(atLeast(version, "4.3.2"), `${path} must use js-yaml >= 4.3.2; found ${version}`);
   }
 });
 
@@ -82,4 +81,55 @@ test("CI audits production and development dependencies", async () => {
   assert.match(workflow, /name: Full dependency audit/);
   assert.match(workflow, /npm audit --audit-level=high/);
   assert.doesNotMatch(workflow, /npm audit --omit=dev/);
+});
+
+
+test("known high/moderate audit floors are pinned across the lockfile", async () => {
+  const manifest = await readJson("package.json");
+  const lockfile = await readJson("package-lock.json");
+
+  assert.equal(manifest.dependencies?.sharp, "0.35.5");
+  assert.equal(manifest.overrides?.sharp, "0.35.5");
+  assert.equal(manifest.overrides?.["@xmldom/xmldom"], "0.9.12");
+  assert.equal(manifest.overrides?.["js-yaml"], "4.3.2");
+  assert.equal(manifest.overrides?.uuid, "11.1.1");
+
+  assert.ok(atLeast(lockfile.packages?.["node_modules/sharp"]?.version, "0.35.5"));
+  assert.ok(atLeast(lockfile.packages?.["node_modules/@xmldom/xmldom"]?.version, "0.9.12"));
+  assert.ok(atLeast(lockfile.packages?.["node_modules/js-yaml"]?.version, "4.3.2"));
+  assert.ok(atLeast(lockfile.packages?.["node_modules/uuid"]?.version, "11.1.1"));
+});
+
+test("tar is pinned beyond GHSA-25mm-r35j-6hgm and usable from Capacitor CLI", async () => {
+  const manifest = await readJson("package.json");
+  const lockfile = await readJson("package-lock.json");
+  assert.equal(manifest.overrides?.tar, "8.0.4");
+  const tarEntries = Object.entries(lockfile.packages ?? {}).filter(([path]) => path.endsWith("node_modules/tar"));
+  assert.ok(tarEntries.length > 0);
+  for (const [path, metadata] of tarEntries) {
+    assert.equal(metadata.version, "8.0.4", path);
+  }
+  const { createRequire } = await import("node:module");
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const require = createRequire(import.meta.url);
+  const cliRequire = createRequire(require.resolve("@capacitor/cli"));
+  const tar = cliRequire("tar");
+  const { extractTemplate } = cliRequire("./util/template.js");
+  const dir = await mkdtemp(join(tmpdir(), "hocker-tar-"));
+  try {
+    const source = join(dir, "source");
+    const output = join(dir, "output");
+    const archive = join(dir, "fixture.tar.gz");
+    await mkdir(source);
+    await mkdir(output);
+    await writeFile(join(source, "fixture.txt"), "HOCKER regression fixture");
+    // tar v8 uses awaited async commands or separate Sync functions.
+    await tar.create({ cwd: source, file: archive, gzip: true }, ["fixture.txt"]);
+    await extractTemplate(archive, output);
+    assert.equal(await readFile(join(output, "fixture.txt"), "utf8"), "HOCKER regression fixture");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

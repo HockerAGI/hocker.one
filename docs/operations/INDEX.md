@@ -8,9 +8,12 @@ Status: **ACTIVE INDEX**
 
 | Purpose | Current source | Rule |
 | --- | --- | --- |
-| Detailed cross-session continuity | `HANDOFF_2026-09-03.md` | Source for current state, closed incidents, evidence and next gate. |
+| Current NOVA Developer E2E continuity | [GitHub issue #306](https://github.com/HockerAGI/hocker.one/issues/306) | Active mutable evidence for Hocker One, NOVA and the scoped repos; re-query exact PR HEAD, CI and Production. |
+| Current cross-provider reconciliation and branch cleanup | `LIVE_RECONCILIATION_2026-12-01.md` | Verified audit cut and outstanding gates; re-query mutable facts. |
+| Historical September handoff | `HANDOFF_2026-09-05-R2.md` | Archival baseline, **not** present-day production or engineering readiness. |
 | Emergency recovery card | `LAST_KNOWN_STATE.md` | Compact pointers only; re-query mutable facts before action. |
-| Current production-readiness closure | `PLATFORM_CLOSURE_2026-08-30.md` | Single gate for post-Core-certification `production_ready`. |
+| NOVA Developer launch acceptance | [GitHub issue #306](https://github.com/HockerAGI/hocker.one/issues/306) + exact candidate CI/Codex/Preview/Production | Never close without real Owner Gate AGI-origin PR, security gate and recovery evidence. |
+| Historical general platform closure | `PLATFORM_CLOSURE_2026-08-30.md` | Prior scope; preserve the August baseline, not current live status. |
 | Core AGI certification evidence | GitHub issue `#303` + Supabase durable evidence | Completed scope certificate; do not reopen unless evidence/contracts change materially. |
 | Canon/document drift | `DOC_ALIGNMENT_2026-08-19.md` | Historical alignment reference until a newer reconciliation is created. |
 | Context Bridge architecture | `CONTEXT_BRIDGE_V1.md` | Shared context architecture/security contract. |
@@ -31,6 +34,10 @@ Status: **ACTIVE INDEX**
 
 ## New-session startup
 
-`AGENTS.md` → this index → `HANDOFF_2026-09-03.md` → `LAST_KNOWN_STATE.md` → `PLATFORM_CLOSURE_2026-08-30.md` → `DOC_ALIGNMENT_2026-08-19.md` → re-query GitHub/Vercel/Supabase/providers.
+`AGENTS.md` → this index → **GitHub issue #306** (current E2E) → `LIVE_RECONCILIATION_2026-12-01.md` → `LAST_KNOWN_STATE.md` (dated pointers) → applicable canon/policies → re-query GitHub, Vercel, Supabase and Cloudflare. Historical September/August handoffs are references only.
 
-Older `HANDOFF_2026-08-19.md`, `PLATFORM_CLOSURE_2026-08-19.md` and snapshots remain historical.
+## Current milestone
+
+The current audit source is `LIVE_RECONCILIATION_2026-12-01.md`, including its December 2 delta. At that cut, Hocker One `main=1bbf39e2b68326d22613c3f04bca86373e7e7923` aligned with Vercel Production READY. PR #474 remains a draft with green CI/Preview but without recorded authenticated Owner acceptance; do not promote it on checks alone. No genuine NOVA/AGI-origin Owner Gate PR, independent Cron alert delivery or isolated Supabase restore is certified. Retain 16/16 AGI, 48/48 evaluation and 19/19 read-tool evidence without rerunning or inferring broad autonomy. Follow live #306 for changing state.
+
+Older handoffs and closure snapshots remain historical evidence.

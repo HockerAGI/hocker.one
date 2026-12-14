@@ -1,6 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { createAdminSupabase } from "@/lib/supabase-admin";
-import { getGitHubRuntimeToken } from "@/lib/github-runtime-executor";
+import { assertGithubRepositoryWriteAuthorized, assertGithubAgiExecutionRepositoryAllowed } from "@/lib/github-repository-governance";
+import {
+  executeGitHubCreateRepository,
+} from "@/lib/github-runtime-executor";
+import { getGitHubRuntimeAccessToken } from "@/lib/github-runtime-identity";
+import {
+  createVercelProject,
+  getVercelRuntimeToken,
+} from "@/lib/vercel-runtime-executor";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -44,6 +52,15 @@ type GitHubPutContentResponse = {
   content?: { name?: string; path?: string; sha?: string; html_url?: string };
   commit?: { sha?: string; html_url?: string };
 };
+type GitHubRepoResponse = {
+  id?: number;
+  full_name?: string;
+  private?: boolean;
+  visibility?: string | null;
+  default_branch?: string | null;
+  html_url?: string | null;
+};
+
 type GitHubPullResponse = {
   number: number;
   state: string;
@@ -103,30 +120,37 @@ function encodeSegment(value: string): string {
   return encodeURIComponent(value).replace(/%2F/g, "/");
 }
 
-function allowedRepositories(): Set<string> {
-  const raw =
-    envValue("HOCKER_GITHUB_ALLOWED_REPOS") ||
-    envValue("GITHUB_ALLOWED_REPOS") ||
-    "HockerAGI/hocker.one,HockerAGI/nova.agi,HockerAGI/hocker-node-agent,HockerAGI/chido.casino,HockerAGI/hocker.agi,HockerAGI/hocker.ads";
-
-  return new Set(raw.split(",").map((item) => item.trim()).filter(Boolean));
+/** One canonical identity for Owner Gate sequencing AND GitHub execution. */
+function githubRepositoryIdentity(payload: JsonRecord): string {
+  const explicit = stringValue(payload.repository).trim();
+  const owner = stringValue(payload.owner).trim();
+  const repo = stringValue(payload.repo).trim();
+  if (Boolean(owner) !== Boolean(repo)) {
+    throw new Error("GITHUB_REPOSITORY_PARTIAL_IDENTITY_REJECTED");
+  }
+  const combined = owner && repo ? `${owner}/${repo}` : "";
+  if (explicit && combined && explicit.toLowerCase() !== combined.toLowerCase()) {
+    throw new Error("GITHUB_REPOSITORY_CONFLICTING_IDENTITY");
+  }
+  return combined || explicit;
 }
 
 function parseRepository(payload: JsonRecord): { owner: string; repo: string; fullName: string } {
-  const ownerInput = stringValue(payload.owner);
-  const repoInput = stringValue(payload.repo);
-  const raw =
-    ownerInput && repoInput
-      ? `${ownerInput}/${repoInput}`
-      : stringValue(payload.repository) || envValue("HOCKER_GITHUB_REPO") || envValue("GITHUB_REPOSITORY") || "HockerAGI/hocker.one";
+  const raw = githubRepositoryIdentity(payload) ||
+    envValue("HOCKER_GITHUB_REPO") || envValue("GITHUB_REPOSITORY") || "HockerAGI/hocker.one";
 
-  const [owner, repo] = raw.split("/").map((item) => item.trim()).filter(Boolean);
-  if (!owner || !repo) throw new Error("Repositorio inválido. Usa formato owner/repo.");
+  const parts = raw.trim().split("/").map((item) => item.trim());
+  if (parts.length !== 2) throw new Error("Repositorio inválido. Usa formato owner/repo.");
+  const owner = parts[0] ?? "";
+  const repo = parts[1] ?? "";
+  if (!/^[A-Za-z0-9_.-]+$/.test(owner) || !/^[A-Za-z0-9_.-]+$/.test(repo) ||
+      [".", ".."].includes(owner) || [".", ".."].includes(repo)) {
+    throw new Error("Repositorio inválido. Usa formato owner/repo.");
+  }
 
   const fullName = `${owner}/${repo}`;
-  if (!allowedRepositories().has(fullName)) {
-    throw new Error(`Repositorio no permitido para ejecución AGI: ${fullName}`);
-  }
+  assertGithubRepositoryWriteAuthorized(fullName);
+  assertGithubAgiExecutionRepositoryAllowed(fullName);
 
   return { owner, repo, fullName };
 }
@@ -180,6 +204,15 @@ function buildLockOwner(actorId: string): string {
 }
 
 function buildRollbackPlan(item: AgiActionQueueRow, result: JsonRecord): JsonRecord {
+  if (item.action_type === "github.create_repository") {
+    return {
+      type: "github.delete_repository_manual_review",
+      safe: false,
+      repository: result.repository ?? null,
+      note: "No se permite borrado automático del repositorio. Verificar que esté vacío y sin consumidores antes de eliminarlo manualmente.",
+    };
+  }
+
   if (item.action_type === "github.create_branch") {
     return {
       type: "github.delete_branch_if_created",
@@ -274,8 +307,7 @@ async function githubRequest<T>(endpoint: string, init: RequestInit = {}): Promi
     throw new Error(`Blocked real GitHub write while HOCKER_GITHUB_EXECUTION_MODE=mock: ${method}`);
   }
 
-  const token = getGitHubRuntimeToken();
-  if (!token) throw new Error("GitHub no configurado: falta HOCKER_GITHUB_TOKEN, GITHUB_TOKEN o GH_TOKEN.");
+  const token = await getGitHubRuntimeAccessToken();
 
   const response = await fetch(`https://api.github.com${endpoint}`, {
     ...init,
@@ -333,16 +365,21 @@ async function patchQueueItem(actionId: string, patch: Partial<AgiActionQueueRow
   return data;
 }
 
-export async function listAgiActions(params: { project_id: string; status?: string; tool_key?: string; limit?: number }): Promise<AgiActionQueueRow[]> {
+export async function listAgiActions(params: { project_id: string; status?: string; tool_key?: string; limit?: number; offset?: number }): Promise<AgiActionQueueRow[]> {
   const sb = createAdminSupabase();
   const limit = Math.max(1, Math.min(Number(params.limit || 30), 100));
+  const offset = params.offset ?? 0;
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) {
+    throw new Error("INVALID_ACTION_QUEUE_OFFSET");
+  }
 
   let query = sb
     .from("agi_action_queue")
     .select("*")
     .eq("project_id", params.project_id)
     .order("created_at", { ascending: false })
-    .limit(limit);
+    .order("id", { ascending: false })
+    .range(offset, offset + limit - 1);
 
   if (params.status) query = query.eq("status", params.status);
   if (params.tool_key) query = query.eq("tool_key", params.tool_key);
@@ -377,8 +414,30 @@ function guidedGithubBranchKey(item: AgiActionQueueRow): string | null {
   if (!GUIDED_GITHUB_ACTION_ORDER.includes(item.action_type)) return null;
   if (payload.materializer_version !== GUIDED_GITHUB_MATERIALIZER_VERSION) return null;
 
-  const branch = stringValue(payload.target_branch ?? payload.branch ?? payload.head);
-  return branch || null;
+  const branch = stringValue(payload.target_branch ?? payload.branch ?? payload.head).trim();
+  // Branches may share the same name across HOCKER apps. Never use a bare
+  // branch as a cross-repository approval/execution identity.
+  const repository = githubRepositoryIdentity(payload).toLowerCase();
+  if (!/^[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(repository) || !branch) {
+    // A malformed guided payload must not silently bypass the Owner Gate.
+    throw new Error("GITHUB_GUIDED_REPOSITORY_OR_BRANCH_INVALID");
+  }
+  return repository + "::" + branch;
+}
+
+/** An invalid sibling may block only the scope it could actually affect. */
+function guidedGithubPossiblyTargetsKey(item: AgiActionQueueRow, key: string): boolean {
+  const payload = asRecord(item.payload);
+  if (item.tool_key !== "github" ||
+      !GUIDED_GITHUB_ACTION_ORDER.includes(item.action_type) ||
+      payload.materializer_version !== GUIDED_GITHUB_MATERIALIZER_VERSION) return false;
+  const branch = stringValue(payload.target_branch ?? payload.branch ?? payload.head).trim();
+  if (!branch) return false;
+  const explicit = stringValue(payload.repository).trim().toLowerCase();
+  const owner = stringValue(payload.owner).trim();
+  const repo = stringValue(payload.repo).trim();
+  const combined = owner && repo ? `${owner}/${repo}`.toLowerCase() : "";
+  return [explicit, combined].some((candidate) => candidate && candidate + "::" + branch === key);
 }
 
 async function getGuidedGithubChain(projectId: string, item: AgiActionQueueRow): Promise<{ key: string; siblings: AgiActionQueueRow[] } | null> {
@@ -397,14 +456,48 @@ async function getGuidedGithubChain(projectId: string, item: AgiActionQueueRow):
   if (error) throw new Error(error.message);
 
   const siblings = ((data ?? []) as AgiActionQueueRow[])
-    .filter((row) => guidedGithubBranchKey(row) === key)
+    .filter((row) => {
+      if (row.id === item.id) return true; // item identity validated above
+      try {
+        return guidedGithubBranchKey(row) === key;
+      } catch {
+        if (guidedGithubPossiblyTargetsKey(row, key)) {
+          throw new Error("GITHUB_GUIDED_SIBLING_IDENTITY_CONFLICT");
+        }
+        return false; // A malformed unrelated/terminal row cannot lock every app.
+      }
+    })
     .sort((a, b) => {
+      const aPayload = asRecord(a.payload);
+      const bPayload = asRecord(b.payload);
+      if (aPayload.source === "nova_native_github_proposal" &&
+          bPayload.source === "nova_native_github_proposal" &&
+          Number.isInteger(aPayload.sequence_index) &&
+          Number.isInteger(bPayload.sequence_index)) {
+        const bySequence = Number(aPayload.sequence_index) - Number(bPayload.sequence_index);
+        if (bySequence !== 0) return bySequence;
+      }
       const byAction = guidedGithubActionIndex(a.action_type) - guidedGithubActionIndex(b.action_type);
       if (byAction !== 0) return byAction;
       return Date.parse(a.created_at || "") - Date.parse(b.created_at || "");
     });
 
   return { key, siblings };
+}
+
+/**
+ * All previous steps in a guided change set must have executed successfully.
+ * Rejection/cancellation/failure of any file prevents later file writes/PRs.
+ * This is essential when several upsert_file steps share an action_type.
+ */
+export function findGuidedGithubBlockingPredecessor<T extends { id: string; status: string }>(
+  siblings: T[],
+  actionId: string,
+): T | null {
+  const index = siblings.findIndex((row) => row.id === actionId);
+  if (index < 0) throw new Error("GITHUB_GUIDED_ACTION_NOT_IN_CHAIN");
+  return siblings.slice(0, index).find((row) =>
+    row.status !== "executed" && row.status !== "completed") ?? null;
 }
 
 async function assertGuidedGithubApprovalOrder(projectId: string, item: AgiActionQueueRow): Promise<void> {
@@ -416,11 +509,9 @@ async function assertGuidedGithubApprovalOrder(projectId: string, item: AgiActio
     throw new Error(`Cadena GitHub guiada ${GUIDED_GITHUB_CHAIN_VERSION}: primero atiende ${next.action_type}. Acción actual: ${item.action_type}.`);
   }
 
-  const currentIndex = guidedGithubActionIndex(item.action_type);
-  const previousPending = chain.siblings.find((row) => guidedGithubActionIndex(row.action_type) < currentIndex && !isGuidedGithubExecuted(row));
-
+  const previousPending = findGuidedGithubBlockingPredecessor(chain.siblings, item.id);
   if (previousPending) {
-    throw new Error(`Cadena GitHub guiada ${GUIDED_GITHUB_CHAIN_VERSION}: antes de aprobar ${item.action_type}, debe ejecutarse ${previousPending.action_type}.`);
+    throw new Error(`Cadena GitHub guiada ${GUIDED_GITHUB_CHAIN_VERSION}: antes de aprobar ${item.action_type}, debe ejecutarse ${previousPending.action_type} (estado ${previousPending.status}).`);
   }
 }
 
@@ -433,11 +524,9 @@ async function assertGuidedGithubExecutionOrder(projectId: string, item: AgiActi
     throw new Error(`Cadena GitHub guiada ${GUIDED_GITHUB_CHAIN_VERSION}: primero atiende ${next.action_type}. Acción actual: ${item.action_type}.`);
   }
 
-  const currentIndex = guidedGithubActionIndex(item.action_type);
-  const previousPending = chain.siblings.find((row) => guidedGithubActionIndex(row.action_type) < currentIndex && !isGuidedGithubExecuted(row));
-
+  const previousPending = findGuidedGithubBlockingPredecessor(chain.siblings, item.id);
   if (previousPending) {
-    throw new Error(`Cadena GitHub guiada ${GUIDED_GITHUB_CHAIN_VERSION}: antes de ejecutar ${item.action_type}, debe ejecutarse ${previousPending.action_type}.`);
+    throw new Error(`Cadena GitHub guiada ${GUIDED_GITHUB_CHAIN_VERSION}: antes de ejecutar ${item.action_type}, debe ejecutarse ${previousPending.action_type} (estado ${previousPending.status}).`);
   }
 }
 
@@ -487,6 +576,10 @@ async function executeCreateBranch(payload: JsonRecord) {
 
 
   const baseRef = await githubRequest<GitHubRefResponse>(`/repos/${owner}/${repo}/git/ref/heads/${encodeSegment(base)}`);
+  const expectedBaseSha = stringValue(payload.expected_base_sha);
+  if (expectedBaseSha && baseRef.object.sha !== expectedBaseSha) {
+    throw new Error("GITHUB_BASE_SHA_DRIFT: main cambió desde la inspección de NOVA.");
+  }
 
   try {
     const created = await githubRequest<GitHubRefResponse>(`/repos/${owner}/${repo}/git/refs`, {
@@ -508,6 +601,9 @@ async function executeCreateBranch(payload: JsonRecord) {
   } catch (error) {
     const status = (error as Error & { status?: number }).status;
     if (status !== 422) throw error;
+    if (payload.require_new_branch === true) {
+      throw new Error("GITHUB_PROPOSED_BRANCH_ALREADY_EXISTS");
+    }
 
     const existing = await githubRequest<GitHubRefResponse>(`/repos/${owner}/${repo}/git/ref/heads/${encodeSegment(target)}`);
     return {
@@ -658,12 +754,104 @@ async function executeCreatePr(payload: JsonRecord) {
   };
 }
 
+async function executeApprovedVercelProject(item: AgiActionQueueRow, actorId: string): Promise<AgiActionQueueRow> {
+  if (item.tool_key !== "vercel" || item.action_type !== "vercel.create_project") {
+    throw new Error("Acción Vercel no válida para este worker.");
+  }
+  if (!item.requires_approval) {
+    throw new Error("La acción Vercel debe requerir aprobación Owner.");
+  }
+  if (!getVercelRuntimeToken()) {
+    throw new Error("Vercel no configurado: falta VERCEL_TOKEN.");
+  }
+
+  const payload = asRecord(item.payload);
+  const dependencyId = stringValue(payload.depends_on_action_id);
+  if (dependencyId) {
+    const dependency = await getQueueItem(item.project_id, dependencyId);
+    if (!["executed", "completed"].includes(String(dependency.status))) {
+      throw new Error("Vercel bloqueado: el repositorio GitHub previo no está ejecutado.");
+    }
+
+    const result = asRecord(dependency.execution_result);
+    const nested = asRecord(result.result);
+    const createdRepository = stringValue(nested.repository);
+    const requestedRepository = stringValue(payload.repository);
+    if (createdRepository && requestedRepository && createdRepository !== requestedRepository) {
+      throw new Error("Vercel bloqueado: el repositorio creado no coincide con el solicitado.");
+    }
+  }
+
+  const claimed = await claimApprovedQueueItem({
+    project_id: item.project_id,
+    action_id: item.id,
+    actor_id: actorId,
+    item,
+  });
+
+  try {
+    const result = await createVercelProject({
+      project_name: stringValue(payload.project_name),
+      repository: stringValue(payload.repository),
+      framework: stringValue(payload.framework) || undefined,
+      root_directory: stringValue(payload.root_directory) || undefined,
+      install_command: stringValue(payload.install_command) || undefined,
+      team_id: stringValue(payload.team_id) || undefined,
+    });
+
+    return patchQueueItem(claimed.id, {
+      status: "executed",
+      executed_by: actorId,
+      executed_at: new Date().toISOString(),
+      locked_at: null,
+      lock_owner: null,
+      last_error: null,
+      execution_error: null,
+      rollback_plan: {
+        type: "vercel.manual_project_cleanup",
+        safe: false,
+        note: "No se ejecuta borrado automático del proyecto Vercel.",
+      },
+      execution_result: {
+        ok: true,
+        worker: "vercel_approved_execution_worker_1.0",
+        idempotency_key: claimed.idempotency_key ?? null,
+        result,
+      },
+    });
+  } catch (error) {
+    const message = error instanceof Error
+      ? error.message
+      : "Falla desconocida al crear proyecto Vercel.";
+
+    await patchQueueItem(claimed.id, {
+      status: "execution_failed",
+      executed_by: actorId,
+      executed_at: new Date().toISOString(),
+      locked_at: null,
+      lock_owner: null,
+      last_error: message,
+      execution_error: message,
+      execution_result: {
+        ok: false,
+        worker: "vercel_approved_execution_worker_1.0",
+        idempotency_key: claimed.idempotency_key ?? null,
+      },
+    });
+
+    throw error;
+  }
+}
+
 export async function executeApprovedAgiAction(params: { project_id: string; action_id: string; actor_id: string }): Promise<AgiActionQueueRow> {
   const pending = await getQueueItem(params.project_id, params.action_id);
 
   if (pending.status !== "approved") throw new Error(`Acción no aprobada. Estado actual: ${pending.status}`);
+  if (pending.tool_key === "vercel") {
+    return executeApprovedVercelProject(pending, params.actor_id);
+  }
   if (pending.tool_key !== "github" || !pending.action_type.startsWith("github.")) {
-    throw new Error("Worker actual solo ejecuta acciones GitHub aprobadas.");
+    throw new Error("Worker actual solo ejecuta acciones GitHub o Vercel aprobadas.");
   }
 
   await assertGuidedGithubExecutionOrder(params.project_id, pending);
@@ -679,7 +867,15 @@ export async function executeApprovedAgiAction(params: { project_id: string; act
     const payload = asRecord(item.payload);
     const operation = item.action_type.replace(/^github\./, "");
     const result =
-      operation === "create_branch"
+      operation === "create_repository"
+        ? await executeGitHubCreateRepository({
+            owner: stringValue(payload.owner, "HockerAGI"),
+            name: stringValue(payload.name ?? payload.repo),
+            description: stringValue(payload.description),
+            private: payload.private !== false,
+            visibility: stringValue(payload.visibility, "private") as "private" | "internal" | "public",
+          })
+        : operation === "create_branch"
         ? await executeCreateBranch(payload)
         : operation === "upsert_file"
           ? await executeUpsertFile(payload)

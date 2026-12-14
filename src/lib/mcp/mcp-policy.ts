@@ -1,9 +1,16 @@
 import { getMcpRegistry } from "@/lib/mcp/mcp-registry";
+import { assertGithubRepositoryWriteAuthorized, assertGithubAgiExecutionRepositoryAllowed } from "@/lib/github-repository-governance";
 
 export const MCP_PROVIDER_IDS = ["supabase", "vercel", "github", "openai", "base44"] as const;
-export type McpProviderId = (typeof MCP_PROVIDER_IDS)[number];
+export type McpProviderId = string;
+export type BuiltinMcpProviderId = (typeof MCP_PROVIDER_IDS)[number];
 
 const PROVIDERS = new Set<string>(MCP_PROVIDER_IDS);
+const DYNAMIC_PROVIDER_ID = /^[a-z0-9][a-z0-9_-]{1,48}$/i;
+export function isKnownMcpProviderId(provider: string): boolean {
+  const clean = String(provider ?? "").trim().toLowerCase();
+  return PROVIDERS.has(clean) || DYNAMIC_PROVIDER_ID.test(clean);
+}
 const SENSITIVE_KEY = /(authorization|cookie|password|passwd|secret|token|api[_-]?key|private[_-]?key)/i;
 const SAFE_TOOL_NAME = /^[a-z0-9_.:-]+$/i;
 const SAFE_REPOSITORY_PART = /^[a-z0-9_.-]+$/i;
@@ -75,7 +82,7 @@ const READ_ONLY_TOOLS: Record<McpProviderId, RegExp[]> = {
   ],
   github: [/^(list_|get_|read_|search_)/],
   vercel: [/^(list_|get_|read_|inspect_)/],
-  openai: [/^(list_models|moderate|create_embedding)$/],
+  openai: [/^(search_openai_docs|lookup_page)$/],
   base44: [/^(list_apps|get_app_status)$/],
 };
 
@@ -114,6 +121,14 @@ function allowedGithubRepositories(): Set<string> {
     envList("HOCKER_GITHUB_ALLOWED_REPOS", DEFAULT_GITHUB_REPOSITORIES)
       .map((item) => item.toLowerCase()),
   );
+}
+function isAllowedGithubRepository(repository: string): boolean {
+  const normalized = String(repository ?? "").trim().toLowerCase();
+  if (allowedGithubRepositories().has(normalized)) return true;
+
+  const [owner] = normalized.split("/");
+  const allowedOwner = String(process.env.HOCKER_GITHUB_ORG ?? "HockerAGI").trim().toLowerCase();
+  return Boolean(owner) && owner === allowedOwner;
 }
 
 function githubRepository(args: Record<string, unknown>): string {
@@ -222,8 +237,10 @@ function assertGitHubMutationPolicy(tool: string, args: Record<string, unknown>)
   }
 
   const repository = githubRepository(args);
-  if (!allowedGithubRepositories().has(repository.toLowerCase())) {
-    throw new Error(`Repositorio GitHub fuera de allowlist: ${repository}`);
+  assertGithubRepositoryWriteAuthorized(repository);
+  assertGithubAgiExecutionRepositoryAllowed(repository);
+  if (!isAllowedGithubRepository(repository)) {
+    throw new Error(`Repositorio GitHub fuera de allowlist/namespace Hocker: ${repository}`);
   }
 
   if (GITHUB_FILE_TOOLS.has(tool)) {
@@ -232,6 +249,13 @@ function assertGitHubMutationPolicy(tool: string, args: Record<string, unknown>)
       args.branch ?? args.branch_name ?? args.target_branch ?? args.head_branch,
       "branch",
     );
+
+    if (["update_file", "create_or_update_file"].includes(tool)) {
+      const expectedSha = String(args.sha ?? args.expected_sha ?? "").trim();
+      if (!expectedSha) {
+        throw new Error("Modificar un archivo existente requiere SHA observado (sha/expected_sha).");
+      }
+    }
   }
 
   if (tool === "create_branch" || tool === "repo.create_branch") {
@@ -248,7 +272,7 @@ function assertGitHubMutationPolicy(tool: string, args: Record<string, unknown>)
 
 export function isReadOnlyMcpTool(provider: McpProviderId, tool: string): boolean {
   const clean = String(tool || "").trim();
-  return READ_ONLY_TOOLS[provider].some((pattern) => pattern.test(clean));
+  return READ_ONLY_TOOLS[provider as BuiltinMcpProviderId]?.some((pattern) => pattern.test(clean)) ?? /^(get_|list_|read_|search_|inspect_|describe_|status|ping|health|metadata)/i.test(clean);
 }
 
 export function assertMcpReadToolPolicy(
@@ -269,8 +293,8 @@ export function assertMcpReadToolPolicy(
 
   if (provider === "github") {
     const repository = githubReadRepository(args);
-    if (!allowedGithubRepositories().has(repository.toLowerCase())) {
-      throw new Error(`Repositorio GitHub fuera de allowlist de lectura: ${repository}`);
+    if (!isAllowedGithubRepository(repository)) {
+      throw new Error(`Repositorio GitHub fuera de allowlist/namespace Hocker para lectura: ${repository}`);
     }
     assertSafeGitHubReadPath(args.path);
   }
@@ -286,7 +310,7 @@ export function validateDeferredMcpDraft(raw: unknown): ValidatedMcpDraft {
   const target = String(draft.execution_target ?? "");
   const args = asRecord(draft.args);
 
-  if (!PROVIDERS.has(provider)) throw new Error("Proveedor MCP no permitido.");
+  if (!isKnownMcpProviderId(provider)) throw new Error("Proveedor MCP no permitido.");
   if (!tool || tool.length > 160 || !SAFE_TOOL_NAME.test(tool)) throw new Error("Herramienta MCP inválida.");
   if (actionType !== "mcp.execute" || toolKey !== "mcp") throw new Error("Borrador MCP con contrato inválido.");
   if (!requiresApproval || target !== "hocker.one.owner-gate") throw new Error("Borrador MCP fuera del Owner Gate.");

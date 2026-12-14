@@ -52,3 +52,41 @@ test("NOVA workspace mounts the canonical MCP tools panel without a second regis
   assert.match(toolsPanel, /Owner Gate/);
   assert.match(route, /requireOwnerOrInternal/);
 });
+
+
+test("NOVA workspace mounts the guarded GitHub repository workspace", async () => {
+  const [lazy, workspace, route] = await Promise.all([
+    readFile(new URL("../src/components/NovaRealtimeChatLazy.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/components/NovaRepositoryWorkspace.tsx", import.meta.url), "utf8"),
+    readFile(new URL("../src/app/api/agi/runtime/github/route.ts", import.meta.url), "utf8"),
+  ]);
+  assert.match(lazy, /NovaRepositoryWorkspace/);
+  assert.match(workspace, /\/api\/agi\/runtime\/github/);
+  assert.match(workspace, /Lectura real desde GitHub/);
+  assert.match(workspace, /Escritura: Owner Gate/);
+  assert.match(route, /requireProjectRole/);
+  assert.match(route, /isGitHubReadOperation/);
+  assert.match(route, /enqueueAgiAction/);
+});
+
+
+test("native tool fabric is provider-neutral and wired into unified NOVA runtime", async () => {
+  const [types, runtime, openai, anthropic, gemini, gateway] = await Promise.all([
+    readFile(new URL("../src/lib/agi-model-providers/types.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/lib/unified-nova-chat-runtime.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/lib/agi-model-providers/openai.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/lib/agi-model-providers/anthropic.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/lib/agi-model-providers/gemini.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/lib/agi-model-providers/vercel-gateway.ts", import.meta.url), "utf8"),
+  ]);
+  assert.match(types, /AgiNativeTool/);
+  assert.match(types, /AgiToolCall/);
+  assert.match(types, /tools\?: AgiNativeTool\[\]/);
+  assert.match(runtime, /buildAgiNativeMcpTools/);
+  assert.match(runtime, /tools: nativeMcpTools/);
+  assert.match(runtime, /first\.tool_calls/);
+  assert.match(openai, /type: "function"/);
+  assert.match(anthropic, /input_schema/);
+  assert.match(gemini, /functionDeclarations/);
+  assert.match(gateway, /tool_calls/);
+});

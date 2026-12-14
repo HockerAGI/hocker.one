@@ -23,7 +23,8 @@ const ROUTES: Array<{ key: string; patterns: RegExp[]; reason: string }> = [
   { key: "document_generation", reason: "La solicitud pide documento, PDF, contrato, ficha o reporte.", patterns: [/documento|pdf|docx|reporte|ficha|contrato|manual/i] },
   { key: "presentation_generation", reason: "La solicitud pide presentación o slides.", patterns: [/presentaci[oó]n|slides|pptx|deck|diapositivas/i] },
   { key: "file_import_analysis", reason: "La solicitud pide importar o analizar archivos.", patterns: [/archivo|subir|importar|csv|zip|excel|xlsx|doc|pdf/i] },
-  { key: "repo_code_github", reason: "La solicitud involucra repositorios, código, GitHub, PR o deploy.", patterns: [/repo|repositorio|github|c[oó]digo|commit|branch|rama|pull request|pr|deploy|build|typecheck/i] },
+  { key: "application_delivery", reason: "La solicitud pide crear una nueva app, proyecto, repo o pipeline de entrega.", patterns: [/crear (una )?(nueva )?(app|aplicaci[oó]n|proyecto)|nueva (app|aplicaci[oó]n|plataforma|web)|nuevo (repo|repositorio|proyecto)|bootstrap|provisionar|montar (una )?app|crear y desplegar/i] },
+  { key: "repo_code_github", reason: "La solicitud involucra repositorios, código, GitHub, mantenimiento, corrección, actualización, PR o deploy.", patterns: [/repo|repositorio|github|c[oó]digo|codigo|commit|branch|rama|pull request|pr|deploy|build|typecheck|bug|error|fix|corrige|corregir|modifica|modificar|actualiza|actualizar|refactor|integra|integrar|implementa|implementar/i] },
   { key: "deep_research", reason: "La solicitud pide investigación, comparación o análisis profundo.", patterns: [/investiga|investigaci[oó]n|compara|benchmark|fuentes|citas|topolog[ií]a|auditor[ií]a/i] },
   { key: "supabase_memory_data", reason: "La solicitud trata datos, Supabase, memoria o Syntia.", patterns: [/supabase|datos|tabla|memoria|syntia|sql|base de datos/i] },
   { key: "ads_campaigns", reason: "La solicitud trata campañas, ads, funnel, leads o marketing.", patterns: [/ads|campaña|campana|meta|tiktok|google ads|linkedin|lead|funnel|crm/i] },
@@ -99,6 +100,7 @@ export function buildNovaChatCapabilitiesContext(
     "automatic_agi_router",
     "queue_lock_owner_gate",
     "repo_code_github",
+    "application_delivery",
     "chido_monitoring",
     "chido_sensitive_ops",
   ]);
@@ -234,5 +236,47 @@ export function buildNovaUpstreamRuntimeContext(
       "Hocker ONE conserva capabilities_contract en meta y responde capacidades localmente. A nova.agi solo se envía resumen mínimo para evitar exceso de contexto.",
     capability_summary: capabilitiesContext.summary,
     capability_decision: capabilitiesContext.decision,
+  };
+}
+
+
+export type HockerAgiDelegationPlan = {
+  capability_keys: string[];
+  primary_agi: string;
+  support_agis: string[];
+  delegation_required: boolean;
+  reason: string;
+};
+
+export function buildAutomaticAgiDelegationPlan(
+  message: string,
+  project_id = process.env.NEXT_PUBLIC_HOCKER_PROJECT_ID || "hocker-one",
+): HockerAgiDelegationPlan {
+  const context = buildNovaChatCapabilitiesContext(message, project_id);
+  const uniqueOwners = Array.from(new Set([
+    context.decision.owner_agi,
+    ...context.decision.support_agis,
+    ...context.relevant_capabilities.map((item) => item.owner_agi),
+    ...context.relevant_capabilities.flatMap((item) => item.support_agis),
+  ].filter(Boolean)));
+
+  const primary = context.decision.owner_agi || "nova";
+  const support = uniqueOwners.filter((agi) => agi !== primary).slice(0, 4);
+  const complex =
+    context.relevant_capabilities.length > 1 ||
+    support.length > 0 ||
+    context.decision.capability_key === "deep_research";
+
+  return {
+    capability_keys: [
+      context.decision.capability_key,
+      ...context.relevant_capabilities.map((item) => item.key),
+    ].filter((key, index, all) => all.indexOf(key) === index).slice(0, 8),
+    primary_agi: primary,
+    support_agis: support,
+    delegation_required: complex && primary !== "nova",
+    reason: complex
+      ? "NOVA puede delegar automáticamente a la AGI propietaria y sumar AGIs de soporte por capability."
+      : "La solicitud puede resolverse directamente por NOVA con el contexto y tools disponibles.",
   };
 }
