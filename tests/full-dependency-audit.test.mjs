@@ -118,13 +118,13 @@ test("known high/moderate audit floors are pinned across the lockfile", async ()
   const manifest = await readJson("package.json");
   const lockfile = await readJson("package-lock.json");
 
-  assert.equal(manifest.dependencies?.sharp, "0.35.5");
-  assert.equal(manifest.overrides?.sharp, "0.35.5");
+  assert.equal(manifest.dependencies?.sharp, "0.35.6");
+  assert.equal(manifest.overrides?.sharp, "0.35.6");
   assert.equal(manifest.overrides?.["@xmldom/xmldom"], "0.9.12");
   assert.equal(manifest.overrides?.["js-yaml"], "4.3.2");
   assert.equal(manifest.overrides?.uuid, "11.1.1");
 
-  assert.ok(atLeast(lockfile.packages?.["node_modules/sharp"]?.version, "0.35.5"));
+  assert.ok(atLeast(lockfile.packages?.["node_modules/sharp"]?.version, "0.35.6"));
   assert.ok(atLeast(lockfile.packages?.["node_modules/@xmldom/xmldom"]?.version, "0.9.12"));
   assert.ok(atLeast(lockfile.packages?.["node_modules/js-yaml"]?.version, "4.3.2"));
   assertUuidAuditFloor(lockfile.packages ?? {});
