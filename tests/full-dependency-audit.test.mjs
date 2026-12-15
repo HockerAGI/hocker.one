@@ -84,6 +84,36 @@ test("CI audits production and development dependencies", async () => {
 });
 
 
+// An absent transitive package is not a vulnerable installed version.
+const assertUuidAuditFloor = (packages) => {
+  const entries = Object.entries(packages);
+  const uuidEntries = entries.filter(([path, metadata]) =>
+    /(^|\/)node_modules\/uuid$/.test(path) || metadata?.name === "uuid");
+  const referencesUuid = entries.some(([, metadata]) =>
+    ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"].some((field) =>
+      Object.entries(metadata?.[field] ?? {}).some(([name, spec]) =>
+        name === "uuid" || String(spec).startsWith("npm:uuid@"))));
+  if (referencesUuid) {
+    assert.ok(uuidEntries.length > 0, "uuid is referenced but absent from the lockfile");
+  }
+  for (const [path, metadata] of uuidEntries) {
+    assert.match(String(metadata?.version ?? ""), /^\d+\.\d+\.\d+$/, path);
+    assert.ok(atLeast(metadata.version, "11.1.1"), `${path} must use uuid >= 11.1.1`);
+  }
+};
+
+test("uuid floor permits removal but rejects missing, malformed and vulnerable versions", () => {
+  assert.doesNotThrow(() => assertUuidAuditFloor({ "": { dependencies: {} } }));
+  assert.throws(() => assertUuidAuditFloor({ "": { dependencies: { uuid: "^11.1.1" } } }));
+  assert.throws(() => assertUuidAuditFloor({ "node_modules/uuid": { version: "11.1.0" } }));
+  assert.throws(() => assertUuidAuditFloor({ "node_modules/uuid": { version: "invalid" } }));
+  assert.throws(() => assertUuidAuditFloor({
+    "node_modules/uuid": { version: "11.1.1" },
+    "node_modules/other/node_modules/uuid": { version: "10.0.0" },
+  }));
+  assert.doesNotThrow(() => assertUuidAuditFloor({ "node_modules/uuid": { version: "11.1.1" } }));
+});
+
 test("known high/moderate audit floors are pinned across the lockfile", async () => {
   const manifest = await readJson("package.json");
   const lockfile = await readJson("package-lock.json");
@@ -97,7 +127,7 @@ test("known high/moderate audit floors are pinned across the lockfile", async ()
   assert.ok(atLeast(lockfile.packages?.["node_modules/sharp"]?.version, "0.35.5"));
   assert.ok(atLeast(lockfile.packages?.["node_modules/@xmldom/xmldom"]?.version, "0.9.12"));
   assert.ok(atLeast(lockfile.packages?.["node_modules/js-yaml"]?.version, "4.3.2"));
-  assert.ok(atLeast(lockfile.packages?.["node_modules/uuid"]?.version, "11.1.1"));
+  assertUuidAuditFloor(lockfile.packages ?? {});
 });
 
 test("tar is pinned beyond GHSA-25mm-r35j-6hgm and usable from Capacitor CLI", async () => {
