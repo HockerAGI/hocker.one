@@ -1,0 +1,7 @@
+# Protected NOVA read acceptance — disposable laboratory
+
+This is the missing HTTP integration slice of #474, not a repeat of historical Owner enrollment, AGI evaluations, provider calls, PostgreSQL finalizer tests, or full production migration restore.
+
+The job checks out the exact PR SHA and runs actual local Supabase Auth (password and TOTP), PostgreSQL 17, PostgREST and the real Next.js endpoints. No external API tokens, production credentials or material action POSTs are supplied. It uses a deliberately limited schema fixture: session/message DDL and deny/least-privilege migrations from the candidate, original action queue and membership table definitions, and explicit minimal own-membership/queue policies. It does not certify the full live production RLS graph, schema restore, existing Owner's current session, production signing, or mobile UI. User accounts, factors, conversations and proposed action are synthetic laboratory records; tokens are real only within the disposable Auth instance. The test asserts negative HTTP statuses, true AAL2 from Auth, and unchanged queue state.
+
+The job is restricted to same-repository PRs on a standard hosted runner, has read-only repository permissions, exact head checkout, local URL guards and a 25-minute bound. It does not create a hosted Supabase project, link a project, deploy, use a paid runner, or replay the 113 migrations. Keep #474 Draft until applicable actual evidence and Owner approval. Mobile/authenticated UI compatibility remains an independent gate.

@@ -1,0 +1,200 @@
+import assert from "node:assert/strict";
+import { readFileSync, openSync, closeSync, existsSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { createHmac, randomUUID, randomBytes } from "node:crypto";
+import { resolve, join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { createClient } from "@supabase/supabase-js";
+import { createServerClient } from "@supabase/ssr";
+
+// Real Auth/PostgREST and actual application routes; synthetic local records only.
+// This fixture is not a production schema restore, browser acceptance or a new AGI certificate.
+assert.equal(process.env.GITHUB_ACTIONS, "true");
+assert.equal(process.env.RUNNER_ENVIRONMENT, "github-hosted");
+assert.equal(process.env.GITHUB_REPOSITORY, "HockerAGI/hocker.one");
+const root = process.cwd();
+const lab = join(process.env.RUNNER_TEMP, "hocker-acceptance");
+const status = JSON.parse(readFileSync(join(lab, "status.json"), "utf8"));
+const url = new URL(status.API_URL);
+assert.ok(["127.0.0.1", "localhost"].includes(url.hostname) && url.protocol === "http:" && url.port === "54321");
+const dbUrl = new URL(status.DB_URL);
+assert.ok(["127.0.0.1", "localhost"].includes(dbUrl.hostname) && dbUrl.port === "54322");
+const api = url.origin;
+const anon = status.ANON_KEY;
+const service = status.SERVICE_ROLE_KEY;
+assert.ok(typeof anon === "string" && anon.length > 20 && typeof service === "string" && service.length > 20 && anon !== service);
+for (const name of [".env", ".env.local", ".env.development", ".env.development.local", ".env.production", ".env.production.local"]) {
+  assert.ok(!existsSync(resolve(root, name)), "Unexpected environment file");
+}
+function read(path) { return readFileSync(resolve(root, path), "utf8"); }
+function table(source, name) {
+  const marker = "create table if not exists public." + name + " (";
+  const i = source.indexOf(marker);
+  assert.ok(i >= 0, "Canonical table not found: " + name);
+  const end = source.indexOf("\n);", i);
+  assert.ok(end > i, "Canonical table terminator missing: " + name);
+  return source.slice(i, end + 3);
+}
+const sessionSource = read("supabase/migrations/20260816215830_unified_agi_sessions.sql");
+const cut = sessionSource.indexOf("create or replace function public.ensure_agi_session");
+assert.ok(cut > 0, "Session table DDL boundary missing");
+const members = table(read("supabase/schema.sql"), "project_members");
+const queue = table(read("supabase/migrations/20260518_140722_agi_runtime_core.sql"), "agi_action_queue");
+const sql = [
+  "begin;",
+  // Minimal membership fixture; actual Auth identity and RLS evaluation, not full production membership schema.
+  "create table public.projects (id text primary key);",
+  "alter table public.projects enable row level security;",
+  "revoke all on public.projects from public, anon, authenticated;", members,
+  "create unique index project_members_fixture_uniq on public.project_members(project_id,user_id);",
+  "alter table public.project_members enable row level security;",
+  "revoke all on public.project_members from public, anon, authenticated;",
+  "grant select on public.project_members to authenticated;",
+  "grant select, insert on public.project_members, public.projects to service_role;",
+  "create policy fixture_member_read on public.project_members for select to authenticated using ((select auth.uid()) = user_id);",
+  sessionSource.slice(0, cut),
+  read("supabase/migrations/20260816215914_unified_agi_session_explicit_deny_policies.sql"),
+  read("supabase/migrations/20260816220145_unified_agi_sessions_service_role_least_privilege.sql"),
+  queue,
+  "alter table public.agi_action_queue enable row level security;",
+  "revoke all on public.agi_action_queue from public, anon, authenticated;",
+  "grant select, insert on public.agi_action_queue to service_role;",
+  "create policy fixture_queue_deny on public.agi_action_queue for all to public using (false) with check (false);",
+  "insert into public.projects(id) values ('hocker-one');",
+  "notify pgrst, 'reload schema';", "commit;"
+].join("\n");
+const psql = spawnSync("docker", ["exec", "-i", "supabase_db_hocker-acceptance", "psql", "-X", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres"], {input:sql,encoding:"utf8",timeout:30000});
+assert.equal(psql.status, 0, "Local schema fixture could not be applied");
+const admin = createClient(api, service, {auth:{persistSession:false,autoRefreshToken:false}});
+function checked(result,label) {
+  assert.ok(!result.error, label + ": " + (result.error?.code || "error"));
+  return result.data;
+}
+for (let i=0;i<15;i++) {
+  const result = await admin.from("project_members").select("role").limit(1);
+  if (!result.error) break;
+  if (i===14) throw new Error("PostgREST schema cache did not become ready");
+  await sleep(1000);
+}
+function cookieClient() {
+  const jar = new Map();
+  const client = createServerClient(api, anon, {
+    cookies: {
+      getAll: () => [...jar].map(([name,value])=>({name,value})),
+      setAll: values => values.forEach(({name,value}) => value ? jar.set(name,value) : jar.delete(name))
+    },
+    auth: {autoRefreshToken:false}
+  });
+  return {client, cookie:()=>[...jar].map(([k,v])=>k+"="+v).join("; ")};
+}
+async function identity(role) {
+  const email = randomUUID()+"@example.com";
+  const password = randomBytes(24).toString("hex")+"Aa1!";
+  const created = checked(await admin.auth.admin.createUser({email,password,email_confirm:true}), "create local test user");
+  if (role) checked(await admin.from("project_members").insert({project_id:"hocker-one",user_id:created.user.id,role}), "seed membership");
+  const ssr = cookieClient();
+  checked(await ssr.client.auth.signInWithPassword({email,password}),"actual password sign in");
+  assert.ok(ssr.cookie().length > 10, "SSR session cookie absent");
+  const assurance = checked(await ssr.client.auth.mfa.getAuthenticatorAssuranceLevel(),"initial assurance");
+  assert.equal(assurance.currentLevel,"aal1");
+  return {...ssr,id:created.user.id};
+}
+function totp(secret) {
+  const alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits=0, buffer=0; const bytes=[];
+  for (const char of secret.toUpperCase().replace(/=+$/,"")) {
+    const value=alphabet.indexOf(char); assert.ok(value>=0,"invalid TOTP seed");
+    buffer=(buffer<<5)|value; bits+=5;
+    if(bits>=8){bits-=8; bytes.push((buffer>>bits)&255);}
+  }
+  const counter=Buffer.alloc(8); counter.writeBigUInt64BE(BigInt(Math.floor(Date.now()/30000)));
+  const digest=createHmac("sha1",Buffer.from(bytes)).update(counter).digest();
+  const offset=digest[digest.length-1]&15;
+  return String((digest.readUInt32BE(offset)&0x7fffffff)%1000000).padStart(6,"0");
+}
+const owner=await identity("owner"), viewer=await identity("viewer"), outsider=await identity(null);
+const own= {id:randomUUID(), thread_id:randomUUID(), project_id:"hocker-one", agi_id:"nova", user_id:owner.id,title:"Local owner fixture"};
+const foreign={id:randomUUID(), thread_id:randomUUID(), project_id:"hocker-one", agi_id:"nova", user_id:viewer.id,title:"Local other fixture"};
+checked(await admin.from("agi_sessions").insert([own,foreign]),"seed isolated history");
+checked(await admin.from("agi_messages").insert([
+  {session_id:own.id,project_id:"hocker-one",agi_id:"nova",role:"assistant",content:"LOCAL_OWN_MESSAGE"},
+  {session_id:foreign.id,project_id:"hocker-one",agi_id:"nova",role:"assistant",content:"LOCAL_FOREIGN_MESSAGE"}
+]),"seed isolated messages");
+const action={id:randomUUID(),project_id:"hocker-one",agi_id:"nova",tool_key:"github",action_type:"github.create_branch",title:"Local fixture only",status:"needs_approval",risk_level:"medium",requires_approval:true,dry_run:true,payload:{materializer_version:"12.7K-2A",repository:"fixture/never-executed",target_branch:"fixture-no-write",write_plan:{valid:true,repository:"fixture/never-executed",target_branch:"fixture-no-write",steps:["No external action"],rollback_plan:{steps:["None"]}}}};
+checked(await admin.from("agi_action_queue").insert(action),"seed local action");
+const snapshot=async()=>checked(await admin.from("agi_action_queue").select("status,updated_at,approved_at,executed_at").eq("id",action.id).single(),"action state");
+const before=await snapshot();
+for(const tableName of ["agi_sessions","agi_messages","agi_action_queue"]) {
+  const result=await owner.client.from(tableName).select("id").limit(1);
+  assert.ok([401,403].includes(result.status) && result.error?.code === "42501", "Expected PostgREST permission denial: "+tableName+" status="+result.status);
+}
+console.log("PASS real PostgREST direct-access denial for private history and queue");
+const log=openSync(join(lab,"next.log"),"w",0o600);
+const child=spawn(process.execPath,["node_modules/next/dist/bin/next","dev","--webpack","--hostname","127.0.0.1","--port","3000"],{
+  cwd:root,stdio:["ignore",log,log],
+  // Deliberately do not inherit CI tokens, external provider credentials or production configuration.
+  env:{PATH:process.env.PATH,HOME:lab,TMPDIR:lab,NEXT_TELEMETRY_DISABLED:"1",
+    NEXT_PUBLIC_SUPABASE_URL:api,NEXT_PUBLIC_SUPABASE_ANON_KEY:anon,
+    SUPABASE_URL:api,SUPABASE_SERVICE_ROLE_KEY:service,NEXT_PUBLIC_HOCKER_PROJECT_ID:"hocker-one"}
+});
+closeSync(log);
+const history="/api/nova/history?project_id=hocker-one";
+const detail="/api/agi/runtime/actions/decision?project_id=hocker-one&action_id="+action.id;
+async function get(path,identity,expected,label) {
+  const res=await fetch("http://127.0.0.1:3000"+path,{redirect:"manual",headers:identity?{Cookie:identity.cookie()}:{},signal:AbortSignal.timeout(90000)});
+  assert.equal(res.status,expected,label+" HTTP status");
+  return res.json();
+}
+try {
+  // Readiness only; the first route may compile lazily.
+  let ready=false;
+  for(let i=0;i<30;i++) {
+    assert.equal(child.exitCode,null,"Next process exited");
+    try {
+      const response=await fetch("http://127.0.0.1:3000/api/nova/history",{redirect:"manual",signal:AbortSignal.timeout(90000)});
+      assert.equal(response.status,401,"Unauthenticated history must fail closed");
+      ready=true; break;
+    } catch(e) {
+      if(e.name==="AssertionError") throw e;
+      if(i===29) throw e;
+      await sleep(1000);
+    }
+  }
+  assert.ok(ready,"Next server not ready");
+  console.log("PASS anonymous history denied (401)");
+  await get(history,outsider,403,"nonmember history");
+  const list=await get(history,owner,200,"owner history list");
+  assert.equal(list.ok,true);
+  assert.equal(list.count,1);
+  assert.equal(list.sessions[0].thread_id,own.thread_id);
+  const ownThread=await get(history+"&thread_id="+own.thread_id,owner,200,"owner history detail");
+  assert.equal(ownThread.session.id,own.id);
+  assert.equal(ownThread.messages.length,1);
+  assert.equal(ownThread.messages[0].content,"LOCAL_OWN_MESSAGE");
+  await get(history+"&thread_id="+foreign.thread_id,owner,404,"foreign history");
+  console.log("PASS actual authenticated history list/detail and foreign-thread denial");
+  await get(detail,null,401,"anonymous decision read");
+  const aal1=await get(detail,owner,403,"Owner AAL1");
+  assert.equal(aal1.owner_gate_reason,"owner_mfa_required");
+  const nonowner=await get(detail,viewer,403,"nonowner action detail");
+  assert.equal(nonowner.owner_gate_reason,"owner_role_required");
+  console.log("PASS actual Owner AAL1 and nonowner action detail denial");
+  // Enroll only the disposable laboratory identity. No real Owner account or factor is touched.
+  const enrolled=checked(await owner.client.auth.mfa.enroll({factorType:"totp"}),"local factor enrollment");
+  // Avoid codes generated immediately before a 30-second boundary.
+  if(Date.now()%30000>27000) await sleep(3500);
+  checked(await owner.client.auth.mfa.challengeAndVerify({factorId:enrolled.id,code:totp(enrolled.totp.secret)}),"local TOTP challenge");
+  const level=checked(await owner.client.auth.mfa.getAuthenticatorAssuranceLevel(),"local MFA assurance");
+  assert.equal(level.currentLevel,"aal2");
+  const reviewed=await get(detail,owner,200,"Owner AAL2 detail");
+  assert.equal(reviewed.ok,true);
+  assert.equal(reviewed.review.id,action.id);
+  assert.equal(reviewed.review.repository,"fixture/never-executed");
+  assert.match(reviewed.review.fingerprint,/^[a-f0-9]{64}$/);
+  assert.equal(reviewed.can_approve,false);
+  assert.deepEqual(await snapshot(),before,"GET action detail mutated the fixture");
+  console.log("PASS real laboratory TOTP/AAL2 protected action detail; queue unchanged");
+  console.log("ACCEPTANCE_SCOPE=local_actual_auth_postgrest_http_reads_with_fixture_schema; MOBILE_UI=not_tested; PRODUCTION=not_tested");
+} finally {
+  child.kill("SIGTERM");
+}
