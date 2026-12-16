@@ -6,6 +6,7 @@ import { resolve, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createClient } from "@supabase/supabase-js";
 import { createServerClient } from "@supabase/ssr";
+import { verifyMobile } from "./mobile.mjs";
 
 // Real Auth/PostgREST and actual application routes; synthetic local records only.
 // This fixture is not a production schema restore, browser acceptance or a new AGI certificate.
@@ -194,7 +195,9 @@ try {
   assert.equal(reviewed.can_approve,false);
   assert.deepEqual(await snapshot(),before,"GET action detail mutated the fixture");
   console.log("PASS real laboratory TOTP/AAL2 protected action detail; queue unchanged");
-  console.log("ACCEPTANCE_SCOPE=local_actual_auth_postgrest_http_reads_with_fixture_schema; MOBILE_UI=not_tested; PRODUCTION=not_tested");
+  await verifyMobile({lab,cookie:owner.cookie(),own,foreign,action});
+  assert.deepEqual(await snapshot(),before,"Authenticated browser changed the fixture queue");
+  console.log("ACCEPTANCE_SCOPE=local_actual_auth_postgrest_http_reads_and_authenticated_mobile_ui_with_fixture_schema; PRODUCTION=not_tested");
 } finally {
   child.kill("SIGTERM");
 }

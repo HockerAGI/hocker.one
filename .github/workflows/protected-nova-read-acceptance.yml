@@ -71,7 +71,9 @@ jobs:
           npx --yes --package=supabase@2.79.0 supabase start > "$lab/start.log" 2>&1 || { echo "Local Supabase failed to start; no protected acceptance result."; exit 1; }
           npx --yes --package=supabase@2.79.0 supabase status -o json > "$lab/status.json"
           echo "Local stack started; generated credentials are not printed."
-      - name: Verify protected HTTP reads through actual local Auth and PostgREST
+      - name: Install browser driver in the disposable laboratory
+        run: npm install --prefix "$RUNNER_TEMP/hocker-acceptance/browser" --no-save --package-lock=false --ignore-scripts playwright-core@1.66.0
+      - name: Verify protected HTTP reads and authenticated mobile UI
         run: node tests/fixtures/protected-acceptance/verify.mjs
       - name: Destroy only the disposable local stack
         if: always()
