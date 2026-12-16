@@ -28,6 +28,19 @@ updates:
           - minor
           - patch
     ignore:
+      # Runtime majors are coordinated migrations, not standalone version bumps.
+      - dependency-name: "@types/node"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "@capacitor/core"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "@capacitor/android"
+        update-types:
+          - "version-update:semver-major"
+      - dependency-name: "@capacitor/cli"
+        update-types:
+          - "version-update:semver-major"
       - dependency-name: "@supabase/ssr"
         update-types:
           - "version-update:semver-major"
