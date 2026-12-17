@@ -3,6 +3,12 @@ import { pathToFileURL } from "node:url";
 export const SERVICE = "hocker-nova-coordinator";
 export const TITLE = "[HOCKER] NOVA Cron observation missing";
 export const MARKER = "<!-- hocker-nova-cron-monitor:v1 -->";
+const UNAVAILABLE_TITLE = "[HOCKER] NOVA Cron monitor unavailable";
+const UNAVAILABLE_MARKER = "<!-- hocker-nova-cron-monitor-unavailable:v1 -->";
+const TELEMETRY_ERRORS = new Set([
+  "CRON_ACCOUNT_INVALID", "CRON_CLOUDFLARE_TOKEN_MISSING",
+  "CRON_CLOUDFLARE_API_UNAVAILABLE", "CRON_SCHEMA_INVALID",
+]);
 const LOOKBACK_MS = 50 * 60_000;
 const FRESH_MS = 45 * 60_000;
 
@@ -46,10 +52,14 @@ export async function queryTelemetry({ accountId, token, now = Date.now(), fetch
   return assess(response.result.events.events, now);
 }
 
-export async function syncIncident({ assessment, token, repo, dryRun = true, fetcher = fetch }) {
+export async function syncIncident({ assessment, token, repo, dryRun = true, fetcher = fetch, kind = "observation" }) {
   if (repo !== "HockerAGI/hocker.one") throw Error("CRON_REPO_INVALID");
   if (typeof token !== "string" || token.length < 20) throw Error("CRON_GITHUB_TOKEN_MISSING");
   if (typeof assessment?.ok !== "boolean") throw Error("CRON_ASSESSMENT_INVALID");
+  if (!["observation", "availability"].includes(kind)) throw Error("CRON_ASSESSMENT_INVALID");
+  const unavailable = kind === "availability";
+  const title = unavailable ? UNAVAILABLE_TITLE : TITLE;
+  const marker = unavailable ? UNAVAILABLE_MARKER : MARKER;
   const root = "https://api.github.com/repos/" + repo;
   const headers = { Authorization: "Bearer " + token,
     Accept: "application/vnd.github+json", "Content-Type": "application/json",
@@ -72,8 +82,8 @@ export async function syncIncident({ assessment, token, repo, dryRun = true, fet
     if (!Array.isArray(issues)) throw Error("CRON_GITHUB_SCHEMA_INVALID");
     // Only manage incidents explicitly created by this monitor. Never close
     // a human-owned issue just because its title happens to match.
-    current = issues.find((x) => x && !x.pull_request && x.title === TITLE &&
-      typeof x.body === "string" && x.body.includes(MARKER));
+    current = issues.find((x) => x && !x.pull_request && x.title === title &&
+      typeof x.body === "string" && x.body.includes(marker));
     if (current || issues.length < 100) { complete = true; break; }
   }
   if (!complete) throw Error("CRON_GITHUB_ISSUES_PAGINATION_LIMIT");
@@ -81,8 +91,11 @@ export async function syncIncident({ assessment, token, repo, dryRun = true, fet
   if (!assessment.ok) {
     if (current) return { code: "CRON_INCIDENT_EXISTS", issueNumber: current.number };
     const result = await request("POST", "/issues", {
-      title: TITLE,
-      body: MARKER + "\n\n" + "Missing independent coordinator telemetry (not proof of a stopped Worker)." +
+      title,
+      body: unavailable ? marker + "\n\n" +
+        "The independent monitor could not obtain valid Cloudflare telemetry. Coordinator status is unknown; this is not proof of a stopped Worker." +
+        "\n\nReason: " + (TELEMETRY_ERRORS.has(assessment.reason) ? assessment.reason : "CRON_MONITOR_UNAVAILABLE") +
+        "\n\nCheck monitor credentials, configuration and Cloudflare observability availability. No AGI execution or Owner Gate changes." : marker + "\n\n" + "Missing independent coordinator telemetry (not proof of a stopped Worker)." +
         "\n\nStatus: " + assessment.code +
         "\n\nLast observation: " + (assessment.lastObservedAt ?? "None in last 50 minutes") +
         "\n\nCheck Cloudflare cron schedule, observability ingestion and Hocker One logs." +
@@ -93,7 +106,8 @@ export async function syncIncident({ assessment, token, repo, dryRun = true, fet
   }
   if (current) {
     await request("POST", "/issues/" + current.number + "/comments", {
-      body: "Automated recovery: observed coordinator at " + assessment.lastObservedAt,
+      body: unavailable ? "Automated recovery: the monitor obtained valid telemetry again. Coordinator freshness is assessed separately." :
+        "Automated recovery: observed coordinator at " + assessment.lastObservedAt,
     });
     await request("PATCH", "/issues/" + current.number, { state: "closed" });
     return { code: "CRON_INCIDENT_RESOLVED", issueNumber: current.number };
@@ -104,17 +118,32 @@ export async function syncIncident({ assessment, token, repo, dryRun = true, fet
 export async function run(env = process.env, fetcher = fetch, now = Date.now()) {
   const dryRun = env.HOCKER_CRON_MONITOR_DRY_RUN === "true";
   if (!dryRun && env.HOCKER_CRON_MONITOR_ENABLED !== "true") throw Error("CRON_NOT_ENABLED");
-  const assessment = await queryTelemetry({ accountId: env.HOCKER_CLOUDFLARE_ACCOUNT_ID,
-    token: env.HOCKER_CLOUDFLARE_MONITOR_TOKEN, now, fetcher });
-  const action = await syncIncident({ assessment, token: env.GITHUB_TOKEN,
-    repo: env.GITHUB_REPOSITORY, dryRun, fetcher });
-  return { ...assessment, action: action.code, issueNumber: action.issueNumber ?? null };
+  const common = { token: env.GITHUB_TOKEN, repo: env.GITHUB_REPOSITORY, dryRun, fetcher };
+  let assessment;
+  try {
+    assessment = await queryTelemetry({ accountId: env.HOCKER_CLOUDFLARE_ACCOUNT_ID,
+      token: env.HOCKER_CLOUDFLARE_MONITOR_TOKEN, now, fetcher });
+  } catch (error) {
+    if (dryRun) throw error;
+    const reason = TELEMETRY_ERRORS.has(error?.message) ? error.message : "CRON_MONITOR_UNAVAILABLE";
+    // Unknown telemetry must never create or resolve a missing-signal incident.
+    const unavailable = { ok: false, code: "CRON_MONITOR_UNAVAILABLE", reason, lastObservedAt: null, monitorUnavailable: true };
+    const action = await syncIncident({ ...common, assessment: unavailable, kind: "availability" });
+    return { ...unavailable, action: action.code, issueNumber: action.issueNumber ?? null };
+  }
+  const action = await syncIncident({ ...common, assessment });
+  const result = { ...assessment, action: action.code, issueNumber: action.issueNumber ?? null };
+  if (!dryRun) {
+    const recovery = await syncIncident({ ...common, assessment: { ok: true }, kind: "availability" });
+    if (recovery.code === "CRON_INCIDENT_RESOLVED") result.monitorRecovery = recovery.code;
+  }
+  return result;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   run().then((status) => {
     process.stdout.write(JSON.stringify(status) + "\n");
-    process.exitCode = status.ok ? 0 : 1;
+    process.exitCode = status.monitorUnavailable ? 2 : status.ok ? 0 : 1;
   }).catch((error) => {
     const code = /^CRON_[A-Z_]+$/.test(String(error?.message)) ?
       error.message : "CRON_MONITOR_UNAVAILABLE";
