@@ -1,0 +1,87 @@
+name: Protected NOVA read acceptance (local Auth)
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'tests/fixtures/protected-acceptance/**'
+      - '.github/workflows/protected-nova-read-acceptance.yml'
+      - 'src/app/api/nova/history/route.ts'
+      - 'src/app/api/agi/runtime/actions/decision/route.ts'
+      - 'src/lib/owner-session-gate.ts'
+      - 'src/lib/owner-action-review.ts'
+      - 'src/lib/agi-session-store.ts'
+      - 'src/lib/supabase-server.ts'
+      - 'src/lib/nova-environment.ts'
+permissions:
+  contents: read
+concurrency:
+  group: protected-nova-read-acceptance-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  protected-reads:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install exact candidate dependencies
+        run: npm ci --include=optional
+      - name: Prepare disposable Supabase Auth and PostgREST
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REPOSITORY" = HockerAGI/hocker.one
+          umask 077
+          lab="$RUNNER_TEMP/hocker-acceptance"
+          mkdir "$lab"
+          cd "$lab"
+          npx --yes --package=supabase@2.79.0 supabase --version
+          npx --yes --package=supabase@2.79.0 supabase init
+          python3 - <<'PY'
+          import pathlib, re, tomllib
+          p = pathlib.Path("supabase/config.toml")
+          s = p.read_text()
+          s, n = re.subn(r'^project_id\s*=.*$', 'project_id = "hocker-acceptance"', s, count=1, flags=re.M)
+          assert n == 1
+          def set_value(section, key, value):
+              global s
+              pattern = r'(\[' + re.escape(section) + r'\]\n(?:(?!\n\[)[\s\S])*?^' + re.escape(key) + r'\s*=\s*)[^\n]+'
+              s, n = re.subn(pattern, lambda m: m.group(1) + value, s, count=1, flags=re.M)
+              assert n == 1, (section, key)
+          for section in ("db.seed", "realtime", "studio", "storage", "edge_runtime", "analytics"):
+              set_value(section, "enabled", "false")
+          set_value("auth.mfa.totp", "enroll_enabled", "true")
+          set_value("auth.mfa.totp", "verify_enabled", "true")
+          c = tomllib.loads(s)
+          assert c["db"]["major_version"] == 17
+          assert c["auth"]["mfa"]["totp"]["enroll_enabled"] and c["auth"]["mfa"]["totp"]["verify_enabled"]
+          p.write_text(s)
+          PY
+          # This directory has no repository migrations, linked project or production keys.
+          npx --yes --package=supabase@2.79.0 supabase start > "$lab/start.log" 2>&1 || { echo "Local Supabase failed to start; no protected acceptance result."; exit 1; }
+          npx --yes --package=supabase@2.79.0 supabase status -o json > "$lab/status.json"
+          echo "Local stack started; generated credentials are not printed."
+      - name: Install browser driver in the disposable laboratory
+        run: npm install --prefix "$RUNNER_TEMP/hocker-acceptance/browser" --no-save --package-lock=false --ignore-scripts playwright-core@1.66.0
+      - name: Verify protected HTTP reads and authenticated mobile UI
+        run: node tests/fixtures/protected-acceptance/verify.mjs
+      - name: Destroy only the disposable local stack
+        if: always()
+        run: |
+          set -euo pipefail
+          lab="$RUNNER_TEMP/hocker-acceptance"
+          if test -f "$lab/supabase/config.toml"; then
+            cd "$lab"
+            npx --yes --package=supabase@2.79.0 supabase stop --no-backup > /dev/null 2>&1 || echo "Runner teardown will remove local containers."
+          fi
+          rm -rf -- "$lab"

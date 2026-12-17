@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   executeApprovedAgiAction,
+  finalizeClaimedAgiAction,
   type AgiActionQueueRow,
 } from "@/lib/agi-action-execution";
 import {
@@ -38,24 +39,6 @@ async function getQueueItem(projectId: string, actionId: string): Promise<AgiAct
 
   if (error) throw new Error(error.message);
   if (!data) throw new Error("Acción AGI no encontrada.");
-  return data;
-}
-
-async function patchQueueItem(
-  projectId: string,
-  actionId: string,
-  patch: Partial<AgiActionQueueRow>,
-): Promise<AgiActionQueueRow> {
-  const db = createAdminSupabase();
-  const { data, error } = await db
-    .from("agi_action_queue")
-    .update({ ...patch, updated_at: new Date().toISOString() })
-    .eq("project_id", projectId)
-    .eq("id", actionId)
-    .select("*")
-    .single<AgiActionQueueRow>();
-
-  if (error || !data) throw new Error(error?.message ?? "No se pudo actualizar la acción AGI.");
   return data;
 }
 
@@ -144,7 +127,7 @@ async function executeApprovedMcpAction(
     const data = await executeValidatedMcpDraft(draft);
     const executedAt = new Date().toISOString();
 
-    return patchQueueItem(params.project_id, item.id, {
+    return finalizeClaimedAgiAction(item, {
       status: "executed",
       executed_by: params.actor_id,
       executed_at: executedAt,
@@ -177,25 +160,23 @@ async function executeApprovedMcpAction(
   } catch (error) {
     const message = error instanceof Error ? error.message : "Falla desconocida al ejecutar acción MCP.";
 
-    try {
-      await patchQueueItem(params.project_id, item.id, {
-        status: "execution_failed",
-        executed_by: params.actor_id,
-        executed_at: new Date().toISOString(),
-        locked_at: null,
-        lock_owner: null,
-        last_error: message,
-        execution_error: message,
-        execution_result: {
-          ok: false,
-          worker: "mcp_approved_execution_worker_1.0",
-          idempotency_key: item.idempotency_key ?? null,
-          attempt_count: item.attempt_count ?? null,
-        },
-      });
-    } catch {
-      // Preserve the original execution failure; the stale lock remains visible for recovery.
-    }
+    // Propagate persistence/claim uncertainty instead of masking it with the
+    // initial provider error. Never requeue or repeat the provider operation.
+    await finalizeClaimedAgiAction(item, {
+      status: "execution_failed",
+      executed_by: params.actor_id,
+      executed_at: new Date().toISOString(),
+      locked_at: null,
+      lock_owner: null,
+      last_error: message,
+      execution_error: message,
+      execution_result: {
+        ok: false,
+        worker: "mcp_approved_execution_worker_1.0",
+        idempotency_key: item.idempotency_key ?? null,
+        attempt_count: item.attempt_count ?? null,
+      },
+    });
 
     throw error;
   }

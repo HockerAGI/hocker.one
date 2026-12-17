@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isOwnerReviewableGitHubAction, ownerActionReviewFingerprint, requiresOwnerGitHubReview } from "@/lib/owner-action-review";
 import { createAdminSupabase } from "@/lib/supabase-admin";
 import { assertGithubRepositoryWriteAuthorized, assertGithubAgiExecutionRepositoryAllowed } from "@/lib/github-repository-governance";
 import {
@@ -365,7 +366,63 @@ async function patchQueueItem(actionId: string, patch: Partial<AgiActionQueueRow
   return data;
 }
 
-export async function listAgiActions(params: { project_id: string; status?: string; tool_key?: string; limit?: number; offset?: number }): Promise<AgiActionQueueRow[]> {
+// Finalization is a compare-and-set on the execution claim, not merely the row ID.
+// A stale worker must never overwrite a recovered or independently completed action.
+export async function finalizeClaimedAgiAction(
+  claimed: AgiActionQueueRow,
+  patch: Partial<AgiActionQueueRow>,
+): Promise<AgiActionQueueRow> {
+  if (claimed.status !== "executing" || !claimed.lock_owner || !claimed.locked_at) {
+    throw new Error("AGI_EXECUTION_CLAIM_REQUIRED");
+  }
+  if (patch.status !== "executed" && patch.status !== "execution_failed") {
+    throw new Error("AGI_EXECUTION_TERMINAL_STATUS_REQUIRED");
+  }
+
+  // A worker error is not proof that a remote operation did not take effect.
+  // Keep the existing blocking status and persist a conservative recovery
+  // disposition inside the existing JSON field, without scheduling a retry.
+  const terminalPatch = patch.status === "execution_failed"
+    ? {
+        ...patch,
+        execution_result: {
+          ...patch.execution_result,
+          provider_outcome: "unconfirmed",
+          reconciliation_required: true,
+          automatic_retry: false,
+        },
+      }
+    : patch;
+
+  const persistenceUnconfirmed = () => Object.assign(
+    new Error("AGI_EXECUTION_RESULT_PERSISTENCE_UNCONFIRMED"),
+    { status: 503 },
+  );
+  const result = await (async () => {
+    try {
+      const sb = createAdminSupabase();
+      return await sb
+        .from("agi_action_queue")
+        .update({ ...terminalPatch, locked_at: null, lock_owner: null, updated_at: new Date().toISOString() })
+        .eq("project_id", claimed.project_id)
+        .eq("id", claimed.id)
+        .eq("status", "executing")
+        .eq("lock_owner", claimed.lock_owner)
+        .select("*")
+        .maybeSingle<AgiActionQueueRow>();
+    } catch {
+      throw persistenceUnconfirmed();
+    }
+  })();
+
+  if (result.error) throw persistenceUnconfirmed();
+  if (!result.data) {
+    throw Object.assign(new Error("AGI_EXECUTION_CLAIM_LOST_RECONCILIATION_REQUIRED"), { status: 409 });
+  }
+  return result.data;
+}
+
+export async function listAgiActions(params: { project_id: string; status?: string; tool_key?: string; limit?: number; offset?: number; action_id?: string }): Promise<AgiActionQueueRow[]> {
   const sb = createAdminSupabase();
   const limit = Math.max(1, Math.min(Number(params.limit || 30), 100));
   const offset = params.offset ?? 0;
@@ -383,6 +440,7 @@ export async function listAgiActions(params: { project_id: string; status?: stri
 
   if (params.status) query = query.eq("status", params.status);
   if (params.tool_key) query = query.eq("tool_key", params.tool_key);
+  if (params.action_id) query = query.eq("id", params.action_id);
 
   const { data, error } = await query;
   if (error) throw new Error(error.message);
@@ -531,7 +589,7 @@ async function assertGuidedGithubExecutionOrder(projectId: string, item: AgiActi
 }
 
 
-export async function decideAgiAction(params: { project_id: string; action_id: string; decision: "approve" | "reject"; actor_id: string; note?: string }): Promise<AgiActionQueueRow> {
+export async function decideAgiAction(params: { project_id: string; action_id: string; decision: "approve" | "reject"; actor_id: string; note?: string; expected_review_fingerprint?: string }): Promise<AgiActionQueueRow> {
   const item = await getQueueItem(params.project_id, params.action_id);
 
   if (!["needs_approval", "dry_run_queued", "queued"].includes(String(item.status))) {
@@ -540,6 +598,29 @@ export async function decideAgiAction(params: { project_id: string; action_id: s
 
   if (params.decision === "approve") {
     await assertGuidedGithubApprovalOrder(params.project_id, item);
+
+    // Guided GitHub approvals require the exact review, including for
+    // callers outside the UI. Invalid plans cannot fall back to legacy approval.
+    if (requiresOwnerGitHubReview(item) && !params.expected_review_fingerprint) {
+      throw Object.assign(new Error("ACTION_REVIEW_REQUIRED"), { status: 409 });
+    }
+    if (params.expected_review_fingerprint) {
+      if (process.env.VERCEL_ENV !== "production") {
+        throw Object.assign(new Error("ACTION_REVIEW_PRODUCTION_REQUIRED"), { status: 403 });
+      }
+      if (item.status !== "needs_approval" || !isOwnerReviewableGitHubAction(item) || ownerActionReviewFingerprint(item) !== params.expected_review_fingerprint) {
+        throw Object.assign(new Error("ACTION_REVIEW_CHANGED"), { status: 409 });
+      }
+      const sb = createAdminSupabase();
+      let query = sb.from("agi_action_queue").update({
+        status: "approved", approved_by: params.actor_id, approval_note: params.note ?? null,
+        approved_at: new Date().toISOString(), updated_at: new Date().toISOString(),
+      }).eq("project_id", params.project_id).eq("id", item.id).eq("status", item.status);
+      query = item.updated_at ? query.eq("updated_at", item.updated_at) : query.is("updated_at", null);
+      const { data, error } = await query.select("*").maybeSingle<AgiActionQueueRow>();
+      if (error || !data) throw Object.assign(new Error("ACTION_REVIEW_CHANGED"), { status: 409 });
+      return data;
+    }
 
     return patchQueueItem(item.id, {
       status: "approved",
@@ -799,7 +880,7 @@ async function executeApprovedVercelProject(item: AgiActionQueueRow, actorId: st
       team_id: stringValue(payload.team_id) || undefined,
     });
 
-    return patchQueueItem(claimed.id, {
+    return finalizeClaimedAgiAction(claimed, {
       status: "executed",
       executed_by: actorId,
       executed_at: new Date().toISOString(),
@@ -824,7 +905,7 @@ async function executeApprovedVercelProject(item: AgiActionQueueRow, actorId: st
       ? error.message
       : "Falla desconocida al crear proyecto Vercel.";
 
-    await patchQueueItem(claimed.id, {
+    await finalizeClaimedAgiAction(claimed, {
       status: "execution_failed",
       executed_by: actorId,
       executed_at: new Date().toISOString(),
@@ -885,7 +966,7 @@ export async function executeApprovedAgiAction(params: { project_id: string; act
 
     const rollbackPlan = buildRollbackPlan(item, result as JsonRecord);
 
-    return patchQueueItem(item.id, {
+    return finalizeClaimedAgiAction(item, {
       status: "executed",
       executed_by: params.actor_id,
       executed_at: new Date().toISOString(),
@@ -906,7 +987,7 @@ export async function executeApprovedAgiAction(params: { project_id: string; act
   } catch (error) {
     const message = error instanceof Error ? error.message : "Falla desconocida al ejecutar acción AGI.";
 
-    await patchQueueItem(item.id, {
+    await finalizeClaimedAgiAction(item, {
       status: "execution_failed",
       executed_by: params.actor_id,
       executed_at: new Date().toISOString(),

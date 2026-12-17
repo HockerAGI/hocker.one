@@ -67,21 +67,35 @@ export async function getAgiQueueLock(project_id: string, limit = 80): Promise<A
 
   try {
     const sb = createAdminSupabase();
-    const { data, error } = await sb
-      .from("agi_action_queue")
-      .select("id,project_id,agi_id,tool_key,action_type,title,status,risk_level,created_at,updated_at,executed_at,execution_error")
-      .eq("project_id", safeProjectId)
-      .order("created_at", { ascending: false })
-      .limit(Math.max(10, Math.min(limit, 120)));
-
-    if (error) throw new Error(error.message);
-
-    const rows = (data ?? []) as QueueRow[];
-    const blocking = rows.filter((item) =>
-      AGI_QUEUE_BLOCKING_STATUSES.includes(String(item.status) as typeof AGI_QUEUE_BLOCKING_STATUSES[number]),
-    );
-
-    const locked = blocking.length > 0;
+    const columns = "id,project_id,agi_id,tool_key,action_type,title,status,risk_level,created_at,updated_at,executed_at,execution_error";
+    // The recent window is for display only. Query blockers across the entire
+    // project, including old actions, with an exact count before allowing work.
+    const [recent, active] = await Promise.all([
+      sb.from("agi_action_queue").select(columns)
+        .eq("project_id", safeProjectId)
+        .order("created_at", { ascending: false })
+        .limit(Math.max(10, Math.min(limit, 120))),
+      sb.from("agi_action_queue").select(columns, { count: "exact" })
+        .eq("project_id", safeProjectId)
+        .in("status", [...AGI_QUEUE_BLOCKING_STATUSES])
+        .order("created_at", { ascending: false }).limit(8),
+    ]);
+    if (recent.error || active.error) throw new Error("No se pudo leer la cola AGI.");
+    if (!Array.isArray(recent.data) || !Array.isArray(active.data) ||
+        typeof active.count !== "number" || !Number.isSafeInteger(active.count) || active.count < 0 ||
+        active.data.length !== Math.min(8, active.count)) {
+      throw new Error("No se pudo confirmar el conteo de acciones bloqueantes.");
+    }
+    const rows = recent.data as QueueRow[];
+    const blocking = active.data as QueueRow[];
+    const blockingCount = active.count;
+    const isBlocking = (item: QueueRow) =>
+      AGI_QUEUE_BLOCKING_STATUSES.includes(String(item.status) as typeof AGI_QUEUE_BLOCKING_STATUSES[number]);
+    if (blocking.some(item => item.project_id !== safeProjectId || !isBlocking(item)) ||
+        rows.filter(isBlocking).length > blockingCount) {
+      throw new Error("Lecturas de cola inconsistentes; reintenta antes de iniciar trabajo.");
+    }
+    const locked = blockingCount > 0;
 
     return {
       locked,
@@ -93,7 +107,7 @@ export async function getAgiQueueLock(project_id: string, limit = 80): Promise<A
       checked_at,
       blocking_statuses: [...AGI_QUEUE_BLOCKING_STATUSES],
       clear_statuses: [...AGI_QUEUE_CLEAR_STATUSES],
-      blocking_count: blocking.length,
+      blocking_count: blockingCount,
       total_recent: rows.length,
       status_counts: countStatuses(rows),
       active_actions: blocking.slice(0, 8),
