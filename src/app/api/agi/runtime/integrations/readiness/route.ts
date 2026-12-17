@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { probeCloudflareWorkersAiReadiness } from "@/lib/cloudflare-workers-ai-readiness";
 import { requireOwnerAal2Api } from "@/lib/owner-session-gate";
 import { executeGitHubReadOperation, hasGitHubRuntimeToken } from "@/lib/github-runtime-executor";
 import { getVercelProject, hasVercelRuntimeToken } from "@/lib/vercel-runtime-executor";
@@ -22,6 +23,16 @@ export async function GET(request: Request): Promise<Response> {
   }
   const owner = await requireOwnerAal2Api(PROJECT_ID);
   if (!owner.ok) return owner.response;
+
+  // Opt-in check uses the deployed credential for metadata only, not inference.
+  // Do not re-run other provider probes or expose token/body on failure.
+  if (new URL(request.url).searchParams.get("verify_workers_ai") === "1") {
+    const workers_ai = await probeCloudflareWorkersAiReadiness();
+    return NextResponse.json({ ok: workers_ai.verified_read, project_id: PROJECT_ID,
+      checked_at: new Date().toISOString(), workers_ai },
+      { headers: { "Cache-Control": "no-store" } });
+  }
+
 
   const rawEnvironment = String(process.env.VERCEL_ENV ?? "").trim();
   const checkedEnvironment = (["production", "preview", "development"].includes(rawEnvironment)
