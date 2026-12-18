@@ -9,7 +9,8 @@ import {
 } from "@/lib/hocker-agi-operational";
 import { buildAgiInferenceContext } from "@/lib/agi-context-builder";
 import { completeAgi, configuredAgiRoutes } from "@/lib/agi-model-router";
-import { novaChatFreeOnlyRequest, novaProjectOverviewRequest } from "@/lib/cloudflare-zero-credit-policy";
+import { CF_MAX_INPUT_CHARS, fitFreeNovaMessages, novaChatFreeOnlyRequest, novaProjectOverviewRequest } from "@/lib/cloudflare-zero-credit-policy";
+import { privatePreferenceKind } from "@/lib/nova-private-continuity";
 import {
   buildAgiMcpPromptBlock,
   buildAgiMcpResultBlock,
@@ -22,6 +23,7 @@ import {
 } from "@/lib/agi-mcp-runtime";
 import {
   appendAgiMessage,
+  checkpointNovaPrivatePreference,
   ensureAgiSession,
   syncAgiTurnToLegacyNova,
 } from "@/lib/agi-session-store";
@@ -202,17 +204,6 @@ export async function runToolEnabledUnifiedNovaChat(params: {
   // Free-only chat neither exposes nor executes external tools.
   const nativeMcpTools = freeOnlyChat ? [] : await buildAgiNativeMcpTools(params.message, Boolean(params.allow_actions));
 
-  const [context, mcpPrompt] = await Promise.all([
-    buildAgiInferenceContext({
-      agi_id: "nova",
-      project_id: params.project_id,
-      session_id: session.session_id,
-      user_id: params.user_id,
-      operational_context: params.context_data ?? {},
-    }),
-    freeOnlyChat ? Promise.resolve("") : buildAgiMcpPromptBlock(Boolean(params.allow_actions)),
-  ]);
-
   // This is an authorized project-scoped read, not a model tool call.
   // Never use caller-supplied context as proof of live status.
   const overviewRequested = freeOnlyChat && novaProjectOverviewRequest(params.message);
@@ -233,6 +224,23 @@ export async function runToolEnabledUnifiedNovaChat(params: {
       ". Resume los datos disponibles con lenguaje natural. null significa no verificado. Los conteos históricos no prueban agentes activos ni tareas pendientes. No declares salud global, memoria activa, facturación ni lanzamiento certificado. No preguntes por subáreas antes de ofrecer este resumen.";
   }
 
+  // Reserve persona, specialist, current request and overview before building context.
+  const freeSystemBudget = Math.min(4300, CF_MAX_INPUT_CHARS - NOVA_PROFILE.systemPrompt.length -
+    (specialist.id !== nova.id ? buildCanonicalProfilePrompt(specialist).length : 0) -
+    overviewEvidence.length - params.message.trim().length - 1200);
+  const [context, mcpPrompt] = await Promise.all([
+    buildAgiInferenceContext({
+      agi_id: "nova",
+      project_id: params.project_id,
+      session_id: session.session_id,
+      user_id: params.user_id,
+      operational_context: params.context_data ?? {},
+      context_budget: freeOnlyChat ? 8000 : undefined,
+      strict_system_budget: freeOnlyChat ? freeSystemBudget : undefined,
+    }),
+    freeOnlyChat ? Promise.resolve("") : buildAgiMcpPromptBlock(Boolean(params.allow_actions)),
+  ]);
+
   const system = [
     context.system,
     `Identidad pública: NOVA (${nova.id}).`,
@@ -247,10 +255,11 @@ export async function runToolEnabledUnifiedNovaChat(params: {
     mcpPrompt,
   ].filter(Boolean).join("\n\n");
 
-  const baseMessages: AgiModelMessage[] = [
-    { role: "system", content: system },
-    ...context.messages,
-  ];
+  const assembledMessages: AgiModelMessage[] = [{ role: "system", content: system }, ...context.messages];
+  if (freeOnlyChat && (context.messages.at(-1)?.role !== "user" || context.messages.at(-1)?.content !== params.message.trim().replace(/\u0000/g, ""))) {
+    throw new Error("NOVA_CHAT_CONTEXT_CHANGED");
+  }
+  const baseMessages: AgiModelMessage[] = freeOnlyChat ? fitFreeNovaMessages(assembledMessages) : assembledMessages;
 
   const first = await completeAgi({
     messages: baseMessages,
@@ -403,6 +412,7 @@ export async function runToolEnabledUnifiedNovaChat(params: {
       route: finalCompletion.route,
       scoped_cloudflare_free_only: freeOnlyChat,
       project_overview_read: overviewRequested,
+      context_window: {messages_sent: baseMessages.length, input_chars: baseMessages.reduce((n, m) => n + m.content.length, 0)},
       route_attempts: combinedAttempts(first, ...(finalCompletion === first ? [] : [finalCompletion])),
       internal_specialist_agi: specialist.id,
       runtime: "hocker-one-unified",
@@ -434,8 +444,16 @@ export async function runToolEnabledUnifiedNovaChat(params: {
     };
   }
 
+  let privatePreferenceSaved = false;
+  if (freeOnlyChat && privatePreferenceKind(params.message)) {
+    try {
+      privatePreferenceSaved = await checkpointNovaPrivatePreference({session_id: session.session_id,
+        project_id: params.project_id, user_id: params.user_id, user_message_id: userMessage.id});
+    } catch { /* Chat already persisted. Do not claim the checkpoint succeeded. */ }
+  }
+
   try {
-    await extractLearningCandidate({
+    if (!privatePreferenceKind(params.message)) await extractLearningCandidate({
       project_id: params.project_id,
       session_id: session.session_id,
       assistant_message_id: assistantMessage.id,
@@ -473,6 +491,7 @@ export async function runToolEnabledUnifiedNovaChat(params: {
       route: finalCompletion.route,
       route_attempts: combinedAttempts(first, ...(finalCompletion === first ? [] : [finalCompletion])),
       context_evidence_refs: context.evidence_refs,
+      private_preference_saved: privatePreferenceSaved,
       persisted: {
         user_message_id: userMessage.id,
         assistant_message_id: assistantMessage.id,

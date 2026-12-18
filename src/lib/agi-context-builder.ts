@@ -82,6 +82,7 @@ export async function buildAgiInferenceContext(input: {
   app_id?: string | null;
   operational_context?: JsonRecord;
   context_budget?: number;
+  strict_system_budget?: number;
 }): Promise<{ system: string; messages: ChatMessage[]; evidence_refs: string[] }> {
   const canon = requireCanonicalAgi(input.agi_id);
   const conversation = await loadAgiConversationContext({
@@ -99,7 +100,7 @@ export async function buildAgiInferenceContext(input: {
 
   const context_budget = Math.max(8000, Math.min(input.context_budget ?? 32000, 80000));
   const messageBudget = Math.max(4000, Math.min(18_000, Math.floor(context_budget * 0.45)));
-  let systemRemaining = Math.max(3000, context_budget - messageBudget);
+  let systemRemaining = input.strict_system_budget ?? Math.max(3000, context_budget - messageBudget);
   let messageRemaining = messageBudget;
   const evidence_refs: string[] = [];
 
@@ -110,9 +111,19 @@ export async function buildAgiInferenceContext(input: {
   const memory_items = memories;
 
   const systemParts: string[] = [];
+  if (input.strict_system_budget !== undefined && canonical_profile.length > systemRemaining) {
+    throw new Error("CLOUDFLARE_CANON_INPUT_LIMIT");
+  }
   const canonPart = withinBudget(canonical_profile, systemRemaining);
   systemParts.push(canonPart.text);
-  systemRemaining -= canonPart.used;
+  systemRemaining -= canonPart.used + 2;
+
+  const privateContext = conversation.private_preference_context;
+  if (privateContext?.text && privateContext.text.length <= systemRemaining) {
+    systemParts.push(privateContext.text);
+    systemRemaining -= privateContext.text.length + 2;
+    evidence_refs.push(...privateContext.ids.map(id => `message:${id}`));
+  }
 
   if (durable_summary && systemRemaining > 0) {
     const part = withinBudget(
@@ -120,7 +131,7 @@ export async function buildAgiInferenceContext(input: {
       Math.min(systemRemaining, 8000),
     );
     if (part.text) systemParts.push(part.text);
-    systemRemaining -= part.used;
+    systemRemaining -= part.used + 2;
   }
 
   if (memory_items.length && systemRemaining > 0) {
@@ -136,7 +147,7 @@ export async function buildAgiInferenceContext(input: {
       Math.min(systemRemaining, 9000),
     );
     if (part.text) systemParts.push(part.text);
-    systemRemaining -= part.used;
+    systemRemaining -= part.used + 2;
   }
 
   if (input.operational_context && Object.keys(input.operational_context).length && systemRemaining > 0) {
@@ -145,7 +156,7 @@ export async function buildAgiInferenceContext(input: {
       Math.min(systemRemaining, 8000),
     );
     if (part.text) systemParts.push(part.text);
-    systemRemaining -= part.used;
+    systemRemaining -= part.used + 2;
   }
 
   // Select newest messages first so the current/latest user turn survives any budget pressure,
@@ -156,7 +167,9 @@ export async function buildAgiInferenceContext(input: {
     const message = recent_messages[index];
     if (!message) continue;
     if (message.role !== "user" && message.role !== "assistant") continue;
-    const part = withinBudget(cleanText(message.content, 8000), messageRemaining);
+    const cleaned = cleanText(message.content, input.strict_system_budget === undefined ? 8000 : Number.MAX_SAFE_INTEGER);
+    if (input.strict_system_budget !== undefined && cleaned.length > messageRemaining) break;
+    const part = withinBudget(cleaned, messageRemaining);
     if (!part.text) continue;
     selectedNewestFirst.push({ role: message.role, content: part.text });
     evidence_refs.push(`message:${message.id}`);
