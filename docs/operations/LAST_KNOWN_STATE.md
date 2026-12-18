@@ -7,7 +7,7 @@ Scope: Hocker One, NOVA AGI and Hocker Node Agent. This supersedes operational u
 ## Start here — no full audit or replay
 Read AGENTS.md, this card, then the latest comments in [issue #306](https://github.com/HockerAGI/hocker.one/issues/306). Requery only mutable facts relevant to the next action (main/PR, exact deployment and alias, relevant database evidence, provider config). Do not repeat historical certification or pilots solely for continuity. Truth hierarchy and Owner Gate remain unchanged.
 
-## Verified milestones and pointers
+## Current verified pointers
 - Functional baseline Hocker One main `d66d05ba782e57e3ce86761709bf7cf455c1bb72` (#516 normal merge, exact tree preserved). CI [50122576004](https://github.com/HockerAGI/hocker.one/actions/runs/50122576004), CodeQL [50122574771](https://github.com/HockerAGI/hocker.one/actions/runs/50122574771) green; 597/597 tests, 0 failures/skips, npm audit 0 reported vulnerabilities. #474 squash merged (accepted tree preserved), #515 merge committed, NOVA #84 merged. Do not recreate or remerge. Prior production `dpl_992ghkpoqkYdN9kXfvkJG6k6qMKK` READY, canonical alias verified before scoped-chat rollout; retained for rollback.
 - Last consolidated CORE inventory: Hocker One, NOVA AGI `1654869321d6b8e5ca7bfc06e675c6fe6d6c6d34`, Node Agent `8b31cabee809d884f30146b90395c5344b2b340f` each protected main only; zero open PRs and sole #306 before this documentation update. Requery the documentation candidate and current main/deployment; no unnecessary branches/PRs/issues. Do not delete audit records, tags or migrations.
 - Supabase primary `yvuibbcuntqpyqiuqggd`, 113 migrations, latest `20261116235003 owner_granted_serverless_inventory_v1` at Dec 17 cut. Registry 16 AGIs/16 agents, all allow_actions=false, queue 7 executed/6 rejected/0 pending, 0 owner_gate_approvals at prior cut. Counts are dated, not fresh liveness. Preserve 16/16 historical profiles, 48/48 evaluations, 19/19 read-tool assignments (scope only, not autonomy). Context Bridge 3/6; do not lower gate. Mobile 320/390 and isolated Auth/PostgREST acceptance documented in #306. No fabricated personal chat history.
@@ -24,8 +24,16 @@ Owner authorized activation after successful pilot. Only `NOVA_CHAT_FREE_ONLY=tr
 - First Owner conversation accepted for inference/persistence (Dec 18 04:59:59 UTC): native Cloudflare Workers AI GLM-4.7 Flash, scoped free=true, 1461 input + 187 output = 1648 tokens; same persisted thread and usage row. [Evidence and UX feedback](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-7830857117). Owner rejected the robotic tone. Next: validate the revised persona on a new short eligible greeting and a same-thread conversational follow-up, verify actual provider/usage/persistence and natural context recall. No repeat pilot or historical certification. No paid routing changes. Unknown/tool/engineering intents remain outside certified free scope.
 - Remaining: scoped chat + memory continuity, actual bounded AGI delegation, genuine Owner-authorized material operation/AGI-origin PR, independent alert delivery and recovery evidence, scoped security checks, Context Bridge complete per existing gate, final launch decision. Historical management estimate 80% is not measured release certification; do not declare production_ready or 16/16 autonomy from registry/pilot.
 
+## Current architecture
+- Hocker One is the primary NOVA runtime and policy/evidence boundary; nova.agi is compatibility fallback, not certified live. Node Agent is optional for local allowlisted execution. Supabase preserves canonical session/task/action state; Cloudflare provides scoped inference and serverless coordination. No duplicate runtime or approval authority.
+- Core AGI certification baseline: `2026.08.21-8` + `score-v5`; retain historical scope evidence without equating it to autonomous execution.
+
 ## Historical release references (not current status)
+Historical sources remain preserved for audit: `HANDOFF_2026-09-05-R2.md` and `LIVE_RECONCILIATION_2026-12-01.md`.
 - 2026-11-18: MERGED PR #460; mandatory `npm audit --audit-level=high` passed at that release cut. Physical Node Agent is optional for serverless scope. Genuine NOVA/AGI-origin PR remains an independent launch gate.
+
+## Release rule
+Requery exact candidate, applicable checks, production alias and rollback evidence; keep #306 open until its remaining gates are demonstrated.
 
 ## Durable rules
 Branch + PR, exact-head required checks and normal merge, no direct main writes/bypass; no secrets in docs, no raw chats; no paid resources, no forced replay, no global allow_actions. Preserve historical docs and evidence. User wants normal natural NOVA interaction, not continuous audit loops; do not expand scope to other apps before Core launch. Current truth is provider evidence and #306, not static PDF snapshots.
