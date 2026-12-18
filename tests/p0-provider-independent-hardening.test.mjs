@@ -14,14 +14,22 @@ test("Memory Mirror prompt states only the evidence actually filtered", async ()
 
 test("legacy NOVA sync cannot invalidate an already durable unified turn", async () => {
   const source = await read("src/lib/unified-nova-chat-runtime.ts");
-  const assistantPersist = source.indexOf("const assistantMessage = await appendAgiMessage");
-  const syncAttempt = source.indexOf("legacySync = await syncAgiTurnToLegacyNova");
-  const pendingReconcile = source.indexOf('state: "pending_reconcile"');
-
-  assert.ok(assistantPersist >= 0, "assistant must be persisted in canonical store");
-  assert.ok(syncAttempt > assistantPersist, "legacy sync must happen after canonical assistant persistence");
-  assert.ok(pendingReconcile > syncAttempt, "legacy sync failure must become pending reconcile");
-  assert.match(source, /canonical_persistence_intact: true/);
+  const localStart = source.indexOf("  if (recallKind) {");
+  const modelStart = source.indexOf("  const routes = configuredAgiRoutes", localStart);
+  assert.ok(localStart >= 0 && modelStart > localStart, "both reply paths must exist");
+  for (const [branch, declaration, assistantId] of [
+    [source.slice(localStart, modelStart), "const localAssistant = await appendAgiMessage", "localAssistant.id"],
+    [source.slice(modelStart), "const assistantMessage = await appendAgiMessage", "assistantMessage.id"],
+  ]) {
+    const assistantPersist = branch.indexOf(declaration);
+    const syncAttempt = branch.indexOf("legacySync = await syncAgiTurnToLegacyNova");
+    const pendingReconcile = branch.indexOf('state: "pending_reconcile"');
+    assert.ok(assistantPersist >= 0, "assistant must be persisted in canonical store");
+    assert.ok(syncAttempt > assistantPersist, "legacy sync must happen after canonical assistant persistence");
+    assert.ok(pendingReconcile > syncAttempt, "legacy sync failure must become pending reconcile");
+    assert.ok(branch.slice(syncAttempt, pendingReconcile).includes("assistant_message_id: " + assistantId));
+    assert.match(branch, /canonical_persistence_intact: true/);
+  }
   assert.match(source, /The unified store is canonical/);
 });
 
