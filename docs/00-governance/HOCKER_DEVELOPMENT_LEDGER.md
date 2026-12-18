@@ -19,6 +19,8 @@ Durable continuity record for the HOCKER ecosystem. It records evidence and expl
 
 Detailed recovery semantics are governed by `docs/operations/LAST_KNOWN_STATE.md` and `DOC_ALIGNMENT_2026-08-17-R1.md`.
 
+**Current operational recovery pointer (2026-12-18 UTC):** `docs/operations/LAST_KNOWN_STATE.md` and issue #306. All dated pointers below remain historical; do not use them as live state.
+
 ## Current pointers at this evidence cut
 
 These are mutable and must be re-queried before mutation:
@@ -594,3 +596,8 @@ PR #362 merged at `1c1b8503cdae5b493bcdcd0258d6b3a81eb34674`. The unified router
 ## 2026-09-08 — Unified NOVA stream milestone
 
 PR #365 merged at `2ab17d56468ba47ca980f138b3679bcc99367f30` after exact-head Preview validation. Unified NOVA streaming is now the primary path and preserves Web Research citations; dedicated NOVA remains fallback-only.
+
+
+## 2026-12-18 UTC — NOVA inference recovery and scoped conversation activation
+
+Owner-triggered pilot succeeded; exact task/run and evidence, rollout boundary, rollback and next action recorded in `docs/operations/LAST_KNOWN_STATE.md` and [issue #306 checkpoint](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-7830579672). No repeat certification, global action permission, paid subscription or broad autonomy claim. This entry points to the current source rather than duplicating its mutable narrative.
