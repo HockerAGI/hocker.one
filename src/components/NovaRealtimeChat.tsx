@@ -292,7 +292,7 @@ function NovaConversation({ projectId, ready, requestedThreadId, protectedAvaila
             <Sparkles className="h-4 w-4 shrink-0 text-sky-300" />
             <div className="min-w-0">
               <p className="truncate text-sm font-semibold text-white">NOVA</p>
-              <p className="truncate text-xs text-slate-300">{preview ? "Preview · conversación protegida" : "Asistente AGI · " + serviceLabel(novaStatus)}</p>
+              <p className="truncate text-xs text-slate-300">{preview ? "Preview · conversación protegida" : "Asistente personal"}</p>
             </div>
           </div>
           <div className="flex w-full flex-wrap items-center justify-end gap-1 sm:w-auto sm:gap-2">
@@ -304,7 +304,7 @@ function NovaConversation({ projectId, ready, requestedThreadId, protectedAvaila
         </div>
         {showDetail ? (
           <div className="mx-auto grid w-full max-w-[1100px] gap-2 border-t border-white/[0.05] px-4 py-3 text-xs text-slate-400 sm:grid-cols-[1fr_auto] sm:items-center sm:px-5">
-            <div><span className="font-semibold text-slate-200">Estado: {serviceLabel(novaStatus)}</span><span className="ml-3">{summary?.service_status?.nova?.detail ?? "Motor dedicado sin comprobar"}</span>{queueLock.error ? <span className="ml-3 text-rose-300">Aprobaciones sin verificar</span> : null}</div>
+            <div><span className="font-semibold text-slate-200">Motor dedicado de respaldo: {serviceLabel(novaStatus)}</span><span className="ml-3">{summary?.service_status?.nova?.detail ?? "Motor dedicado sin comprobar"}</span><span className="ml-3">Este indicador no mide la disponibilidad del chat principal.</span>{queueLock.error ? <span className="ml-3 text-rose-300">Aprobaciones sin verificar</span> : null}</div>
             <button type="button" onClick={() => void loadRuntime()} disabled={refreshing} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-white/[0.07] px-3 text-slate-300 disabled:opacity-50"><RotateCw className={refreshing ? "h-4 w-4 animate-spin" : "h-4 w-4"} />Comprobar</button>
           </div>
         ) : null}
