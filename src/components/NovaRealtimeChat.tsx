@@ -60,18 +60,26 @@ function serviceLabel(status: string): string {
   return "Motor dedicado sin verificar";
 }
 
+type ComposerDraft = {projectId: string; threadId: string; text: string};
+type ComposerDraftProps = {
+  composerDraft: ComposerDraft | null;
+  setComposerDraft: (draft: ComposerDraft | null) => void;
+};
+
 export default function NovaRealtimeChat({ protectedAvailable = false, preview = false, toolbar }: { protectedAvailable?: boolean; preview?: boolean; toolbar?: ReactNode }) {
   const { projectId, ready } = useWorkspace();
   const params = useSearchParams();
+  // Ephemeral draft survives canonical URL pinning; never write it to browser storage.
+  const [composerDraft, setComposerDraft] = useState<ComposerDraft | null>(null);
   const requestedThreadId = params.get("thread_id") || null;
   const explicitNew = params.has("new");
   if (protectedAvailable && !requestedThreadId && !explicitNew) {
-    return <ResumeNovaConversation key={projectId} projectId={projectId} ready={ready} preview={preview} toolbar={toolbar} />;
+    return <ResumeNovaConversation key={projectId} projectId={projectId} ready={ready} preview={preview} toolbar={toolbar} composerDraft={composerDraft} setComposerDraft={setComposerDraft} />;
   }
-  return <NovaConversation key={projectId + ":" + (requestedThreadId ?? params.get("new") ?? "new")} projectId={projectId} ready={ready} requestedThreadId={requestedThreadId} protectedAvailable={protectedAvailable} preview={preview} toolbar={toolbar} />;
+  return <NovaConversation key={projectId + ":" + (requestedThreadId ?? params.get("new") ?? "new")} projectId={projectId} ready={ready} requestedThreadId={requestedThreadId} protectedAvailable={protectedAvailable} preview={preview} toolbar={toolbar} composerDraft={composerDraft} setComposerDraft={setComposerDraft} />;
 }
 
-function ResumeNovaConversation({ projectId, ready, preview, toolbar }: { projectId: string; ready: boolean; preview: boolean; toolbar?: ReactNode }) {
+function ResumeNovaConversation({ projectId, ready, preview, toolbar, composerDraft, setComposerDraft }: { projectId: string; ready: boolean; preview: boolean; toolbar?: ReactNode } & ComposerDraftProps) {
   const router = useRouter();
   const [state, setState] = useState<"loading" | "empty" | "error">("loading");
   const [attempt, setAttempt] = useState(0);
@@ -92,20 +100,21 @@ function ResumeNovaConversation({ projectId, ready, preview, toolbar }: { projec
     return () => { active = false; controller.abort(); };
   }, [projectId, ready, router, attempt]);
   if (state === "empty" && ready) {
-    return <NovaConversation projectId={projectId} ready={ready} requestedThreadId={null} protectedAvailable={true} preview={preview} toolbar={toolbar} />;
+    return <NovaConversation projectId={projectId} ready={ready} requestedThreadId={null} protectedAvailable={true} preview={preview} toolbar={toolbar} composerDraft={composerDraft} setComposerDraft={setComposerDraft} />;
   }
   return <div className="mx-auto flex min-h-[240px] max-w-xl flex-col items-center justify-center gap-4 px-5 text-center text-sm text-slate-200" role="status">
     {state === "error" ? <><p>No pude restaurar tu última conversación.</p><button type="button" className="rounded-xl border border-slate-600 px-4 py-2" onClick={() => setAttempt(value => value + 1)}>Reintentar</button><button type="button" className="text-sky-200 underline" onClick={() => router.push("/chat?new=" + generateId())}>Crear conversación nueva</button></> : <><Loader2 className="h-5 w-5 animate-spin" /><p>Recuperando tu conversación…</p></>}
   </div>;
 }
 
-function NovaConversation({ projectId, ready, requestedThreadId, protectedAvailable, preview, toolbar }: { projectId: string; ready: boolean; requestedThreadId: string | null; protectedAvailable: boolean; preview: boolean; toolbar?: ReactNode }) {
+function NovaConversation({ projectId, ready, requestedThreadId, protectedAvailable, preview, toolbar, composerDraft, setComposerDraft }: { projectId: string; ready: boolean; requestedThreadId: string | null; protectedAvailable: boolean; preview: boolean; toolbar?: ReactNode } & ComposerDraftProps) {
   const router = useRouter();
   const [threadId] = useState(() => requestedThreadId || generateId());
   const [historyReady, setHistoryReady] = useState(!requestedThreadId);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [messages, setMessages] = useState<Msg[]>([]);
-  const [input, setInput] = useState("");
+  const input = composerDraft?.projectId === projectId && composerDraft.threadId === threadId ? composerDraft.text : "";
+  const setInput = useCallback((text: string) => setComposerDraft(text ? {projectId, threadId, text} : null), [projectId, threadId, setComposerDraft]);
   const [sending, setSending] = useState(false);
   const [summary, setSummary] = useState<RuntimeSummary | null>(null);
   const [queueLock, setQueueLock] = useState<QueueLock>(protectedAvailable ? EMPTY_LOCK : unreadableQueueLock("Consulta protegida no disponible.", EMPTY_LOCK));
@@ -312,7 +321,7 @@ function NovaConversation({ projectId, ready, requestedThreadId, protectedAvaila
       const message = controller.signal.aborted ? "Se detuvo la recepción. Consulta Historial antes de repetir: el servidor puede haber registrado la solicitud." : readableError(sendError instanceof Error ? sendError.message : sendError);
       failNovaMessage(novaMessage.id, message); setError(message); await loadRuntime();
     } finally { abortRef.current = null; setSending(false); setStoppable(false); }
-  }, [failNovaMessage, input, loadRuntime, sendSingleResponse, sendStream, sending, ready, historyReady, protectedAvailable, requestedThreadId, router, threadId]);
+  }, [failNovaMessage, input, loadRuntime, sendSingleResponse, sendStream, sending, ready, historyReady, protectedAvailable, requestedThreadId, router, threadId, setInput]);
 
   const representedIds = new Set(messages.flatMap(message => (message.actions ?? []).map(draft => draft.id).filter(Boolean)));
   const outstanding = liveActions.filter(action => ["needs_approval", "approved"].includes(action.status) && !representedIds.has(action.id));
