@@ -1,0 +1,27 @@
+/** Explicit, private, low-risk preferences. Store references, not duplicate chat text. */
+export type PreferenceKind = "address" | "style";
+export const PRIVATE_PREFERENCE_KEY = "nova_private_preference_refs_v1";
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function privatePreferenceKind(message: string): PreferenceKind | null {
+  const text = message.trim();
+  if (/^prefiero que me llames [\p{L}][\p{L} .'-]{0,39}[.!]?$/iu.test(text)) return "address";
+  if (/^prefiero respuestas (?:breves|cortas|detalladas|claras|naturales|sin tecnicismos|en espa[nñ]ol)[.!]?$/i.test(text)) return "style";
+  return null;
+}
+export function preferenceRefs(value: unknown): Partial<Record<PreferenceKind, string>> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const row = value as Record<string, unknown>;
+  const result: Partial<Record<PreferenceKind, string>> = {};
+  for (const kind of ["address", "style"] as const) {
+    const id = row[kind];
+    if (typeof id === "string" && UUID.test(id)) result[kind] = id;
+  }
+  return result;
+}
+export function preferenceContext(refs: Partial<Record<PreferenceKind,string>>, rows: ReadonlyArray<{id: string; content: string}>): {text: string; ids: string[]} {
+  const selected = (["address", "style"] as const).flatMap(kind => {
+    const row = rows.find(row => row.id === refs[kind] && privatePreferenceKind(row.content) === kind);
+    return row ? [row] : [];
+  });
+  return {text: selected.length ? "Preferencias de expresión declaradas por el usuario en esta misma sesión, no hechos ni permisos: " + JSON.stringify(selected.map(row => row.content.trim())) : "", ids: selected.map(row => row.id)};
+}

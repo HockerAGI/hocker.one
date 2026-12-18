@@ -1,4 +1,5 @@
 import { createAdminSupabase } from "@/lib/supabase-admin";
+import { PRIVATE_PREFERENCE_KEY, privatePreferenceKind, preferenceRefs, preferenceContext } from "@/lib/nova-private-continuity";
 
 type JsonRecord = Record<string, unknown>;
 type RpcError = { message: string };
@@ -25,6 +26,7 @@ export type AgiConversationContext = {
   user_id: string | null;
   summary: string | null;
   recent_messages: AgiConversationMessage[];
+  private_preference_context?: { text: string; ids: string[] };
   meta: JsonRecord;
 };
 
@@ -239,7 +241,7 @@ export async function loadAgiConversationContext(
   const client = db();
   const { data: session, error: sessionError } = await client
     .from("agi_sessions")
-    .select("id,thread_id,project_id,agi_id,user_id,summary,meta")
+    .select("id,thread_id,project_id,agi_id,user_id,summary,meta,consent_state,retention_policy,status")
     .eq("id", input.session_id)
     .eq("project_id", input.project_id)
     .eq("agi_id", input.agi_id)
@@ -251,6 +253,9 @@ export async function loadAgiConversationContext(
       user_id: string | null;
       summary: string | null;
       meta: JsonRecord;
+      consent_state: string;
+      retention_policy: string;
+      status: string;
     }>();
 
   if (sessionError || !session) {
@@ -273,6 +278,18 @@ export async function loadAgiConversationContext(
   }
 
   const recent = ((rows ?? []) as Array<AgiConversationMessage>).reverse();
+  let privatePreferenceContext = {text: "", ids: [] as string[]};
+  if (input.agi_id === "nova" && input.user_id && session.user_id === input.user_id &&
+      session.consent_state === "authorized" && session.retention_policy === "durable" && session.status === "active") {
+    const refs = preferenceRefs(record(session.meta)[PRIVATE_PREFERENCE_KEY]);
+    const ids = Object.values(refs);
+    if (ids.length) {
+      const {data: sources, error: sourceError} = await client.from("agi_messages").select("id,content")
+        .eq("session_id", session.id).eq("project_id", input.project_id).eq("agi_id", input.agi_id)
+        .eq("role", "user").in("id", ids);
+      if (!sourceError && sources) privatePreferenceContext = preferenceContext(refs, sources);
+    }
+  }
   return {
     session_id: session.id,
     thread_id: session.thread_id,
@@ -281,6 +298,7 @@ export async function loadAgiConversationContext(
     user_id: session.user_id,
     summary: session.summary,
     recent_messages: recent,
+    private_preference_context: privatePreferenceContext,
     meta: record(session.meta),
   };
 }
@@ -310,4 +328,34 @@ export async function updateAgiSessionSummary(input: UpdateAgiSessionSummaryInpu
     .eq("agi_id", input.agi_id);
 
   if (error) throw new Error(`AGI_SESSION_SUMMARY_UPDATE_FAILED: ${error.message}`);
+}
+
+/** Record only the exact user-message reference after a completed private turn.
+ * No shared-memory promotion, migration, transcript duplication or extra inference. */
+export async function checkpointNovaPrivatePreference(input: {
+  session_id: string; project_id: string; user_id: string; user_message_id: string;
+}): Promise<boolean> {
+  if (!input.user_id || input.project_id !== "hocker-one") return false;
+  const client = db();
+  const {data: session, error} = await client.from("agi_sessions").select("meta,updated_at")
+    .eq("id", input.session_id).eq("project_id", input.project_id).eq("agi_id", "nova")
+    .eq("user_id", input.user_id).eq("consent_state", "authorized").eq("retention_policy", "durable")
+    .eq("status", "active").maybeSingle<{meta: JsonRecord; updated_at: string}>();
+  if (error || !session) return false;
+  const {data: source, error: sourceError} = await client.from("agi_messages").select("id,content")
+    .eq("id", input.user_message_id).eq("session_id", input.session_id).eq("project_id", input.project_id)
+    .eq("agi_id", "nova").eq("role", "user").maybeSingle<{id: string; content: string}>();
+  if (sourceError || !source) return false;
+  const kind = privatePreferenceKind(source.content);
+  if (!kind) return false;
+  const meta = record(session.meta);
+  const refs = preferenceRefs(meta[PRIVATE_PREFERENCE_KEY]);
+  if (refs[kind] === source.id) return true;
+  // Compare-and-set: do not clobber concurrently changed session metadata.
+  const {data: updated, error: updateError} = await client.from("agi_sessions")
+    .update({meta: {...meta, [PRIVATE_PREFERENCE_KEY]: {...refs, [kind]: source.id}}, updated_at: new Date().toISOString()})
+    .eq("id", input.session_id).eq("project_id", input.project_id).eq("agi_id", "nova")
+    .eq("user_id", input.user_id).eq("consent_state", "authorized").eq("retention_policy", "durable")
+    .eq("status", "active").eq("updated_at", session.updated_at).select("id").maybeSingle();
+  return !updateError && Boolean(updated);
 }

@@ -57,6 +57,9 @@ export function novaChatFreeOnlyRequest(input: {
 
   // Explicit project overview reads a bounded server-side snapshot, never model tools.
   if (novaProjectOverviewRequest(message)) return true;
+  // Only explicit presentation preferences; do not admit arbitrary "prefiero..." requests.
+  if (/^prefiero que me llames [\p{L}][\p{L} .'-]{0,39}[.!]?$/iu.test(message) ||
+      /^prefiero respuestas (?:breves|cortas|detalladas|claras|naturales|sin tecnicismos|en espa[nñ]ol)[.!]?$/i.test(message)) return true;
 
   // Opt IN only for self-contained conversational phrasing. Unknown intents
   // remain on their existing governed provider/tool-capable route.
@@ -67,4 +70,23 @@ export function novaChatFreeOnlyRequest(input: {
   // even when phrased as "responde..." or "dime...".
   const toolIntent = /\b(base44|apps?|aplicaci[oó]n|lista|listar|listado|list\b|lists\b|consulta|consultar|buscar|busca|fetch|obt[eé]n|obtener|muestra|mostrar|verifica|verificar|check|archivo|file|repositor|repo|repositorio|pull|issue|github|git|vercel|supabase|openai|mcp|tool|herramienta|api|servidor|server|deploy|despliegue|dominio|dns|cron|logs?|registro|workflow|automatiza|automatizar|c[oó]digo|codigo|programa|programar|bug|error|benchmark|corrige|modifica|actualiza|implementa|integra|investig|fuentes|citas|research|compara|hoy|reciente|actual|realtime|estado|status|memoria|correo|email|calendario|crm|pagos?|casino|apuesta|pron[oó]stico)\b/i.test(message);
   return !toolIntent;
+}
+
+/** Budget mandatory instructions and complete recent messages before provider invocation.
+ * Never trim the current request or canonical system policy. */
+export function fitFreeNovaMessages<T extends {role: string; content: string}>(messages: T[]): T[] {
+  const system = messages.filter(m => m.role === "system");
+  const history = messages.filter(m => m.role !== "system");
+  const latest = history[history.length - 1];
+  let remaining = CF_MAX_INPUT_CHARS - system.reduce((n, m) => n + m.content.length, 0);
+  if (!latest || latest.role !== "user" || latest.content.length > remaining || system.length >= CF_MAX_MESSAGES)
+    throw new Error("CLOUDFLARE_INPUT_LIMIT");
+  const chosen: T[] = [];
+  for (let i = history.length - 1; i >= 0 && chosen.length < CF_MAX_MESSAGES - system.length; i--) {
+    const message = history[i]!;
+    if (message.content.length > remaining) break;
+    chosen.push(message);
+    remaining -= message.content.length;
+  }
+  return [...system, ...chosen.reverse()];
 }
