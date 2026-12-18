@@ -16,7 +16,7 @@ test("NOVA conversational persona is an active public reply contract, not an unu
   for (const requirement of [/femenino/i, /español de México/i, /salud[oa]/i, /una o dos frases/i, /no.*informe/i, /no.*invent/i, /Owner Gate/i, /no.*afirmes.*salud.*memoria/i]) {
     assert.match(prompt, requirement);
   }
-  assert.match(runtime, /import \{ NOVA_PROFILE \} from "@\/lib\/novaPersona"/);
+  assert.match(runtime, /import \{ NOVA_PROFILE, novaConversationStyle \} from "@\/lib\/novaPersona"/);
   const system = runtime.slice(runtime.indexOf("const system = ["), runtime.indexOf("const baseMessages:"));
   assert.ok(system.indexOf("context.system") >= 0);
   assert.match(system, /specialist\.id !== nova\.id \? buildCanonicalProfilePrompt\(specialist\) : ""/);
