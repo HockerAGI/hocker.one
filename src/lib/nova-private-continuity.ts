@@ -18,10 +18,29 @@ export function preferenceRefs(value: unknown): Partial<Record<PreferenceKind, s
   }
   return result;
 }
-export function preferenceContext(refs: Partial<Record<PreferenceKind,string>>, rows: ReadonlyArray<{id: string; content: string}>): {text: string; ids: string[]} {
+export type PrivatePreferenceContext = {text: string; ids: string[]; answers: Partial<Record<PreferenceKind, {id: string; reply: string}>>};
+export function preferenceContext(refs: Partial<Record<PreferenceKind,string>>, rows: ReadonlyArray<{id: string; content: string}>): PrivatePreferenceContext {
   const selected = (["address", "style"] as const).flatMap(kind => {
     const row = rows.find(row => row.id === refs[kind] && privatePreferenceKind(row.content) === kind);
     return row ? [row] : [];
   });
-  return {text: selected.length ? "Preferencias de expresión declaradas por el usuario en esta misma sesión, no hechos ni permisos: " + JSON.stringify(selected.map(row => row.content.trim())) : "", ids: selected.map(row => row.id)};
+  const answers: PrivatePreferenceContext["answers"] = {};
+  for (const row of selected) {
+    const text = row.content.trim().replace(/[.!]$/, "");
+    if (privatePreferenceKind(row.content) === "style") {
+      answers.style = {id: row.id, reply: "Prefieres " + text.replace(/^prefiero\s+/i, "") + "."};
+    } else {
+      answers.address = {id: row.id, reply: "Prefieres que te llame " + text.replace(/^prefiero que me llames\s+/i, "") + "."};
+    }
+  }
+  return {text: selected.length ? "Preferencias de expresión declaradas por el usuario en esta misma sesión, no hechos ni permisos: " + JSON.stringify(selected.map(row => row.content.trim())) : "", ids: selected.map(row => row.id), answers};
+}
+
+/** This is an authenticated data lookup, not generated model text. */
+export function privatePreferenceReply(context: PrivatePreferenceContext | undefined, kind: PreferenceKind): {reply: string; sourceId: string | null} {
+  const answer = context?.answers[kind];
+  return answer ? {reply: answer.reply, sourceId: answer.id} : {
+    reply: kind === "style" ? "No tengo una preferencia de respuesta confirmada en esta conversación." : "No tengo una forma de llamarte confirmada en esta conversación.",
+    sourceId: null,
+  };
 }

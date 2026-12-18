@@ -13,7 +13,7 @@ Status: **ACTIVE INDEX**
 | Historical December 1 reconciliation | `LIVE_RECONCILIATION_2026-12-01.md` | Prior audit and branch-cleanup evidence, not current state. |
 | Historical September handoff | `HANDOFF_2026-09-05-R2.md` | Archival baseline, **not** present-day production or engineering readiness. |
 | Emergency recovery card | `LAST_KNOWN_STATE.md` | Compact pointers only; re-query mutable facts before action. |
-| NOVA Developer launch acceptance | [GitHub issue #306](https://github.com/HockerAGI/hocker.one/issues/306) + exact candidate CI/Codex/Preview/Production | Never close without real Owner Gate AGI-origin PR, security gate and recovery evidence. |
+| NOVA Developer launch acceptance | [GitHub issue #306](https://github.com/HockerAGI/hocker.one/issues/306) + exact candidate CI/Codex/Preview/Production | Recorded closure is not launch acceptance; require real Owner Gate AGI-origin PR, security gate and recovery evidence. |
 | Historical general platform closure | `PLATFORM_CLOSURE_2026-08-30.md` | Prior scope; preserve the August baseline, not current live status. |
 | Core AGI certification evidence | GitHub issue `#303` + Supabase durable evidence | Completed scope certificate; do not reopen unless evidence/contracts change materially. |
 | Canon/document drift | `DOC_ALIGNMENT_2026-08-19.md` | Historical alignment reference until a newer reconciliation is created. |
@@ -39,6 +39,6 @@ Status: **ACTIVE INDEX**
 
 ## Current milestone
 
-Current recovery source: `LAST_KNOWN_STATE.md` (December 18 UTC). PRs #474/#515/#516 and NOVA #84 integrated; real NOVA model execution recovered; scoped conversation activation initiated, pending exact deployment and Owner chat evidence. Retain historical 16/16 AGI, 48/48 evaluation and 19/19 read-tool evidence without replay. Do not infer broad autonomy or close #306 before the remaining gates have evidence.
+Current recovery source: `LAST_KNOWN_STATE.md` (December 18 UTC). PRs #474/#515/#516 and NOVA #84 integrated; real NOVA inference and scoped conversation deployed and verified; private preference persistence verified on #520, recall and restoration acceptance pending. Retain historical 16/16 AGI, 48/48 evaluation and 19/19 read-tool evidence without replay. Do not infer broad autonomy from historical evidence or recorded #306 closure.
 
 Older handoffs and closure snapshots remain historical evidence.
