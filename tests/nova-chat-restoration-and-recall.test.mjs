@@ -62,3 +62,16 @@ test("recall is exact and guarded; no model or shared learning execution in loca
   assert.match(branch,/await appendAgiMessage/);
   assert.doesNotMatch(branch,/completeAgi\(|extractLearningCandidate\(|executeAgiMcpToolCalls\(/);
 });
+
+test("canonical URL pinning retains an unsent draft only for its project and thread",async()=>{
+  const ui=await read("src/components/NovaRealtimeChat.tsx");
+  const parent=ui.slice(ui.indexOf("export default function NovaRealtimeChat"),ui.indexOf("function ResumeNovaConversation"));
+  assert.match(parent,/useState<ComposerDraft \| null>\(null\)/);
+  assert.equal((parent.match(/composerDraft=\{composerDraft\} setComposerDraft=\{setComposerDraft\}/g)||[]).length,2);
+  const resume=ui.slice(ui.indexOf("function ResumeNovaConversation"),ui.indexOf("function NovaConversation"));
+  assert.match(resume,/composerDraft=\{composerDraft\} setComposerDraft=\{setComposerDraft\}/);
+  assert.match(ui,/composerDraft\?\.projectId === projectId && composerDraft\.threadId === threadId \? composerDraft\.text : ""/);
+  assert.match(ui,/setComposerDraft\(text \? \{projectId, threadId, text\} : null\)/);
+  assert.match(ui,/value=\{input\} onChange=\{\(event\) => setInput\(event\.target\.value\)\}/);
+  assert.doesNotMatch(ui,/localStorage|sessionStorage/);
+});
