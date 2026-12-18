@@ -9,7 +9,8 @@ Status: **ACTIVE INDEX**
 | Purpose | Current source | Rule |
 | --- | --- | --- |
 | Current NOVA Developer E2E continuity | [GitHub issue #306](https://github.com/HockerAGI/hocker.one/issues/306) | Active mutable evidence for Hocker One, NOVA and the scoped repos; re-query exact PR HEAD, CI and Production. |
-| Current cross-provider reconciliation and branch cleanup | `LIVE_RECONCILIATION_2026-12-01.md` | Verified audit cut and outstanding gates; re-query mutable facts. |
+| Current cross-provider reconciliation and branch cleanup | `LAST_KNOWN_STATE.md` + [issue #306](https://github.com/HockerAGI/hocker.one/issues/306) | December 18 UTC recovery and activation cut; re-query relevant mutable facts. |
+| Historical December 1 reconciliation | `LIVE_RECONCILIATION_2026-12-01.md` | Prior audit and branch-cleanup evidence, not current state. |
 | Historical September handoff | `HANDOFF_2026-09-05-R2.md` | Archival baseline, **not** present-day production or engineering readiness. |
 | Emergency recovery card | `LAST_KNOWN_STATE.md` | Compact pointers only; re-query mutable facts before action. |
 | NOVA Developer launch acceptance | [GitHub issue #306](https://github.com/HockerAGI/hocker.one/issues/306) + exact candidate CI/Codex/Preview/Production | Never close without real Owner Gate AGI-origin PR, security gate and recovery evidence. |
@@ -34,10 +35,10 @@ Status: **ACTIVE INDEX**
 
 ## New-session startup
 
-`AGENTS.md` → this index → **GitHub issue #306** (current E2E) → `LIVE_RECONCILIATION_2026-12-01.md` → `LAST_KNOWN_STATE.md` (dated pointers) → applicable canon/policies → re-query GitHub, Vercel, Supabase and Cloudflare. Historical September/August handoffs are references only.
+`AGENTS.md` → this index → `LAST_KNOWN_STATE.md` → **GitHub issue #306** (latest evidence) → applicable canon/policies → re-query only mutable facts relevant to the next action. Historical December/September/August audits are references, not work to repeat.
 
 ## Current milestone
 
-The current audit source is `LIVE_RECONCILIATION_2026-12-01.md`, including its December 2 delta. That dated cut records branch cleanup and the published security patch; current release state and exact candidate gates belong to live issue #306. Authenticated Preview access alone does not certify protected history, action review, mobile acceptance or material execution. Retain 16/16 AGI, 48/48 evaluation and 19/19 read-tool evidence without rerunning or inferring broad autonomy. Do not declare `production_ready` without the release evidence named in #306.
+Current recovery source: `LAST_KNOWN_STATE.md` (December 18 UTC). PRs #474/#515/#516 and NOVA #84 integrated; real NOVA model execution recovered; scoped conversation activation initiated, pending exact deployment and Owner chat evidence. Retain historical 16/16 AGI, 48/48 evaluation and 19/19 read-tool evidence without replay. Do not infer broad autonomy or close #306 before the remaining gates have evidence.
 
 Older handoffs and closure snapshots remain historical evidence.
