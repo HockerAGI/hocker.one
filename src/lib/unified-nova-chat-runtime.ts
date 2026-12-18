@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { NOVA_PROFILE } from "@/lib/novaPersona";
+import { NOVA_PROFILE, novaConversationStyle } from "@/lib/novaPersona";
+import { getVerifiedAgiRuntimeSummary } from "@/lib/verified-agi-runtime";
 import { HOCKER_AGI_CANON_VERSION } from "@/lib/hocker-agi-canon";
 import {
   buildCanonicalProfilePrompt,
@@ -8,7 +9,7 @@ import {
 } from "@/lib/hocker-agi-operational";
 import { buildAgiInferenceContext } from "@/lib/agi-context-builder";
 import { completeAgi, configuredAgiRoutes } from "@/lib/agi-model-router";
-import { novaChatFreeOnlyRequest } from "@/lib/cloudflare-zero-credit-policy";
+import { novaChatFreeOnlyRequest, novaProjectOverviewRequest } from "@/lib/cloudflare-zero-credit-policy";
 import {
   buildAgiMcpPromptBlock,
   buildAgiMcpResultBlock,
@@ -212,6 +213,26 @@ export async function runToolEnabledUnifiedNovaChat(params: {
     freeOnlyChat ? Promise.resolve("") : buildAgiMcpPromptBlock(Boolean(params.allow_actions)),
   ]);
 
+  // This is an authorized project-scoped read, not a model tool call.
+  // Never use caller-supplied context as proof of live status.
+  const overviewRequested = freeOnlyChat && novaProjectOverviewRequest(params.message);
+  let overviewEvidence = "";
+  if (overviewRequested) {
+    const summary = await getVerifiedAgiRuntimeSummary(params.project_id, { allowProtectedReads: true });
+    const verified = summary.count_verified;
+    const facts = {
+      checked_at: summary.checked_at,
+      agents_registered: verified.agents ? summary.counts.agents : null,
+      tasks_historical: verified.tasks ? summary.counts.tasks : null,
+      runs_historical: verified.runs ? summary.counts.runs : null,
+      actions_historical: verified.actions ? summary.counts.actions : null,
+      database_read_verified: summary.service_status.supabase.status === "online",
+      dedicated_runtime_status: summary.service_status.nova.status,
+    };
+    overviewEvidence = "Lectura real del proyecto Hocker One (no de todas las apps): " + JSON.stringify(facts) +
+      ". Resume los datos disponibles con lenguaje natural. null significa no verificado. Los conteos históricos no prueban agentes activos ni tareas pendientes. No declares salud global, memoria activa, facturación ni lanzamiento certificado. No preguntes por subáreas antes de ofrecer este resumen.";
+  }
+
   const system = [
     context.system,
     `Identidad pública: NOVA (${nova.id}).`,
@@ -221,6 +242,8 @@ export async function runToolEnabledUnifiedNovaChat(params: {
     "No menciones proveedores, modelos, créditos, cuotas, balance, fallback ni infraestructura interna en la respuesta pública.",
     "Las acciones externas nunca se ejecutan desde inferencia; toda mutación requiere Hocker One Owner Gate.",
     NOVA_PROFILE.systemPrompt,
+    novaConversationStyle(context.messages),
+    overviewEvidence,
     mcpPrompt,
   ].filter(Boolean).join("\n\n");
 
@@ -379,6 +402,7 @@ export async function runToolEnabledUnifiedNovaChat(params: {
     meta: {
       route: finalCompletion.route,
       scoped_cloudflare_free_only: freeOnlyChat,
+      project_overview_read: overviewRequested,
       route_attempts: combinedAttempts(first, ...(finalCompletion === first ? [] : [finalCompletion])),
       internal_specialist_agi: specialist.id,
       runtime: "hocker-one-unified",

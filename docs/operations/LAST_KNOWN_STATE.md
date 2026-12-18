@@ -35,5 +35,8 @@ Historical sources remain preserved for audit: `HANDOFF_2026-09-05-R2.md` and `L
 ## Release rule
 Requery exact candidate, applicable checks, production alias and rollback evidence; keep #306 open until its remaining gates are demonstrated.
 
+## Follow-up conversational acceptance
+- #518 merged and production alias dpl_3GVfX9P6ncW3sTjMzEp87V99ojm3 verified. Owner observed natural initial greeting on Dec 18 05:23 UTC; native Cloudflare route persisted. Follow-up broad ecosystem status in same thread used Vercel gateway (not certified free), zero MCP calls, repeated greeting and unsupported health claims. No billing claim. Next candidate addresses repeated greeting and explicit bounded project overview with verified counts via existing summary; no general provider policy expansion, no model-tool or permission changes. Requery exact PR/checks/alias in #306; validate actual same-thread context recall separately.
+ 
 ## Durable rules
 Branch + PR, exact-head required checks and normal merge, no direct main writes/bypass; no secrets in docs, no raw chats; no paid resources, no forced replay, no global allow_actions. Preserve historical docs and evidence. User wants normal natural NOVA interaction, not continuous audit loops; do not expand scope to other apps before Core launch. Current truth is provider evidence and #306, not static PDF snapshots.

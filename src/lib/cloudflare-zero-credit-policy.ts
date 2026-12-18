@@ -33,6 +33,12 @@ export function cloudflareFreePilotConfigured(): boolean {
     Boolean(String(process.env.CLOUDFLARE_WORKERS_AI_API_TOKEN ?? "").trim());
 }
 
+/** Exact, bounded project overview intent. Never matches compound action requests. */
+export function novaProjectOverviewRequest(message: string): boolean {
+  const clean = String(message ?? "").trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  return /^(?:(?:nova[, ]+)?(?:dame|dime|explica|muestra|resume|cual es)\s+(?:el\s+)?|(?:como esta)\s+(?:el\s+)?)(?:(?:estado|estatus|status)(?: general)?\s+(?:del|de mi)\s+)?ecosistema(?: hocker)?[.!?]?$/.test(clean.replace(/^¿/, ""));
+}
+
 /**
  * Optional, fail-closed chat-only free route. It is NOT a global AGI routing
  * flag: engineering, research, external tools and material actions must retain
@@ -48,6 +54,9 @@ export function novaChatFreeOnlyRequest(input: {
   if (input.project_id !== "hocker-one" || input.allow_actions || input.tools_requested) return false;
   const message = String(input.message ?? "").trim();
   if (!message || message.length > 500) return false;
+
+  // Explicit project overview reads a bounded server-side snapshot, never model tools.
+  if (novaProjectOverviewRequest(message)) return true;
 
   // Opt IN only for self-contained conversational phrasing. Unknown intents
   // remain on their existing governed provider/tool-capable route.
