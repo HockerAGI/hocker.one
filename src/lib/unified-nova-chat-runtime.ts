@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { NOVA_PROFILE } from "@/lib/novaPersona";
 import { HOCKER_AGI_CANON_VERSION } from "@/lib/hocker-agi-canon";
 import {
   buildCanonicalProfilePrompt,
@@ -215,10 +216,11 @@ export async function runToolEnabledUnifiedNovaChat(params: {
     context.system,
     `Identidad pública: NOVA (${nova.id}).`,
     `Perfil especializado interno seleccionado: ${specialist.name} (${specialist.id}).`,
-    buildCanonicalProfilePrompt(specialist),
+    specialist.id !== nova.id ? buildCanonicalProfilePrompt(specialist) : "",
     "La identidad pública siempre es NOVA. El perfil especializado sólo orienta el análisis interno.",
     "No menciones proveedores, modelos, créditos, cuotas, balance, fallback ni infraestructura interna en la respuesta pública.",
     "Las acciones externas nunca se ejecutan desde inferencia; toda mutación requiere Hocker One Owner Gate.",
+    NOVA_PROFILE.systemPrompt,
     mcpPrompt,
   ].filter(Boolean).join("\n\n");
 
