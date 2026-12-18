@@ -1,5 +1,5 @@
 import { createAdminSupabase } from "@/lib/supabase-admin";
-import { PRIVATE_PREFERENCE_KEY, privatePreferenceKind, preferenceRefs, preferenceContext } from "@/lib/nova-private-continuity";
+import { PRIVATE_PREFERENCE_KEY, privatePreferenceKind, preferenceRefs, preferenceContext, type PrivatePreferenceContext } from "@/lib/nova-private-continuity";
 
 type JsonRecord = Record<string, unknown>;
 type RpcError = { message: string };
@@ -26,7 +26,7 @@ export type AgiConversationContext = {
   user_id: string | null;
   summary: string | null;
   recent_messages: AgiConversationMessage[];
-  private_preference_context?: { text: string; ids: string[] };
+  private_preference_context?: PrivatePreferenceContext;
   meta: JsonRecord;
 };
 
@@ -278,7 +278,7 @@ export async function loadAgiConversationContext(
   }
 
   const recent = ((rows ?? []) as Array<AgiConversationMessage>).reverse();
-  let privatePreferenceContext = {text: "", ids: [] as string[]};
+  let privatePreferenceContext: PrivatePreferenceContext = {text: "", ids: [], answers: {}};
   if (input.agi_id === "nova" && input.user_id && session.user_id === input.user_id &&
       session.consent_state === "authorized" && session.retention_policy === "durable" && session.status === "active") {
     const refs = preferenceRefs(record(session.meta)[PRIVATE_PREFERENCE_KEY]);

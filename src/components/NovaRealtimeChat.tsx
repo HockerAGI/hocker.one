@@ -11,6 +11,7 @@ import NovaMessageContent from "@/components/NovaMessageContent";
 import type { ChatActionDraft, Msg, QueueLock, RuntimeAction, RuntimeSummary } from "@/components/nova-chat-types";
 import { BLOCKING_STATUSES } from "@/components/nova-chat-types";
 import { extractActions, extractQueueLock, generateId, pickContent, shouldAllowActionDraft } from "@/components/nova-chat-helpers";
+import { parseNovaResumeThread } from "@/lib/nova-history-query";
 
 type SummaryResponse = { ok?: boolean; summary?: RuntimeSummary; error?: string };
 type ActionResponse = { ok?: boolean; actions?: RuntimeAction[]; queue_lock?: QueueLock; error?: string };
@@ -59,20 +60,61 @@ function serviceLabel(status: string): string {
   return "Motor dedicado sin verificar";
 }
 
+type ComposerDraft = {projectId: string; threadId: string; text: string};
+type ComposerDraftProps = {
+  composerDraft: ComposerDraft | null;
+  setComposerDraft: (draft: ComposerDraft | null) => void;
+};
+
 export default function NovaRealtimeChat({ protectedAvailable = false, preview = false, toolbar }: { protectedAvailable?: boolean; preview?: boolean; toolbar?: ReactNode }) {
   const { projectId, ready } = useWorkspace();
   const params = useSearchParams();
-  const requestedThreadId = params.get("thread_id");
-  return <NovaConversation key={projectId + ":" + (requestedThreadId ?? params.get("new") ?? "new")} projectId={projectId} ready={ready} requestedThreadId={requestedThreadId} protectedAvailable={protectedAvailable} preview={preview} toolbar={toolbar} />;
+  // Ephemeral draft survives canonical URL pinning; never write it to browser storage.
+  const [composerDraft, setComposerDraft] = useState<ComposerDraft | null>(null);
+  const requestedThreadId = params.get("thread_id") || null;
+  const explicitNew = params.has("new");
+  if (protectedAvailable && !requestedThreadId && !explicitNew) {
+    return <ResumeNovaConversation key={projectId} projectId={projectId} ready={ready} preview={preview} toolbar={toolbar} composerDraft={composerDraft} setComposerDraft={setComposerDraft} />;
+  }
+  return <NovaConversation key={projectId + ":" + (requestedThreadId ?? params.get("new") ?? "new")} projectId={projectId} ready={ready} requestedThreadId={requestedThreadId} protectedAvailable={protectedAvailable} preview={preview} toolbar={toolbar} composerDraft={composerDraft} setComposerDraft={setComposerDraft} />;
 }
 
-function NovaConversation({ projectId, ready, requestedThreadId, protectedAvailable, preview, toolbar }: { projectId: string; ready: boolean; requestedThreadId: string | null; protectedAvailable: boolean; preview: boolean; toolbar?: ReactNode }) {
+function ResumeNovaConversation({ projectId, ready, preview, toolbar, composerDraft, setComposerDraft }: { projectId: string; ready: boolean; preview: boolean; toolbar?: ReactNode } & ComposerDraftProps) {
+  const router = useRouter();
+  const [state, setState] = useState<"loading" | "empty" | "error">("loading");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    if (!ready) return;
+    const controller = new AbortController();
+    let active = true;
+    setState("loading");
+    void fetch("/api/nova/history?project_id=" + encodeURIComponent(projectId) + "&resume=1", { cache: "no-store", signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) throw new Error("NOVA_RESUME_FAILED");
+        const thread = parseNovaResumeThread(await response.json());
+        if (!active || controller.signal.aborted) return;
+        if (thread) router.replace("/chat?thread_id=" + encodeURIComponent(thread));
+        else setState("empty");
+      })
+      .catch(() => { if (active && !controller.signal.aborted) setState("error"); });
+    return () => { active = false; controller.abort(); };
+  }, [projectId, ready, router, attempt]);
+  if (state === "empty" && ready) {
+    return <NovaConversation projectId={projectId} ready={ready} requestedThreadId={null} protectedAvailable={true} preview={preview} toolbar={toolbar} composerDraft={composerDraft} setComposerDraft={setComposerDraft} />;
+  }
+  return <div className="mx-auto flex min-h-[240px] max-w-xl flex-col items-center justify-center gap-4 px-5 text-center text-sm text-slate-200" role="status">
+    {state === "error" ? <><p>No pude restaurar tu última conversación.</p><button type="button" className="rounded-xl border border-slate-600 px-4 py-2" onClick={() => setAttempt(value => value + 1)}>Reintentar</button><button type="button" className="text-sky-200 underline" onClick={() => router.push("/chat?new=" + generateId())}>Crear conversación nueva</button></> : <><Loader2 className="h-5 w-5 animate-spin" /><p>Recuperando tu conversación…</p></>}
+  </div>;
+}
+
+function NovaConversation({ projectId, ready, requestedThreadId, protectedAvailable, preview, toolbar, composerDraft, setComposerDraft }: { projectId: string; ready: boolean; requestedThreadId: string | null; protectedAvailable: boolean; preview: boolean; toolbar?: ReactNode } & ComposerDraftProps) {
   const router = useRouter();
   const [threadId] = useState(() => requestedThreadId || generateId());
   const [historyReady, setHistoryReady] = useState(!requestedThreadId);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [messages, setMessages] = useState<Msg[]>([]);
-  const [input, setInput] = useState("");
+  const input = composerDraft?.projectId === projectId && composerDraft.threadId === threadId ? composerDraft.text : "";
+  const setInput = useCallback((text: string) => setComposerDraft(text ? {projectId, threadId, text} : null), [projectId, threadId, setComposerDraft]);
   const [sending, setSending] = useState(false);
   const [summary, setSummary] = useState<RuntimeSummary | null>(null);
   const [queueLock, setQueueLock] = useState<QueueLock>(protectedAvailable ? EMPTY_LOCK : unreadableQueueLock("Consulta protegida no disponible.", EMPTY_LOCK));
@@ -86,6 +128,7 @@ function NovaConversation({ projectId, ready, requestedThreadId, protectedAvaila
   const [refreshing, setRefreshing] = useState(false);
   const [showDetail, setShowDetail] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const persistedThreadRef = useRef(false);
   const endRef = useRef<HTMLDivElement | null>(null);
   const runtimeRequest = useRef(0);
   const novaStatus = summary?.service_status?.nova?.status ?? "unknown";
@@ -191,6 +234,8 @@ function NovaConversation({ projectId, ready, requestedThreadId, protectedAvaila
     setMessages((current) => current.map((message) => message.id === id ? { ...message, content: `${message.content}${chunk}`, streaming: true } : message));
   }, []);
   const finishNovaMessage = useCallback((id: string, actions: ChatActionDraft[], meta: Record<string, unknown> | null) => {
+    const persisted = meta?.persisted;
+    if (persisted && typeof persisted === "object" && typeof (persisted as Record<string, unknown>).assistant_message_id === "string") persistedThreadRef.current = true;
     setMessages((current) => current.map((message) => message.id === id ? { ...message, streaming: false, actions, meta } : message));
   }, []);
   const failNovaMessage = useCallback((id: string, message: string) => {
@@ -270,11 +315,13 @@ function NovaConversation({ projectId, ready, requestedThreadId, protectedAvaila
       if (actionRequest) await sendSingleResponse(prompt, novaMessage.id, controller.signal);
       else await sendStream(prompt, novaMessage.id, controller.signal);
       await loadRuntime();
+      // Pin a newly created canonical thread only after persistence is confirmed.
+      if (!requestedThreadId && persistedThreadRef.current && !controller.signal.aborted) router.replace("/chat?thread_id=" + encodeURIComponent(threadId));
     } catch (sendError) {
       const message = controller.signal.aborted ? "Se detuvo la recepción. Consulta Historial antes de repetir: el servidor puede haber registrado la solicitud." : readableError(sendError instanceof Error ? sendError.message : sendError);
       failNovaMessage(novaMessage.id, message); setError(message); await loadRuntime();
     } finally { abortRef.current = null; setSending(false); setStoppable(false); }
-  }, [failNovaMessage, input, loadRuntime, sendSingleResponse, sendStream, sending, ready, historyReady, protectedAvailable]);
+  }, [failNovaMessage, input, loadRuntime, sendSingleResponse, sendStream, sending, ready, historyReady, protectedAvailable, requestedThreadId, router, threadId, setInput]);
 
   const representedIds = new Set(messages.flatMap(message => (message.actions ?? []).map(draft => draft.id).filter(Boolean)));
   const outstanding = liveActions.filter(action => ["needs_approval", "approved"].includes(action.status) && !representedIds.has(action.id));
@@ -320,7 +367,7 @@ function NovaConversation({ projectId, ready, requestedThreadId, protectedAvaila
               {outstanding.slice().reverse().map(action => <DraftCard projectId={projectId} key={action.id} draft={{ id: action.id, title: action.title, tool_key: action.tool_key, risk_level: action.risk_level }} action={action} queueVerified={queueVerified} refreshing={refreshing} onShowSummary={() => void loadRuntime()} onCancel={() => {}} />)}
             </section>
           ) : null}
-          {protectedAvailable && !historyReady ? <p role="status" className="rounded-xl border border-slate-700 p-4 text-sm">{historyError ?? "Cargando conversación…"} {historyError ? <Link href="/chat" className="ml-2 text-sky-200 underline">Nueva conversación</Link> : null}</p> : null}
+          {protectedAvailable && !historyReady ? <p role="status" className="rounded-xl border border-slate-700 p-4 text-sm">{historyError ?? "Cargando conversación…"} {historyError ? <button type="button" onClick={() => router.push("/chat?new=" + generateId())} className="ml-2 text-sky-200 underline">Nueva conversación</button> : null}</p> : null}
           {(historyReady || !protectedAvailable) && messages.length === 0 && outstanding.length === 0 ? (
             <div className="mx-auto w-full max-w-[720px] py-8 sm:py-12"><div className="text-center"><div className="mx-auto grid h-20 w-20 place-items-center rounded-[28px] border border-sky-300/30 bg-sky-300/10"><Bot className="h-10 w-10 text-sky-300" /></div><h1 className="mt-5 text-3xl font-semibold text-white">Soy NOVA</h1><p className="mx-auto mt-2 max-w-md text-sm leading-6 text-slate-300">¿Qué vamos a resolver hoy?</p></div><div className="mt-7 grid gap-3 sm:grid-cols-2">{[{title:"Ingeniería",text:"Analizar código y repositorios",icon:Code2,prompt:"Analiza el estado del repositorio Hocker ONE sin hacer cambios."},{title:"Operación",text:"Consultar estado y conexiones",icon:Activity,prompt:"Consulta el estado operativo y las conexiones verificadas."},{title:"Coordinar AGIs",text:"Revisar capacidades y tareas",icon:Bot,prompt:"Consulta las capacidades de las AGIs y sus límites actuales."}].map(item => <button key={item.title} type="button" disabled={!protectedAvailable} onClick={() => setInput(item.prompt)} className="rounded-2xl border border-slate-700 bg-[#0d1725] p-4 text-left hover:border-sky-300/50 disabled:opacity-50"><item.icon className="mb-2 h-5 w-5 text-sky-300"/><span className="block font-semibold text-white">{item.title}</span><span className="mt-1 block text-sm text-slate-300">{item.text}</span></button>)}<Link href={preview ? "https://hockerone.vercel.app/owner/actions" : "/owner/actions"} className="rounded-2xl border border-slate-700 bg-[#0d1725] p-4 hover:border-sky-300/50"><ShieldCheck className="mb-2 h-5 w-5 text-sky-300"/><span className="block font-semibold text-white">Aprobaciones</span><span className="mt-1 block text-sm text-slate-300">Revisar acciones registradas</span></Link></div></div>
           ) : null}

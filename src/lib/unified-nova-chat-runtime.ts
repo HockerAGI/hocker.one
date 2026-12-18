@@ -9,8 +9,8 @@ import {
 } from "@/lib/hocker-agi-operational";
 import { buildAgiInferenceContext } from "@/lib/agi-context-builder";
 import { completeAgi, configuredAgiRoutes } from "@/lib/agi-model-router";
-import { CF_MAX_INPUT_CHARS, fitFreeNovaMessages, novaChatFreeOnlyRequest, novaProjectOverviewRequest } from "@/lib/cloudflare-zero-credit-policy";
-import { privatePreferenceKind } from "@/lib/nova-private-continuity";
+import { CF_MAX_INPUT_CHARS, fitFreeNovaMessages, novaChatFreeOnlyRequest, novaProjectOverviewRequest, novaPrivatePreferenceRecallRequest } from "@/lib/cloudflare-zero-credit-policy";
+import { privatePreferenceKind, privatePreferenceReply } from "@/lib/nova-private-continuity";
 import {
   buildAgiMcpPromptBlock,
   buildAgiMcpResultBlock,
@@ -25,6 +25,7 @@ import {
   appendAgiMessage,
   checkpointNovaPrivatePreference,
   ensureAgiSession,
+  loadAgiConversationContext,
   syncAgiTurnToLegacyNova,
 } from "@/lib/agi-session-store";
 import { extractLearningCandidate } from "@/lib/agi-learning-extractor";
@@ -198,6 +199,32 @@ export async function runToolEnabledUnifiedNovaChat(params: {
   });
 
   const { webSearchRequired, engineeringTask, freeOnlyChat } = decideNovaChatRoutes(params);
+  // Exact preference questions use the same owner-scoped source resolver as context assembly.
+  // No model completion, token usage row, tool execution or shared learning is fabricated.
+  const recallKind = freeOnlyChat ? novaPrivatePreferenceRecallRequest(params.message) : null;
+  if (recallKind) {
+    const conversation = await loadAgiConversationContext({session_id: session.session_id, project_id: params.project_id, agi_id: "nova", user_id: params.user_id, limit: 1});
+    const answer = privatePreferenceReply(conversation.private_preference_context, recallKind);
+    const evidence = answer.sourceId ? ["message:" + answer.sourceId] : [];
+    const readMeta = {route: "local-private-preference-read", runtime: "hocker-one-unified",
+      scoped_cloudflare_free_only: true, model_requests: 0, verified_execution: false,
+      private_preference_source_id: answer.sourceId, context_evidence_refs: evidence,
+      owner_gate_only: true};
+    const localAssistant = await appendAgiMessage({session_id: session.session_id, project_id: params.project_id,
+      agi_id: "nova", message_key: traceId + ":assistant", role: "assistant", content: answer.reply,
+      trace_id: traceId, meta: readMeta});
+    let legacySync: unknown;
+    try {
+      legacySync = await syncAgiTurnToLegacyNova({session_id: session.session_id, user_message_id: userMessage.id, assistant_message_id: localAssistant.id});
+    } catch { legacySync = {state: "pending_reconcile", canonical_persistence_intact: true}; }
+    return {ok: true, project_id: params.project_id, thread_id: threadId, session_id: session.session_id,
+      reply: answer.reply, intent: "general", agi_id: "nova", actions: [], trace_id: traceId,
+      provider: null, model: null, citations: [],
+      meta: {...readMeta, provider_independent: true,
+        persisted: {user_message_id: userMessage.id, assistant_message_id: localAssistant.id, legacy_sync: legacySync},
+        mcp: {parsed: 0, executed: 0, deferred: 0, failed: 0, deferred_actions: [], tool_names: []},
+        controls: {allow_write: false, requested_actions: false, enqueued_actions: [], action_policy: "owner_gate_only"}}};
+  }
   const routes = configuredAgiRoutes(params.oidc_token, { free_only: freeOnlyChat });
   if (!routes.length) throw new Error("AGI_INFERENCE_NOT_CONFIGURED");
 

@@ -39,6 +39,14 @@ export function novaProjectOverviewRequest(message: string): boolean {
   return /^(?:(?:nova[, ]+)?(?:dame|dime|explica|muestra|resume|cual es)\s+(?:el\s+)?|(?:como esta)\s+(?:el\s+)?)(?:(?:estado|estatus|status)(?: general)?\s+(?:del|de mi)\s+)?ecosistema(?: hocker)?[.!?]?$/.test(clean.replace(/^¿/, ""));
 }
 
+/** Exact private preference lookup; no compound intent or tool request. */
+export function novaPrivatePreferenceRecallRequest(message: string): "style" | "address" | null {
+  const clean = message.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/^¿/, "");
+  if (/^(?:dime\s+)?como prefiero que respondas[.!?]?$/.test(clean)) return "style";
+  if (/^(?:dime\s+)?como prefiero que me llames[.!?]?$/.test(clean)) return "address";
+  return null;
+}
+
 /**
  * Optional, fail-closed chat-only free route. It is NOT a global AGI routing
  * flag: engineering, research, external tools and material actions must retain
@@ -56,7 +64,7 @@ export function novaChatFreeOnlyRequest(input: {
   if (!message || message.length > 500) return false;
 
   // Explicit project overview reads a bounded server-side snapshot, never model tools.
-  if (novaProjectOverviewRequest(message)) return true;
+  if (novaProjectOverviewRequest(message) || novaPrivatePreferenceRecallRequest(message)) return true;
   // Only explicit presentation preferences; do not admit arbitrary "prefiero..." requests.
   if (/^prefiero que me llames [\p{L}][\p{L} .'-]{0,39}[.!]?$/iu.test(message) ||
       /^prefiero respuestas (?:breves|cortas|detalladas|claras|naturales|sin tecnicismos|en espa[nñ]ol)[.!]?$/i.test(message)) return true;
