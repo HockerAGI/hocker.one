@@ -5,7 +5,7 @@ import { buildNovaProductionGateContext, getAgiQueueLock } from "@/lib/agi-queue
 import { requireProjectRole } from "@/app/api/_lib";
 import { runToolEnabledUnifiedNovaChat, decideNovaChatRoutes } from "@/lib/unified-nova-chat-runtime";
 import { cloudflareZeroCreditMode } from "@/lib/cloudflare-zero-credit-policy";
-import { isNovaChatDelegationConfirmation, isNovaChatInspectionConfirmation } from "@/lib/nova-chat-delegation-contract";
+import { isNovaChatDelegationConfirmation, isNovaChatInspectionConfirmation, isNovaChatInspectionRecoveryConfirmation } from "@/lib/nova-chat-delegation-contract";
 import { chatDelegationResponse } from "@/lib/nova-chat-delegation";
 import { buildNovaCapabilitiesReply, buildNovaChatCapabilitiesContext, buildNovaUpstreamRuntimeContext, shouldAnswerCapabilitiesLocally } from "@/lib/hocker-tool-router";
 
@@ -132,7 +132,7 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   if (!novaProtectedAvailability().available) return new Response(JSON.stringify({ ok: false, error: NOVA_PROTECTED_UNAVAILABLE }), { status: 503, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
-  if (isNovaChatDelegationConfirmation(parsed.data.message) || isNovaChatInspectionConfirmation(parsed.data.message)) {
+  if (isNovaChatDelegationConfirmation(parsed.data.message) || isNovaChatInspectionConfirmation(parsed.data.message) || isNovaChatInspectionRecoveryConfirmation(parsed.data.message)) {
     const result = await chatDelegationResponse(req, {project_id:chatCtx.project_id,user_id:chatCtx.user.id,
       thread_id:parsed.data.thread_id,message:parsed.data.message,allow_actions:parsed.data.allow_actions,tools_requested:parsed.data.tools_requested});
     if (result.status !== 200) return Response.json(result.body,{status:result.status,headers:{"Cache-Control":"no-store"}});

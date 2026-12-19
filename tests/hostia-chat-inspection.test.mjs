@@ -21,7 +21,7 @@ test("inspection requires exact new consent, not previous consent or arbitrary p
 test("actual provider reads are limited to HOSTIA child, after canonical reservation and verified parent, independent of model tool calls",async()=>{
   const [runner,tools,handler]=await Promise.all([read("src/lib/agi-free-delegation-canary.ts"),read("src/lib/agi-read-tool-runtime.ts"),read("src/lib/nova-chat-delegation.ts")]);
   assert.match(runner,/AGI_FREE_NOVA_HOSTIA_CHAT_INSPECTION_ENABLED === "true"/);
-  assert.match(runner,/chatSource\?\.kind === "inspection" && step === "hostia"/);
+  assert.match(runner,/isInspectionKind\(chatSource\?\.kind\) && step === "hostia"/);
   assert.ok(runner.indexOf("await reserveStep")<runner.indexOf("await readHostiaAssignedObservation"));
   assert.ok(runner.indexOf("await assertChatSource(chatSource")<runner.indexOf("await readHostiaAssignedObservation"));
   assert.match(runner,/read_observations_sha256: sha256\(observations\)/);
