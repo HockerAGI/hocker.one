@@ -1,5 +1,7 @@
 import { novaProtectedAvailability, NOVA_PROTECTED_UNAVAILABLE } from "@/lib/nova-environment";
 import { cloudflareZeroCreditMode } from "@/lib/cloudflare-zero-credit-policy";
+import { isNovaChatDelegationConfirmation } from "@/lib/nova-chat-delegation-contract";
+import { chatDelegationResponse } from "@/lib/nova-chat-delegation";
 import { randomUUID } from "node:crypto";
 import { NextResponse } from "next/server";
 import { z } from "zod";
@@ -20,7 +22,7 @@ import { runToolEnabledUnifiedNovaChat, decideNovaChatRoutes } from "@/lib/unifi
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 90;
 
 const ChatSchema = z.object({
   project_id: z.string().min(1).default(process.env.NEXT_PUBLIC_HOCKER_PROJECT_ID || "hocker-one"),
@@ -144,6 +146,12 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   if (!novaProtectedAvailability().available) return NextResponse.json({ ok: false, error: NOVA_PROTECTED_UNAVAILABLE }, { status: 503, headers: { "Cache-Control": "no-store" } });
+  if (isNovaChatDelegationConfirmation(parsed.data.message)) {
+    const result = await chatDelegationResponse(req,{project_id:chatCtx.project_id,user_id:chatCtx.user.id,
+      thread_id:parsed.data.thread_id,message:parsed.data.message,allow_actions:parsed.data.allow_actions,
+      tools_requested:jsonBody && typeof jsonBody==="object" && "tools_requested" in jsonBody ? jsonBody.tools_requested : undefined});
+    return NextResponse.json(result.body,{status:result.status,headers:{"Cache-Control":"no-store"}});
+  }
   const queueLock = await getAgiQueueLock(chatCtx.project_id);
   const productionGateContext = buildNovaProductionGateContext(queueLock);
   const capabilitiesContract = buildNovaChatCapabilitiesContext(parsed.data.message, chatCtx.project_id);

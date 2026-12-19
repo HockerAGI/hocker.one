@@ -5,11 +5,13 @@ import { buildNovaProductionGateContext, getAgiQueueLock } from "@/lib/agi-queue
 import { requireProjectRole } from "@/app/api/_lib";
 import { runToolEnabledUnifiedNovaChat, decideNovaChatRoutes } from "@/lib/unified-nova-chat-runtime";
 import { cloudflareZeroCreditMode } from "@/lib/cloudflare-zero-credit-policy";
+import { isNovaChatDelegationConfirmation } from "@/lib/nova-chat-delegation-contract";
+import { chatDelegationResponse } from "@/lib/nova-chat-delegation";
 import { buildNovaCapabilitiesReply, buildNovaChatCapabilitiesContext, buildNovaUpstreamRuntimeContext, shouldAnswerCapabilitiesLocally } from "@/lib/hocker-tool-router";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 90;
 
 const StreamChatSchema = z.object({
   project_id: z.string().min(1).default(process.env.NEXT_PUBLIC_HOCKER_PROJECT_ID || "hocker-one"),
@@ -130,6 +132,15 @@ export async function POST(req: Request): Promise<Response> {
   }
 
   if (!novaProtectedAvailability().available) return new Response(JSON.stringify({ ok: false, error: NOVA_PROTECTED_UNAVAILABLE }), { status: 503, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+  if (isNovaChatDelegationConfirmation(parsed.data.message)) {
+    const result = await chatDelegationResponse(req, {project_id:chatCtx.project_id,user_id:chatCtx.user.id,
+      thread_id:parsed.data.thread_id,message:parsed.data.message,allow_actions:parsed.data.allow_actions,tools_requested:parsed.data.tools_requested});
+    if (result.status !== 200) return Response.json(result.body,{status:result.status,headers:{"Cache-Control":"no-store"}});
+    return new Response(new ReadableStream<Uint8Array>({start(controller) {
+      controller.enqueue(sse("message",{ok:true,type:"final",content:result.body.reply,actions:[],meta:result.body.meta,transport:"free-chat-nova-hostia-delegation"}));
+      controller.enqueue(sse("done",{ok:true})); controller.close();
+    }}),{headers:{"Content-Type":"text/event-stream","Cache-Control":"no-store"}});
+  }
   const queueLock = await getAgiQueueLock(chatCtx.project_id);
   const productionGateContext = buildNovaProductionGateContext(queueLock);
 

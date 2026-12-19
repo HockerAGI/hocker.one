@@ -249,6 +249,24 @@ try {
   checked(await admin.from("agi_sessions").update({consent_state:"revoked"}).eq("id",destination.id),"revoke destination");
   assert.equal((await recall(input)).status,"unverified");
   console.log("PASS real PostgREST explicit prior preference: owner isolation, scope, recency, revocation, no provider");
+  // Actual PostgREST join for the new chat-origin source contract; no provider or task writes.
+  const delegationContract = {}, delegationSource = {};
+  compileFixture("src/lib/nova-chat-delegation-contract.ts",delegationContract,()=>{throw new Error("unexpected import");});
+  compileFixture("src/lib/nova-chat-delegation-source.ts",delegationSource,name=>{
+    if(name==="server-only") return {};
+    if(name==="@/lib/supabase-admin") return {createAdminSupabase:()=>admin};
+    if(name==="@/lib/nova-chat-delegation-contract") return delegationContract;
+    throw new Error("Unexpected import: "+name);
+  });
+  const confirmation={session_id:randomUUID(),thread_id:randomUUID(),message_id:randomUUID(),trace_id:randomUUID()};
+  checked(await admin.from("agi_sessions").insert({id:confirmation.session_id,thread_id:confirmation.thread_id,project_id:"hocker-one",agi_id:"nova",user_id:owner.id,channel:"hocker-one",surface:"nova-chat"}),"seed disposable delegation session");
+  checked(await admin.from("agi_messages").insert({id:confirmation.message_id,session_id:confirmation.session_id,trace_id:confirmation.trace_id,project_id:"hocker-one",agi_id:"nova",role:"user",content:"Confirmo delegar una revisión de solo lectura a HOSTIA."}),"seed disposable authorization");
+  await delegationSource.assertChatSource(confirmation,owner.id);
+  await assert.rejects(delegationSource.assertChatSource(confirmation,viewer.id),/FREE_DELEGATION_CHAT_SOURCE_INVALID/);
+  await assert.rejects(delegationSource.assertChatSource({...confirmation,trace_id:randomUUID()},owner.id),/FREE_DELEGATION_CHAT_SOURCE_INVALID/);
+  checked(await admin.from("agi_sessions").update({consent_state:"revoked"}).eq("id",confirmation.session_id),"revoke disposable delegation session");
+  await assert.rejects(delegationSource.assertChatSource(confirmation,owner.id),/FREE_DELEGATION_CHAT_SOURCE_INVALID/);
+  console.log("PASS real PostgREST chat delegation source: exact session/trace, owner isolation, revoked consent; no model calls");
   console.log("ACCEPTANCE_SCOPE=local_actual_auth_postgrest_http_reads_and_authenticated_mobile_ui_with_fixture_schema; PRODUCTION=not_tested");
 } finally {
   child.kill("SIGTERM");
