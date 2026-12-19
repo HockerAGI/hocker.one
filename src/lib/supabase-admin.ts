@@ -4,6 +4,7 @@ const GLOBAL_KEY = "__hocker_supabase_admin" as const;
 
 type AdminGlobal = {
   client: SupabaseClient | null;
+  url?: string;
 };
 
 function getAdminGlobal(): AdminGlobal {
@@ -46,7 +47,16 @@ export function createAdminSupabase(): SupabaseClient {
     },
   });
 
+  holder.url = url;
   return holder.client;
+}
+
+/** Actual effective URL of the cached admin client, not another environment variable. */
+export function getAdminSupabaseUrl(): string {
+  createAdminSupabase();
+  const url = getAdminGlobal().url;
+  if (!url) throw new Error("SUPABASE_ADMIN_URL_UNVERIFIED");
+  return url;
 }
 
 /**

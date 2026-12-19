@@ -1,0 +1,21 @@
+import assert from "node:assert/strict";
+import {registerHooks} from "node:module";
+import test from "node:test";
+const clients=[];
+globalThis.mockSupabaseCreateClient=(url)=>{const client={url};clients.push(client);return client};
+registerHooks({resolve(spec,ctx,next){if(spec==="@supabase/supabase-js")return {url:"data:text/javascript,export%20const%20createClient%3DglobalThis.mockSupabaseCreateClient",shortCircuit:true};return next(spec,ctx);}});
+const {createAdminSupabase,getAdminSupabaseUrl,_resetAdminForHotReload}=await import("../src/lib/supabase-admin.ts");
+test("recorded admin URL is the exact cached client's URL with server-first precedence",()=>{
+  process.env.SUPABASE_SERVICE_ROLE_KEY="disposable-fixture";
+  process.env.SUPABASE_URL=" https://server.test ";
+  process.env.NEXT_PUBLIC_SUPABASE_URL="https://public.test";
+  const client=createAdminSupabase();
+  assert.equal(client.url,"https://server.test");
+  assert.equal(getAdminSupabaseUrl(),client.url);
+  process.env.SUPABASE_URL="https://changed.test";
+  assert.equal(createAdminSupabase(),client);
+  assert.equal(getAdminSupabaseUrl(),client.url);
+  _resetAdminForHotReload();delete process.env.SUPABASE_URL;
+  assert.equal(getAdminSupabaseUrl(),"https://public.test");
+  assert.equal(clients.length,2);
+});

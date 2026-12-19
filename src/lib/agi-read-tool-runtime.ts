@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { AGI_CERTIFICATION_VERSION, AGI_TOOL_EVAL_VERSION } from "@/lib/agi-certification";
 import { executeGitHubReadOperation } from "@/lib/github-runtime-executor";
 import { canonicalAgiId } from "@/lib/hocker-agi-operational";
-import { createAdminSupabase } from "@/lib/supabase-admin";
+import { createAdminSupabase, getAdminSupabaseUrl } from "@/lib/supabase-admin";
 
 type UntypedSupabase = SupabaseClient<any, "public", any>;
 type JsonRecord = Record<string, unknown>;
@@ -123,7 +123,16 @@ export type HostiaReadObservation = {
   scope: "hostia_repo_metadata" | "hostia_profile_metadata";
 };
 
+function hostiaInspectionSource(): URL {
+  const source = new URL(getAdminSupabaseUrl());
+  if (source.origin !== "https://yvuibbcuntqpyqiuqggd.supabase.co" || source.pathname !== "/" || source.search || source.hash || source.username || source.password) {
+    throw new Error("AGI_SUPABASE_READ_PROBE_FAILED");
+  }
+  return source;
+}
+
 export async function assertHostiaInspectionAssignments(): Promise<void> {
+  hostiaInspectionSource();
   for (const tool of SUPPORTED_READ_TOOL_KEYS) {
     const assignment = await loadEffectiveAssignment("hocker-one","hostia",tool,AbortSignal.timeout(5000));
     if (assignment.permission_level !== "read_guarded") throw new Error("AGI_TOOL_ASSIGNMENT_NOT_READABLE");
@@ -133,6 +142,7 @@ export async function assertHostiaInspectionAssignments(): Promise<void> {
 /** Use the existing fixed probes, but do not repeat certification or write feedback. */
 export async function readHostiaAssignedObservation(tool: SupportedReadToolKey): Promise<HostiaReadObservation> {
   if (!SUPPORTED_READ_TOOL_KEYS.includes(tool)) throw new Error("AGI_TOOL_READ_PROBE_NOT_SUPPORTED");
+  const source = hostiaInspectionSource();
   const assignment = await loadEffectiveAssignment("hocker-one","hostia",tool,AbortSignal.timeout(5000));
   if (assignment.permission_level !== "read_guarded") throw new Error("AGI_TOOL_ASSIGNMENT_NOT_READABLE");
   if (tool === "github") {
@@ -145,9 +155,6 @@ export async function readHostiaAssignedObservation(tool: SupportedReadToolKey):
     return {tool_key:tool,source_url:"https://api.github.com/repos/HockerAGI/hocker.one",
       checked_at:new Date().toISOString(),scope:"hostia_repo_metadata",summary:observed};
   }
-  const source = new URL(String(process.env.NEXT_PUBLIC_SUPABASE_URL ?? process.env.SUPABASE_URL ?? ""));
-  if (source.protocol !== "https:" || source.hostname !== "yvuibbcuntqpyqiuqggd.supabase.co" ||
-      source.username || source.password) throw new Error("AGI_SUPABASE_READ_PROBE_FAILED");
   const observed = await probeSupabase("hocker-one","hostia",AbortSignal.timeout(5000));
   if (observed.actions_guarded !== true || !/^[A-Za-z0-9 _-]{1,50}$/.test(observed.status) ||
       !/^[A-Za-z0-9 _-]{1,50}$/.test(observed.autonomy)) throw new Error("AGI_SUPABASE_READ_PROBE_FAILED");
