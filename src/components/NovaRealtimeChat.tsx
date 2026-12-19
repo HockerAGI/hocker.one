@@ -311,10 +311,11 @@ function NovaConversation({ projectId, ready, requestedThreadId, protectedAvaila
     setInput(""); setError(null); setSending(true);
     const controller = new AbortController(); abortRef.current = controller;
     const delegationConfirmation = isNovaChatDelegationConfirmation(prompt);
-    const actionRequest = !delegationConfirmation && shouldAllowActionDraft(prompt);
+    const actionRequest = shouldAllowActionDraft(prompt);
     setStoppable(!actionRequest && !delegationConfirmation);
     try {
-      if (actionRequest) await sendSingleResponse(prompt, novaMessage.id, controller.signal);
+      if (delegationConfirmation) await sendStream(prompt, novaMessage.id, controller.signal);
+      else if (actionRequest) await sendSingleResponse(prompt, novaMessage.id, controller.signal);
       else await sendStream(prompt, novaMessage.id, controller.signal);
       await loadRuntime();
       // Pin a newly created canonical thread only after persistence is confirmed.
