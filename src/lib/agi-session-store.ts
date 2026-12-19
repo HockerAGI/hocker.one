@@ -1,5 +1,5 @@
 import { createAdminSupabase } from "@/lib/supabase-admin";
-import { PRIVATE_PREFERENCE_KEY, privatePreferenceKind, preferenceRefs, preferenceContext, type PrivatePreferenceContext } from "@/lib/nova-private-continuity";
+import { PRIVATE_PREFERENCE_KEY, privatePreferenceKind, preferenceRefs, preferenceContext, selectPriorPreference, priorPreferenceUnavailable, type PreferenceKind, type PriorPreferenceResult, type PriorPreferenceSource, type PrivatePreferenceContext } from "@/lib/nova-private-continuity";
 
 type JsonRecord = Record<string, unknown>;
 type RpcError = { message: string };
@@ -358,4 +358,47 @@ export async function checkpointNovaPrivatePreference(input: {
     .eq("user_id", input.user_id).eq("consent_state", "authorized").eq("retention_policy", "durable")
     .eq("status", "active").eq("updated_at", session.updated_at).select("id").maybeSingle();
   return !updateError && Boolean(updated);
+}
+
+/** Read only explicit preference references from other active, durable,
+ * authorized NOVA chats of the same authenticated project member.
+ * The destination and every source are scoped separately. No generic history scan,
+ * shared memory write, context injection or external inference. */
+export async function readPriorNovaPrivatePreference(input: {
+  session_id: string; project_id: string; user_id: string; kind: PreferenceKind;
+}): Promise<PriorPreferenceResult> {
+  if (!input.user_id || input.project_id !== "hocker-one") return priorPreferenceUnavailable();
+  const client = db();
+  const destination = await client.from("agi_sessions").select("id")
+    .eq("id", input.session_id).eq("project_id", input.project_id).eq("agi_id", "nova")
+    .eq("user_id", input.user_id).eq("channel", "hocker-one").eq("surface", "nova-chat")
+    .eq("status", "active").eq("consent_state", "authorized").eq("retention_policy", "durable").maybeSingle();
+  if (destination.error || !destination.data) return priorPreferenceUnavailable();
+  // Bound the query, and fail closed rather than pretending that a partial scan is complete.
+  const cap = 100;
+  const eligible = await client.from("agi_sessions").select("id,meta")
+    .eq("project_id", input.project_id).eq("agi_id", "nova").eq("user_id", input.user_id)
+    .eq("channel", "hocker-one").eq("surface", "nova-chat").eq("status", "active")
+    .eq("consent_state", "authorized").eq("retention_policy", "durable")
+    .neq("id", input.session_id).limit(cap + 1);
+  if (eligible.error || !eligible.data || eligible.data.length > cap) return priorPreferenceUnavailable();
+  const candidates = eligible.data.flatMap(row => {
+    const id = preferenceRefs(record(row.meta)[PRIVATE_PREFERENCE_KEY])[input.kind];
+    return id ? [{session_id: row.id as string, id}] : [];
+  });
+  if (!candidates.length) return selectPriorPreference(input.kind, [], []);
+  // Revalidate ownership, source reference and consent in the actual message read,
+  // not just the earlier reference-discovery result.
+  const sources = await client.from("agi_messages")
+    .select("id,session_id,content,created_at,source:agi_sessions!inner(id,meta)")
+    .eq("project_id", input.project_id).eq("agi_id", "nova").eq("role", "user")
+    .in("id", candidates.map(x => x.id))
+    .eq("source.project_id", input.project_id).eq("source.agi_id", "nova")
+    .eq("source.user_id", input.user_id).eq("source.channel", "hocker-one").eq("source.surface", "nova-chat")
+    .eq("source.status", "active").eq("source.consent_state", "authorized").eq("source.retention_policy", "durable");
+  if (sources.error || !sources.data) return priorPreferenceUnavailable();
+  const rows = (sources.data as unknown as Array<PriorPreferenceSource & {source: {id: string; meta: JsonRecord} | null}>)
+    .filter(row => row.source !== null && row.source.id === row.session_id &&
+      preferenceRefs(record(row.source.meta)[PRIVATE_PREFERENCE_KEY])[input.kind] === row.id);
+  return selectPriorPreference(input.kind, candidates, rows);
 }

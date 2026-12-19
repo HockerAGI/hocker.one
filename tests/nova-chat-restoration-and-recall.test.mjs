@@ -75,3 +75,42 @@ test("canonical URL pinning retains an unsent draft only for its project and thr
   assert.match(ui,/value=\{input\} onChange=\{\(event\) => setInput\(event\.target\.value\)\}/);
   assert.doesNotMatch(ui,/localStorage|sessionStorage/);
 });
+
+test("prior-chat recall requires the exact explicit request and never enables tools or paid fallback",async()=>{
+  const path="src/lib/cloudflare-zero-credit-policy.ts";
+  const {novaPrivatePriorPreferenceRecallRequest:prior,novaChatFreeOnlyRequest:free}=await load(path);
+  const message="Dime cómo prefiero que respondas según mis conversaciones anteriores.";
+  const request={project_id:"hocker-one",message};
+  assert.equal(prior(message),"style");
+  assert.equal(prior("¿Cómo prefiero que me llames según mis conversaciones anteriores?"),"address");
+  assert.equal(prior("Dime cómo prefiero que respondas."),null);
+  assert.equal(prior(message+" y cambia GitHub"),null);
+  assert.equal(prior("Recuerda todas mis conversaciones anteriores"),null);
+  assert.equal(free(request),true);
+  assert.equal(free({...request,tools_requested:true}),false);
+  assert.equal(free({...request,allow_actions:true}),false);
+  assert.equal(free({...request,project_id:"other"}),false);
+  const runtime=await read("src/lib/unified-nova-chat-runtime.ts");
+  const branch=runtime.slice(runtime.indexOf("const recallKind ="),runtime.indexOf("const routes = configuredAgiRoutes"));
+  assert.match(branch,/freeOnlyChat \? novaPrivatePriorPreferenceRecallRequest/);
+  assert.match(branch,/readPriorNovaPrivatePreference\(\{session_id: session.session_id,/);
+  assert.match(branch,/project_id: params.project_id, user_id: params.user_id, kind: priorRecallKind/);
+  assert.match(branch,/private_preference_scope: "explicit_request_only"/);
+  assert.match(branch,/model_requests: 0/);
+  assert.doesNotMatch(branch,/completeAgi\(|extractLearningCandidate\(|executeAgiMcpToolCalls\(/);
+});
+test("previous-chat preference selects newest actual source, fails closed on stale or mismatched references",async()=>{
+  const {selectPriorPreference:select}=await load("src/lib/nova-private-continuity.ts");
+  const s1="00000000-0000-4000-8000-000000000001",s2="00000000-0000-4000-8000-000000000002";
+  const m1="00000000-0000-4000-8000-000000000003",m2="00000000-0000-4000-8000-000000000004";
+  const refs=[{id:m1,session_id:s1},{id:m2,session_id:s2}];
+  const rows=[{id:m1,session_id:s1,content:"Prefiero respuestas breves.",created_at:"2026-12-18T00:00:00Z"},{id:m2,session_id:s2,content:"Prefiero respuestas claras.",created_at:"2026-12-18T01:00:00Z"}];
+  assert.equal(select("style",refs,rows).reply,"Prefieres respuestas claras.");
+  assert.equal(select("style",refs,rows).sourceSessionId,s2);
+  assert.equal(select("style",refs,[rows[0]]).status,"unverified");
+  assert.equal(select("style",refs,[rows[0],{...rows[1],session_id:s1}]).sourceId,null);
+  assert.equal(select("style",refs,[rows[0],{...rows[1],content:"Prefiero que me llames Hocker."}]).sourceId,null);
+  assert.equal(select("style",refs,[rows[0],{...rows[1],created_at:rows[0].created_at}]).sourceId,null);
+  assert.equal(select("style",refs,[rows[0],{...rows[1],created_at:"invalid"}]).sourceId,null);
+  assert.equal(select("style",[],[]).status,"none");
+});
