@@ -7,6 +7,8 @@ import { cloudflareFreePilotConfigured, CF_FREE_MODEL } from "@/lib/cloudflare-z
 import { cloudflareWorkersAiProvider } from "@/lib/agi-model-providers/cloudflare-workers-ai";
 import { buildCanonicalProfilePrompt, requireCanonicalAgi } from "@/lib/hocker-agi-operational";
 import { requireOwnerAal2Api } from "@/lib/owner-session-gate";
+import { chatDelegationKey, type ChatDelegationSource } from "@/lib/nova-chat-delegation-contract";
+import { assertChatSource } from "@/lib/nova-chat-delegation-source";
 
 const PROJECT = "hocker-one";
 const PROVIDER = "cloudflare-workers-ai";
@@ -33,7 +35,13 @@ const sha256 = (data: unknown): string =>
   createHash("sha256").update(JSON.stringify(canonicalize(data))).digest("hex");
 export const FREE_NOVA_HOSTIA_PARENT_KEY = "free-nova-hostia-v1:parent:one-time";
 export const FREE_NOVA_HOSTIA_CHILD_KEY = "free-nova-hostia-v1:child:one-time";
-const keyFor = (step: Step) => step === "nova" ? FREE_NOVA_HOSTIA_PARENT_KEY : FREE_NOVA_HOSTIA_CHILD_KEY;
+const keyFor = (step: Step, chatSource?: ChatDelegationSource) =>
+  chatSource ? chatDelegationKey(step) : step === "nova" ? FREE_NOVA_HOSTIA_PARENT_KEY : FREE_NOVA_HOSTIA_CHILD_KEY;
+export function freeChatNovaHostiaDelegationConfigured(): boolean {
+  return process.env.AGI_FREE_NOVA_HOSTIA_CHAT_DELEGATION_ENABLED === "true" && cloudflareFreePilotConfigured();
+}
+
+
 
 export function freeNovaHostiaDelegationConfigured(): boolean {
   return process.env.AGI_FREE_NOVA_HOSTIA_DELEGATION_CANARY_ENABLED === "true" &&
@@ -55,12 +63,14 @@ export async function readFreeNovaHostiaDelegation() {
   return { parent: parent.data, child: child.data, already_started: Boolean(parent.data || child.data) };
 }
 
-async function reserveStep(input: { step: Step; ownerId: string; workerId: string; parentRunId?: string; parentExpectedHash?: string }) {
-  if (!freeNovaHostiaDelegationConfigured()) throw new Error("FREE_DELEGATION_CONFIG_DISABLED");
+async function reserveStep(input: { step: Step; ownerId: string; workerId: string; parentRunId?: string; parentExpectedHash?: string; chatSource?: ChatDelegationSource }) {
+  if (!(input.chatSource ? freeChatNovaHostiaDelegationConfigured() : freeNovaHostiaDelegationConfigured())) throw new Error("FREE_DELEGATION_CONFIG_DISABLED");
   if (!/^hocker-one-unified:[a-z0-9-]+:[0-9a-f-]{36}$/i.test(input.workerId)) {
     throw new Error("FREE_DELEGATION_WORKER_INVALID");
   }
   await assertAgiBacklogReviewed(PROJECT);
+  if (input.chatSource) await assertChatSource(input.chatSource, input.ownerId);
+  const chatSourceHash = input.chatSource ? sha256({ ...input.chatSource, owner_id: input.ownerId, project_id: PROJECT }) : null;
   const sb = createAdminSupabase();
   const [owner, agents, tasks, actions, previous] = await Promise.all([
     sb.from("project_members").select("user_id")
@@ -71,7 +81,7 @@ async function reserveStep(input: { step: Step; ownerId: string; workerId: strin
     sb.from("agi_action_queue").select("id", { head: true, count: "exact" })
       .eq("project_id", PROJECT).in("status", [...AGI_QUEUE_BLOCKING_STATUSES]),
     sb.from("agi_tasks").select("id").eq("project_id", PROJECT)
-      .eq("idempotency_key", keyFor(input.step)).maybeSingle(),
+      .eq("idempotency_key", keyFor(input.step, input.chatSource)).maybeSingle(),
   ]);
   if (owner.error || agents.error || tasks.error || actions.error || previous.error ||
     !Array.isArray(agents.data) || typeof tasks.count !== "number" ||
@@ -94,7 +104,7 @@ async function reserveStep(input: { step: Step; ownerId: string; workerId: strin
       sb.from("agi_runs").select("id,task_id,agi_id,project_id,status,worker_id,provider,model,result_hash,output,evidence")
         .eq("id", input.parentRunId).eq("project_id", PROJECT).maybeSingle(),
       sb.from("agi_tasks").select("id,status,idempotency_key,agi_id,result_hash")
-        .eq("project_id", PROJECT).eq("idempotency_key", FREE_NOVA_HOSTIA_PARENT_KEY).maybeSingle(),
+        .eq("project_id", PROJECT).eq("idempotency_key", keyFor("nova", input.chatSource)).maybeSingle(),
     ]);
     if (parent.error || parentTask.error || !parent.data || !parentTask.data) {
       throw new Error("FREE_DELEGATION_PARENT_LOOKUP_FAILED");
@@ -119,7 +129,8 @@ async function reserveStep(input: { step: Step; ownerId: string; workerId: strin
       proof.run_id !== r.id || proof.agi_id !== "nova" ||
       proof.worker_id !== r.worker_id || proof.provider !== PROVIDER ||
       proof.model !== CF_FREE_MODEL || proof.no_tools !== true ||
-      proof.external_writes_executed !== false) {
+      proof.external_writes_executed !== false ||
+      (input.chatSource && (parentOut.chat_source_sha256 !== chatSourceHash || proof.chat_source_sha256 !== chatSourceHash))) {
       throw new Error("FREE_DELEGATION_PARENT_EVIDENCE_INVALID");
     }
     parentSummary = String(parentOut.summary).slice(0, 1000);
@@ -133,7 +144,7 @@ async function reserveStep(input: { step: Step; ownerId: string; workerId: strin
     source: "supabase_live_readonly", observed_at: now, project_id: PROJECT,
     registered_agis: agents.data.length, allow_actions_true: 0,
     active_agi_tasks: tasks.count, blocking_material_actions: actions.count,
-    scope: "one_time_nova_to_hostia_readonly_free_delegation",
+    scope: input.chatSource ? "one_time_chat_nova_to_hostia_readonly_free_delegation" : "one_time_nova_to_hostia_readonly_free_delegation",
   };
   if (input.step === "hostia") {
     snapshot.parent_run_id = input.parentRunId;
@@ -146,13 +157,13 @@ async function reserveStep(input: { step: Step; ownerId: string; workerId: strin
     title: isChild ? "HOSTIA · revisión hija de NOVA, Free-only" : "NOVA · propuesta padre para HOSTIA, Free-only",
     details: "Analizar el snapshot adjunto sin consultar herramientas, repositorios ni sistemas externos.",
     priority: "normal", task_type: "analysis", status: "working",
-    input: { snapshot, free_only: true, no_tools: true },
+    input: { snapshot, free_only: true, no_tools: true, ...(input.chatSource ? {chat_source: input.chatSource, chat_source_sha256: chatSourceHash} : {}) },
     payload: { source: "hocker-one-free-nova-hostia-delegation-v1", no_external_actions: true, no_auto_dispatch: true },
     parent_run_id: isChild ? input.parentRunId : null,
     delegation_depth: isChild ? 1 : 0, delegation_fanout: isChild ? 1 : 0,
     output: {}, evidence: [], created_by: input.ownerId,
     requires_approval: false, write_policy: "draft_only",
-    attempt_count: 1, max_attempts: 1, idempotency_key: keyFor(input.step),
+    attempt_count: 1, max_attempts: 1, idempotency_key: keyFor(input.step, input.chatSource),
     locked_at: now, lock_owner: input.workerId, started_at: now, last_heartbeat_at: now,
   }).select("id,project_id,agi_id,title,details,input,payload").single();
   if (error || !data) throw new Error(error?.code === "23505"
@@ -160,9 +171,9 @@ async function reserveStep(input: { step: Step; ownerId: string; workerId: strin
   return data as TaskRow;
 }
 
-async function performStep(step: Step, ownerId: string, parentRunId?: string, parentExpectedHash?: string) {
+async function performStep(step: Step, ownerId: string, parentRunId?: string, parentExpectedHash?: string, chatSource?: ChatDelegationSource) {
   const workerId = "hocker-one-unified:" + (process.env.VERCEL_REGION || "unknown") + ":" + randomUUID();
-  const task = await reserveStep({ step, ownerId, workerId, parentRunId, parentExpectedHash });
+  const task = await reserveStep({ step, ownerId, workerId, parentRunId, parentExpectedHash, chatSource });
   const sb = createAdminSupabase();
   const rpc = sb as unknown as RpcDb;
   let runId: string | null = null;
@@ -172,7 +183,7 @@ async function performStep(step: Step, ownerId: string, parentRunId?: string, pa
         p_task_id: task.id, p_project_id: PROJECT, p_agi_id: step,
         p_worker_id: workerId, p_provider: PROVIDER, p_model: CF_FREE_MODEL,
         p_input: { input: task.input, delegation_role: step, parent_run_id: parentRunId ?? null },
-        p_trace_id: randomUUID(), p_attempt: 1,
+        p_trace_id: chatSource?.trace_id ?? randomUUID(), p_attempt: 1,
       },
     );
     runId = started?.[0]?.run_id ?? null;
@@ -209,6 +220,7 @@ async function performStep(step: Step, ownerId: string, parentRunId?: string, pa
       usage: result.usage, requested_by: ownerId, parent_run_id: parentRunId ?? null,
       no_paid_fallback: true, tools_executed: 0, external_writes_executed: false,
       completed_at: now,
+      ...(chatSource ? {chat_source_sha256: task.input.chat_source_sha256} : {}),
     };
     const hash = sha256(output);
     const evidence = [{
@@ -221,6 +233,7 @@ async function performStep(step: Step, ownerId: string, parentRunId?: string, pa
       parent_result_sha256: (task.input.snapshot as Record<string, unknown>).parent_result_sha256 ?? null,
       input_sha256: sha256(task.input), output_sha256: hash,
       no_tools: true, free_only: true, external_writes_executed: false,
+      ...(chatSource ? {chat_source_sha256: task.input.chat_source_sha256} : {}),
     }];
     const { data: ended, error: endError } = await rpc.rpc<Array<{ run_id: string; result_hash: string }>>(
       "complete_serverless_agi_execution", {
@@ -232,7 +245,8 @@ async function performStep(step: Step, ownerId: string, parentRunId?: string, pa
     if (endError || !completed || completed.run_id !== runId ||
       completed.result_hash !== hash) throw new Error("FREE_DELEGATION_COMPLETION_UNVERIFIED");
     return { task_id: task.id, run_id: runId, status: "completed", result_hash: hash,
-      agi_id: step, provider: PROVIDER, model: CF_FREE_MODEL, parent_run_id: parentRunId ?? null };
+      agi_id: step, provider: PROVIDER, model: CF_FREE_MODEL, parent_run_id: parentRunId ?? null,
+      ...(chatSource ? {summary: result.text} : {}) };
   } catch (failure) {
     const code = failure instanceof Error
       ? (failure.message.split(":")[0] ?? "FREE_DELEGATION_RUN_FAILED")
@@ -260,4 +274,20 @@ export async function runOneFreeNovaHostiaDelegation(ownerId: string) {
   const child = await performStep("hostia", ownerId, parent.run_id, parent.result_hash);
   return { ok: true, parent, child, no_autonomous_dispatch: true,
     no_tools: true, no_paid_fallback: true, delegation_verified_as: "readonly_parent_child_only" };
+}
+
+/** One new project-wide chat-origin pilot; never replay the historical canary. */
+export async function runOneChatNovaHostiaDelegation(ownerId: string, source: ChatDelegationSource) {
+  if (!freeChatNovaHostiaDelegationConfigured()) throw new Error("FREE_DELEGATION_CONFIG_DISABLED");
+  const owner = await requireOwnerAal2Api(PROJECT);
+  if (!owner.ok || owner.userId !== ownerId) throw new Error("FREE_DELEGATION_OWNER_AAL2_REQUIRED");
+  await assertChatSource(source, ownerId);
+  const sb = createAdminSupabase();
+  const existing = await sb.from("agi_tasks").select("id", {head: true, count: "exact"})
+    .eq("project_id", PROJECT).in("idempotency_key", [chatDelegationKey("nova"), chatDelegationKey("hostia")]);
+  if (existing.error || typeof existing.count !== "number") throw new Error("FREE_DELEGATION_PREFLIGHT_UNAVAILABLE");
+  if (existing.count !== 0) throw new Error("FREE_DELEGATION_ALREADY_STARTED");
+  const parent = await performStep("nova", ownerId, undefined, undefined, source);
+  const child = await performStep("hostia", ownerId, parent.run_id, parent.result_hash, source);
+  return { parent, child };
 }

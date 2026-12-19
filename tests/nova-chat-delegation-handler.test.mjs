@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import test from "node:test";
+let calls=[],owner=true,enabled=true,mode="success";
+globalThis.testDep={
+  requireOwnerAal2Api:async()=>{calls.push("auth");return owner?{ok:true,userId:"owner"}:{ok:false,userId:null}},
+  freeChatNovaHostiaDelegationConfigured:()=>enabled,
+  ensureAgiSession: async x=>{calls.push("session");return {session_id:"session",thread_id:x.thread_id}},
+  appendAgiMessage:async x=>{calls.push(x.role);return {id:x.role==="user"?"user-msg":"assistant-msg"}},
+  syncAgiTurnToLegacyNova:async()=>{calls.push("sync");return {ok:true}},
+  runOneChatNovaHostiaDelegation:async (ownerId,ref)=> {
+    calls.push("run");
+    assert.equal(ownerId,"owner");assert.equal(ref.session_id,"session");assert.equal(ref.message_id,"user-msg");assert.equal(ref.thread_id,"thread");assert.match(ref.trace_id,/^[0-9a-f-]{36}$/);
+    if(mode==="replay")throw new Error("FREE_DELEGATION_ALREADY_STARTED");
+    if(mode==="failure")throw new Error("FREE_DELEGATION_COMPLETION_UNVERIFIED");
+    return {parent:{run_id:"parent",result_hash:"p",summary:"Propuesta. FIN_DELEGACION"},child:{run_id:"child",result_hash:"c",summary:"Revisión. FIN_DELEGACION"}};
+  }
+};
+const mock = names => "data:text/javascript,"+encodeURIComponent(names.map(n=>"export const "+n+"=globalThis.testDep."+n+";").join("\n"));
+registerHooks({resolve(spec,ctx,next){
+  if(spec==="server-only")return {url:"data:text/javascript,export%20%7B%7D",shortCircuit:true};
+  if(spec==="@/lib/owner-session-gate")return {url:mock(["requireOwnerAal2Api"]),shortCircuit:true};
+  if(spec==="@/lib/agi-session-store")return {url:mock(["ensureAgiSession","appendAgiMessage","syncAgiTurnToLegacyNova"]),shortCircuit:true};
+  if(spec==="@/lib/agi-free-delegation-canary")return {url:mock(["freeChatNovaHostiaDelegationConfigured","runOneChatNovaHostiaDelegation"]),shortCircuit:true};
+  if(spec==="@/lib/nova-chat-delegation-contract")return {url:new URL("../src/lib/nova-chat-delegation-contract.ts",import.meta.url).href,shortCircuit:true};
+  return next(spec,ctx);
+}});
+const {chatDelegationResponse}=await import("../src/lib/nova-chat-delegation.ts");
+const request=(origin="https://hockerone.vercel.app")=>new Request("https://hockerone.vercel.app/api/nova/chat/stream",{method:"POST",headers:{origin,host:"hockerone.vercel.app"}});
+const input={project_id:"hocker-one",user_id:"owner",thread_id:"thread",message:"Confirmo delegar una revisión de solo lectura a HOSTIA.",allow_actions:false};
+test("actual handler isolated dependencies: origin, AAL2, disabled, duplicate, uncertain and success", async () => {
+let result=await chatDelegationResponse(request("https://evil.test"),input);
+assert.equal(result.status,403);assert.deepEqual(calls,[]);
+result=await chatDelegationResponse(request(),{...input,allow_actions:true});
+assert.equal(result.status,400);assert.deepEqual(calls,[]);
+result=await chatDelegationResponse(request(),{...input,tools_requested:["git"]});
+assert.equal(result.status,400);assert.deepEqual(calls,[]);
+owner=false;result=await chatDelegationResponse(request(),input);assert.equal(result.status,403);assert.deepEqual(calls,["auth"]);
+calls=[];owner=true;enabled=false;result=await chatDelegationResponse(request(),input);
+assert.equal(result.status,409);assert.deepEqual(calls,["auth"]);
+calls=[];enabled=true;mode="failure";result=await chatDelegationResponse(request(),input);
+assert.equal(result.status,409);assert.deepEqual(calls,["auth","session","user","run"]);
+calls=[];mode="replay";result=await chatDelegationResponse(request(),input);
+assert.equal(result.status,409);assert.match(result.body.error,/ya fue iniciada/);assert.deepEqual(calls,["auth","session","user","run"]);
+calls=[];mode="success";result=await chatDelegationResponse(request(),input);
+assert.equal(result.status,200);assert.deepEqual(calls,["auth","session","user","run","assistant","sync"]);assert.equal(result.body.meta.model_requests,2);assert.equal(result.body.meta.persisted.assistant_message_id,"assistant-msg");assert.match(result.body.reply,/HOSTIA: Revisión/);
+
+});
