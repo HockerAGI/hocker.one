@@ -304,9 +304,9 @@ async function createRepository(input: GitHubRuntimeInput) {
   };
 }
 
-async function getRepo(input: GitHubRuntimeInput) {
+async function getRepo(input: GitHubRuntimeInput, signal?: AbortSignal) {
   const { owner, repo } = parseRepository(input);
-  const data = await githubRequest<GitHubRepo>(`/repos/${owner}/${repo}`);
+  const data = await githubRequest<GitHubRepo>(`/repos/${owner}/${repo}`, signal ? { signal } : {});
 
   return {
     repository: data.full_name,
@@ -645,10 +645,10 @@ export function createGitHubWriteGatePlan(operation: GitHubRuntimeWriteOperation
 }
 
 
-export async function executeGitHubReadOperation(operation: GitHubRuntimeReadOperation, input: GitHubRuntimeInput) {
+export async function executeGitHubReadOperation(operation: GitHubRuntimeReadOperation, input: GitHubRuntimeInput, signal?: AbortSignal) {
   switch (operation) {
     case "get_repo":
-      return getRepo(input);
+      return getRepo(input, signal);
     case "list_commits":
       return listCommits(input);
     case "list_tree":

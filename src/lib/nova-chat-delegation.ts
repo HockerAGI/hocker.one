@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { requireOwnerAal2Api } from "@/lib/owner-session-gate";
 import { appendAgiMessage, ensureAgiSession, syncAgiTurnToLegacyNova } from "@/lib/agi-session-store";
 import { freeChatNovaHostiaDelegationConfigured, runOneChatNovaHostiaDelegation } from "@/lib/agi-free-delegation-canary";
-import { chatDelegationSameOrigin, isNovaChatDelegationConfirmation } from "@/lib/nova-chat-delegation-contract";
+import { chatDelegationSameOrigin, isNovaChatDelegationConfirmation, isNovaChatInspectionConfirmation } from "@/lib/nova-chat-delegation-contract";
 
 const PROJECT = "hocker-one";
 type ResponseBody = Record<string, unknown>;
@@ -17,7 +17,9 @@ export async function chatDelegationResponse(request: Request, input: {
   allow_actions: boolean; tools_requested?: unknown;
 }): Promise<ChatDelegationResult> {
   // This endpoint path is isolated from ordinary inference and never falls back.
-  if (input.project_id !== PROJECT || !isNovaChatDelegationConfirmation(input.message) ||
+  const inspection = isNovaChatInspectionConfirmation(input.message);
+  const route = inspection ? "free-chat-nova-hostia-inspection" : "free-chat-nova-hostia-delegation";
+  if (input.project_id !== PROJECT || (!isNovaChatDelegationConfirmation(input.message) && !inspection) ||
     input.allow_actions || (input.tools_requested !== undefined && (!Array.isArray(input.tools_requested) || input.tools_requested.length !== 0))) {
     return fail(400,"La revisión de HOSTIA requiere una confirmación exclusiva de solo lectura.");
   }
@@ -26,7 +28,7 @@ export async function chatDelegationResponse(request: Request, input: {
   }
   const owner = await requireOwnerAal2Api(PROJECT);
   if (!owner.ok || owner.userId !== input.user_id) return fail(403,"Confirma primero tu identidad en el panel de propietario.");
-  if (!freeChatNovaHostiaDelegationConfigured()) return fail(409,"La delegación desde el chat aún no está habilitada.");
+  if (!freeChatNovaHostiaDelegationConfigured(inspection ? "inspection" : undefined)) return fail(409,"La delegación desde el chat aún no está habilitada.");
   const threadId = input.thread_id || randomUUID();
   const traceId = randomUUID();
   try {
@@ -34,17 +36,22 @@ export async function chatDelegationResponse(request: Request, input: {
       agi_id:"nova",channel:"hocker-one",surface:"nova-chat",title:"Revisión de HOSTIA desde NOVA"});
     const user = await appendAgiMessage({session_id:session.session_id,project_id:PROJECT,agi_id:"nova",
       role:"user",content:input.message,trace_id:traceId,message_key:traceId+":user",
-      meta:{runtime:"hocker-one-unified",route:"free-chat-nova-hostia-delegation",explicit_confirmation:true}});
+      meta:{runtime:"hocker-one-unified",route,explicit_confirmation:true}});
     const result = await runOneChatNovaHostiaDelegation(owner.userId,{session_id:session.session_id,
-      thread_id:session.thread_id,message_id:user.id,trace_id:traceId});
+      thread_id:session.thread_id,message_id:user.id,trace_id:traceId,...(inspection ? {kind:"inspection" as const} : {})});
     if (typeof result.child.summary !== "string" || typeof result.parent.summary !== "string") {
       return fail(503,"No pude confirmar ambos resultados. Consulta el estado de la revisión antes de repetir.");
     }
     const summary = (value:string) => value.trim().replace(/FIN_DELEGACION\.?$/,"").trim();
-    const reply = "Revisión delegada y completada. NOVA y HOSTIA registraron sus resultados.\n\nNOVA: "+summary(result.parent.summary)+
+    const observations = result.child.observations;
+    if (inspection && (!observations || observations.length !== 2 || observations[0].tool_key !== "github" || observations[1].tool_key !== "supabase" || observations[0].summary.repo_found !== true || observations[1].summary.profile_found !== true || observations[1].summary.actions_guarded !== true)) {
+      return fail(503,"No pude confirmar ambas consultas. Consulta el estado antes de repetir.");
+    }
+    const reply = inspection && observations ? "Inspección limitada completada con dos consultas reales de solo lectura.\n\nGitHub: repositorio HockerAGI/hocker.one accesible; rama principal: "+observations[0].summary.default_branch+"; último envío: "+(observations[0].summary.pushed_at ?? "sin dato")+".\nSupabase: perfil HOSTIA encontrado; estado: "+observations[1].summary.status+"; modificaciones bloqueadas.\n\nNOVA: "+summary(result.parent.summary)+"\n\nAnálisis de HOSTIA: "+summary(result.child.summary)+"\n\nNo se comprobó la disponibilidad de Vercel ni Cloudflare ni el tiempo de actividad de los servicios. No se modificaron sistemas externos." : "Revisión delegada y completada. NOVA y HOSTIA registraron sus resultados.\n\nNOVA: "+summary(result.parent.summary)+
       "\n\nHOSTIA: "+summary(result.child.summary)+"\n\nSolo lectura: no se usaron herramientas ni se modificaron sistemas externos.";
-    const meta = {route:"free-chat-nova-hostia-delegation",runtime:"hocker-one-unified",verified_execution:true,
-      free_only:true,no_paid_fallback:true,no_autonomous_dispatch:true,model_requests:2,tools_executed:0,external_writes_executed:false,
+    const meta = {route,runtime:"hocker-one-unified",verified_execution:true,
+      free_only:true,no_paid_fallback:true,no_autonomous_dispatch:true,model_requests:2,tools_executed:inspection ? 2 : 0,external_writes_executed:false,
+      ...(inspection ? {observed_facts:observations,model_tools_executed:0} : {}),
       parent_run_id:result.parent.run_id,parent_result_hash:result.parent.result_hash,
       child_run_id:result.child.run_id,child_result_hash:result.child.result_hash};
     const assistant = await appendAgiMessage({session_id:session.session_id,project_id:PROJECT,agi_id:"nova",

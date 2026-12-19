@@ -266,6 +266,14 @@ try {
   await assert.rejects(delegationSource.assertChatSource({...confirmation,trace_id:randomUUID()},owner.id),/FREE_DELEGATION_CHAT_SOURCE_INVALID/);
   checked(await admin.from("agi_sessions").update({consent_state:"revoked"}).eq("id",confirmation.session_id),"revoke disposable delegation session");
   await assert.rejects(delegationSource.assertChatSource(confirmation,owner.id),/FREE_DELEGATION_CHAT_SOURCE_INVALID/);
+  const inspection={session_id:randomUUID(),thread_id:randomUUID(),message_id:randomUUID(),trace_id:randomUUID(),kind:"inspection"};
+  checked(await admin.from("agi_sessions").insert({id:inspection.session_id,thread_id:inspection.thread_id,project_id:"hocker-one",agi_id:"nova",user_id:owner.id,channel:"hocker-one",surface:"nova-chat"}),"seed disposable inspection session");
+  checked(await admin.from("agi_messages").insert({id:inspection.message_id,session_id:inspection.session_id,trace_id:inspection.trace_id,project_id:"hocker-one",agi_id:"nova",role:"user",content:"Confirmo que HOSTIA consulte GitHub y Supabase en solo lectura."}),"seed disposable inspection consent");
+  await delegationSource.assertChatSource(inspection,owner.id);
+  await assert.rejects(delegationSource.assertChatSource({...inspection,kind:undefined},owner.id),/FREE_DELEGATION_CHAT_SOURCE_INVALID/);
+  await assert.rejects(delegationSource.assertChatSource(inspection,viewer.id),/FREE_DELEGATION_CHAT_SOURCE_INVALID/);
+  checked(await admin.from("agi_sessions").update({consent_state:"revoked"}).eq("id",inspection.session_id),"revoke disposable inspection session");
+  await assert.rejects(delegationSource.assertChatSource(inspection,owner.id),/FREE_DELEGATION_CHAT_SOURCE_INVALID/);
   console.log("PASS real PostgREST chat delegation source: exact session/trace, owner isolation, revoked consent; no model calls");
   console.log("ACCEPTANCE_SCOPE=local_actual_auth_postgrest_http_reads_and_authenticated_mobile_ui_with_fixture_schema; PRODUCTION=not_tested");
 } finally {
