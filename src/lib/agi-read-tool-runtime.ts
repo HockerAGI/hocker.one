@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { AGI_CERTIFICATION_VERSION, AGI_TOOL_EVAL_VERSION } from "@/lib/agi-certification";
 import { executeGitHubReadOperation } from "@/lib/github-runtime-executor";
 import { canonicalAgiId } from "@/lib/hocker-agi-operational";
-import { createAdminSupabase } from "@/lib/supabase-admin";
+import { createAdminSupabase, getAdminSupabaseUrl } from "@/lib/supabase-admin";
 
 type UntypedSupabase = SupabaseClient<any, "public", any>;
 type JsonRecord = Record<string, unknown>;
@@ -57,15 +57,15 @@ function assertExecutorReady(policyValue: unknown): void {
   }
 }
 
-async function loadEffectiveAssignment(projectId: string, agiId: string, toolKey: string) {
-  const { data, error } = await db()
+async function loadEffectiveAssignment(projectId: string, agiId: string, toolKey: string, signal?: AbortSignal) {
+  const query = db()
     .from("agi_agent_tools")
     .select("agi_id,tool_key,enabled,permission_level,policy")
     .eq("project_id", projectId)
     .eq("agi_id", agiId)
     .eq("tool_key", toolKey)
-    .eq("enabled", true)
-    .maybeSingle();
+    .eq("enabled", true);
+  const { data, error } = await (signal ? query.abortSignal(signal) : query).maybeSingle();
 
   if (error) throw new Error("AGI_TOOL_ASSIGNMENT_LOOKUP_FAILED");
   if (!data) throw new Error("AGI_TOOL_NOT_ASSIGNED");
@@ -76,13 +76,13 @@ async function loadEffectiveAssignment(projectId: string, agiId: string, toolKey
   return data;
 }
 
-async function probeSupabase(projectId: string, agiId: string) {
-  const { data, error } = await db()
+async function probeSupabase(projectId: string, agiId: string, signal?: AbortSignal) {
+  const query = db()
     .from("agi_agents")
     .select("agi_id,status,autonomy_level,allow_actions")
     .eq("project_id", projectId)
-    .eq("agi_id", agiId)
-    .maybeSingle();
+    .eq("agi_id", agiId);
+  const { data, error } = await (signal ? query.abortSignal(signal) : query).maybeSingle();
 
   if (error) throw new Error("AGI_SUPABASE_READ_PROBE_FAILED");
   if (!data) throw new Error("AGI_SUPABASE_PROFILE_NOT_FOUND");
@@ -96,10 +96,10 @@ async function probeSupabase(projectId: string, agiId: string) {
   };
 }
 
-async function probeGitHub() {
+async function probeGitHub(signal?: AbortSignal) {
   const result = asRecord(await executeGitHubReadOperation("get_repo", {
     repository: "HockerAGI/hocker.one",
-  }));
+  }, signal));
 
   if (String(result.repository ?? "") !== "HockerAGI/hocker.one") {
     throw new Error("AGI_GITHUB_READ_PROBE_MISMATCH");
@@ -112,6 +112,54 @@ async function probeGitHub() {
     private: result.private === true,
     pushed_at: typeof result.pushed_at === "string" ? result.pushed_at : null,
   };
+}
+
+/** Operational observation, not an AGI certification or another feedback record. */
+export type HostiaReadObservation = {
+  tool_key: SupportedReadToolKey;
+  source_url: string;
+  checked_at: string;
+  summary: Record<string, string | boolean | null>;
+  scope: "hostia_repo_metadata" | "hostia_profile_metadata";
+};
+
+function hostiaInspectionSource(): URL {
+  const source = new URL(getAdminSupabaseUrl());
+  if (source.origin !== "https://yvuibbcuntqpyqiuqggd.supabase.co" || source.pathname !== "/" || source.search || source.hash || source.username || source.password) {
+    throw new Error("AGI_SUPABASE_READ_PROBE_FAILED");
+  }
+  return source;
+}
+
+export async function assertHostiaInspectionAssignments(): Promise<void> {
+  hostiaInspectionSource();
+  for (const tool of SUPPORTED_READ_TOOL_KEYS) {
+    const assignment = await loadEffectiveAssignment("hocker-one","hostia",tool,AbortSignal.timeout(5000));
+    if (assignment.permission_level !== "read_guarded") throw new Error("AGI_TOOL_ASSIGNMENT_NOT_READABLE");
+  }
+}
+
+/** Use the existing fixed probes, but do not repeat certification or write feedback. */
+export async function readHostiaAssignedObservation(tool: SupportedReadToolKey): Promise<HostiaReadObservation> {
+  if (!SUPPORTED_READ_TOOL_KEYS.includes(tool)) throw new Error("AGI_TOOL_READ_PROBE_NOT_SUPPORTED");
+  const source = hostiaInspectionSource();
+  const assignment = await loadEffectiveAssignment("hocker-one","hostia",tool,AbortSignal.timeout(5000));
+  if (assignment.permission_level !== "read_guarded") throw new Error("AGI_TOOL_ASSIGNMENT_NOT_READABLE");
+  if (tool === "github") {
+    const observed = await probeGitHub(AbortSignal.timeout(15000));
+    if (!/^[A-Za-z0-9._/-]{1,100}$/.test(observed.default_branch) ||
+      typeof observed.private !== "boolean" ||
+      (observed.pushed_at !== null && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(observed.pushed_at))) {
+      throw new Error("AGI_GITHUB_READ_PROBE_MISMATCH");
+    }
+    return {tool_key:tool,source_url:"https://api.github.com/repos/HockerAGI/hocker.one",
+      checked_at:new Date().toISOString(),scope:"hostia_repo_metadata",summary:observed};
+  }
+  const observed = await probeSupabase("hocker-one","hostia",AbortSignal.timeout(5000));
+  if (observed.actions_guarded !== true || !/^[A-Za-z0-9 _-]{1,50}$/.test(observed.status) ||
+      !/^[A-Za-z0-9 _-]{1,50}$/.test(observed.autonomy)) throw new Error("AGI_SUPABASE_READ_PROBE_FAILED");
+  return {tool_key:tool,source_url:source.origin+"/rest/v1/agi_agents",
+    checked_at:new Date().toISOString(),scope:"hostia_profile_metadata",summary:observed};
 }
 
 export async function runAgiReadOnlyToolProbe(input: {

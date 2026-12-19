@@ -1,0 +1,35 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { readFile } from "node:fs/promises";
+import { isNovaChatDelegationConfirmation, isNovaChatInspectionConfirmation, chatDelegationKey, isChatDelegationSource } from "../src/lib/nova-chat-delegation-contract.ts";
+const read = p => readFile(new URL("../"+p,import.meta.url),"utf8");
+const confirm="Confirmo que HOSTIA consulte GitHub y Supabase en solo lectura.";
+test("inspection requires exact new consent, not previous consent or arbitrary provider selection",()=>{
+  assert.equal(isNovaChatInspectionConfirmation(confirm),true);
+  assert.equal(isNovaChatDelegationConfirmation(confirm),false);
+  for(const bad of ["Confirmo delegar una revisión de solo lectura a HOSTIA.", "No "+confirm, confirm+" Cambia el repositorio.", "Confirmo que HOSTIA consulte GitHub y Vercel en solo lectura.", "Confirmo que HOSTIA consulte Cloudflare y Supabase en solo lectura."]) assert.equal(isNovaChatInspectionConfirmation(bad),false,bad);
+  assert.equal(chatDelegationKey("nova","inspection"),"free-nova-hostia-v1:inspect:parent:one-time");
+  assert.equal(chatDelegationKey("hostia","inspection"),"free-nova-hostia-v1:inspect:child:one-time");
+  assert.notEqual(chatDelegationKey("nova"),chatDelegationKey("nova","inspection"));
+  const ref={session_id:"s",thread_id:"t",message_id:"m",trace_id:"trace",kind:"inspection"};
+  const row={id:"m",session_id:"s",trace_id:"trace",project_id:"hocker-one",agi_id:"nova",role:"user",content:confirm,source:{id:"s",thread_id:"t",user_id:"owner",project_id:"hocker-one",agi_id:"nova",channel:"hocker-one",surface:"nova-chat",status:"active",consent_state:"authorized",retention_policy:"durable"}};
+  assert.equal(isChatDelegationSource(row,ref,"owner"),true);
+  assert.equal(isChatDelegationSource(row,{...ref,kind:undefined},"owner"),false);
+  assert.equal(isChatDelegationSource({...row,content:"Confirmo delegar una revisión de solo lectura a HOSTIA."},ref,"owner"),false);
+  assert.equal(isChatDelegationSource({...row,source:{...row.source,consent_state:"revoked"}},ref,"owner"),false);
+});
+test("actual provider reads are limited to HOSTIA child, after canonical reservation and verified parent, independent of model tool calls",async()=>{
+  const [runner,tools,handler]=await Promise.all([read("src/lib/agi-free-delegation-canary.ts"),read("src/lib/agi-read-tool-runtime.ts"),read("src/lib/nova-chat-delegation.ts")]);
+  assert.match(runner,/AGI_FREE_NOVA_HOSTIA_CHAT_INSPECTION_ENABLED === "true"/);
+  assert.match(runner,/chatSource\?\.kind === "inspection" && step === "hostia"/);
+  assert.ok(runner.indexOf("await reserveStep")<runner.indexOf("await readHostiaAssignedObservation"));
+  assert.ok(runner.indexOf("await assertChatSource(chatSource")<runner.indexOf("await readHostiaAssignedObservation"));
+  assert.match(runner,/read_observations_sha256: sha256\(observations\)/);
+  assert.match(runner,/timeout_ms: 20_000, free_only: true, tools: \[\], web_search: false/);
+  const section=tools.slice(tools.indexOf("export async function readHostiaAssignedObservation"),tools.indexOf("export async function runAgiReadOnlyToolProbe"));
+  assert.match(section,/loadEffectiveAssignment/);
+  assert.match(section,/read_guarded/);
+  assert.doesNotMatch(section,/agi_feedback|insert\(|update\(|delete\(/);
+  assert.match(handler,/observed_facts/);
+  assert.match(handler,/No se comprobó la disponibilidad de Vercel ni Cloudflare/);
+});
