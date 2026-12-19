@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { requireOwnerAal2Api } from "@/lib/owner-session-gate";
 import { appendAgiMessage, ensureAgiSession, syncAgiTurnToLegacyNova } from "@/lib/agi-session-store";
 import { freeChatNovaHostiaDelegationConfigured, runOneChatNovaHostiaDelegation } from "@/lib/agi-free-delegation-canary";
-import { chatDelegationSameOrigin, isNovaChatDelegationConfirmation, isNovaChatInspectionConfirmation } from "@/lib/nova-chat-delegation-contract";
+import { chatDelegationSameOrigin, isNovaChatDelegationConfirmation, isNovaChatInspectionConfirmation, isNovaChatInspectionRecoveryConfirmation } from "@/lib/nova-chat-delegation-contract";
 
 const PROJECT = "hocker-one";
 type ResponseBody = Record<string, unknown>;
@@ -17,8 +17,10 @@ export async function chatDelegationResponse(request: Request, input: {
   allow_actions: boolean; tools_requested?: unknown;
 }): Promise<ChatDelegationResult> {
   // This endpoint path is isolated from ordinary inference and never falls back.
-  const inspection = isNovaChatInspectionConfirmation(input.message);
-  const route = inspection ? "free-chat-nova-hostia-inspection" : "free-chat-nova-hostia-delegation";
+  const recovery = isNovaChatInspectionRecoveryConfirmation(input.message);
+  const inspection = recovery || isNovaChatInspectionConfirmation(input.message);
+  const kind = recovery ? "inspection_recovery" as const : inspection ? "inspection" as const : undefined;
+  const route = recovery ? "free-chat-nova-hostia-inspection-recovery" : inspection ? "free-chat-nova-hostia-inspection" : "free-chat-nova-hostia-delegation";
   if (input.project_id !== PROJECT || (!isNovaChatDelegationConfirmation(input.message) && !inspection) ||
     input.allow_actions || (input.tools_requested !== undefined && (!Array.isArray(input.tools_requested) || input.tools_requested.length !== 0))) {
     return fail(400,"La revisión de HOSTIA requiere una confirmación exclusiva de solo lectura.");
@@ -28,7 +30,7 @@ export async function chatDelegationResponse(request: Request, input: {
   }
   const owner = await requireOwnerAal2Api(PROJECT);
   if (!owner.ok || owner.userId !== input.user_id) return fail(403,"Confirma primero tu identidad en el panel de propietario.");
-  if (!freeChatNovaHostiaDelegationConfigured(inspection ? "inspection" : undefined)) return fail(409,"La delegación desde el chat aún no está habilitada.");
+  if (!freeChatNovaHostiaDelegationConfigured(kind)) return fail(409,"La delegación desde el chat aún no está habilitada.");
   const threadId = input.thread_id || randomUUID();
   const traceId = randomUUID();
   try {
@@ -38,7 +40,7 @@ export async function chatDelegationResponse(request: Request, input: {
       role:"user",content:input.message,trace_id:traceId,message_key:traceId+":user",
       meta:{runtime:"hocker-one-unified",route,explicit_confirmation:true}});
     const result = await runOneChatNovaHostiaDelegation(owner.userId,{session_id:session.session_id,
-      thread_id:session.thread_id,message_id:user.id,trace_id:traceId,...(inspection ? {kind:"inspection" as const} : {})});
+      thread_id:session.thread_id,message_id:user.id,trace_id:traceId,...(kind ? {kind} : {})});
     if (typeof result.child.summary !== "string" || typeof result.parent.summary !== "string") {
       return fail(503,"No pude confirmar ambos resultados. Consulta el estado de la revisión antes de repetir.");
     }
@@ -48,7 +50,7 @@ export async function chatDelegationResponse(request: Request, input: {
     if (inspection && (!observations || observations.length !== 2 || !github || !supabase || github.tool_key !== "github" || supabase.tool_key !== "supabase" || github.summary.repo_found !== true || supabase.summary.profile_found !== true || supabase.summary.actions_guarded !== true || typeof github.summary.default_branch !== "string" || typeof supabase.summary.status !== "string")) {
       return fail(503,"No pude confirmar ambas consultas. Consulta el estado antes de repetir.");
     }
-    const reply = inspection && github && supabase ? "Inspección limitada completada con dos consultas reales de solo lectura.\n\nGitHub: repositorio HockerAGI/hocker.one accesible; rama principal: "+github.summary.default_branch+"; último envío: "+(github.summary.pushed_at ?? "sin dato")+".\nSupabase: perfil HOSTIA encontrado; estado: "+supabase.summary.status+"; modificaciones bloqueadas.\n\nNOVA: "+summary(result.parent.summary)+"\n\nAnálisis de HOSTIA: "+summary(result.child.summary)+"\n\nNo se comprobó la disponibilidad de Vercel ni Cloudflare ni el tiempo de actividad de los servicios. No se modificaron sistemas externos." : "Revisión delegada y completada. NOVA y HOSTIA registraron sus resultados.\n\nNOVA: "+summary(result.parent.summary)+
+    const reply = inspection && github && supabase ? "Inspección limitada completada con dos consultas reales de solo lectura.\n\nGitHub: repositorio HockerAGI/hocker.one accesible; rama principal: "+github.summary.default_branch+"; último envío: "+(github.summary.pushed_at ?? "sin dato")+".\nSupabase: perfil HOSTIA encontrado; estado: "+supabase.summary.status+"; modificaciones bloqueadas.\n\nNOVA: "+summary(result.parent.summary)+"\n\nAnálisis de HOSTIA (orientativo, no evidencia adicional): "+summary(result.child.summary)+"\n\nNo se comprobó la disponibilidad de Vercel ni Cloudflare ni el tiempo de actividad de los servicios. No se modificaron sistemas externos." : "Revisión delegada y completada. NOVA y HOSTIA registraron sus resultados.\n\nNOVA: "+summary(result.parent.summary)+
       "\n\nHOSTIA: "+summary(result.child.summary)+"\n\nSolo lectura: no se usaron herramientas ni se modificaron sistemas externos.";
     const meta = {route,runtime:"hocker-one-unified",verified_execution:true,
       free_only:true,no_paid_fallback:true,no_autonomous_dispatch:true,model_requests:2,tools_executed:inspection ? 2 : 0,external_writes_executed:false,
@@ -63,6 +65,9 @@ export async function chatDelegationResponse(request: Request, input: {
     return {status:200,body:{ok:true,reply,project_id:PROJECT,thread_id:session.thread_id,session_id:session.session_id,
       trace_id:traceId,actions:[],meta:{...meta,persisted:{user_message_id:user.id,assistant_message_id:assistant.id,legacy_sync:legacySync}}}};
   } catch (error) {
+    if (error instanceof Error && error.message === "FREE_DELEGATION_RECOVERY_NOT_ELIGIBLE") {
+      return fail(409,"No hay una revisión anterior fallida que pueda recuperarse de forma segura.");
+    }
     if (error instanceof Error && error.message === "FREE_DELEGATION_ALREADY_STARTED") {
       return fail(409,"Esta revisión única ya fue iniciada. Consulta su estado; no se volverá a ejecutar.");
     }

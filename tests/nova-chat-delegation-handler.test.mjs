@@ -13,12 +13,13 @@ globalThis.testDep={
     assert.equal(ownerId,"owner");assert.equal(ref.session_id,"session");assert.equal(ref.message_id,"user-msg");assert.equal(ref.thread_id,"thread");assert.match(ref.trace_id,/^[0-9a-f-]{36}$/);
     if(mode==="replay")throw new Error("FREE_DELEGATION_ALREADY_STARTED");
     if(mode==="failure")throw new Error("FREE_DELEGATION_COMPLETION_UNVERIFIED");
-    if(mode==="inspection"||mode==="partial")assert.equal(ref.kind,"inspection");else assert.equal(ref.kind,undefined);
+    if(mode==="not-recoverable")throw new Error("FREE_DELEGATION_RECOVERY_NOT_ELIGIBLE");
+    if(mode==="inspection"||mode==="partial")assert.equal(ref.kind,"inspection");else if(mode==="recovery")assert.equal(ref.kind,"inspection_recovery");else assert.equal(ref.kind,undefined);
     const observations = [
       {tool_key:"github",summary:{repo_found:true,default_branch:"main",pushed_at:"2026-12-19T12:00:00Z"}},
       {tool_key:"supabase",summary:{profile_found:true,actions_guarded:true,status:"active"}}
     ];
-    return {parent:{run_id:"parent",result_hash:"p",summary:"Propuesta. FIN_DELEGACION"},child:{run_id:"child",result_hash:"c",summary:"Revisión. FIN_DELEGACION",...(mode==="inspection"?{observations}:mode==="partial"?{observations:observations.slice(0,1)}:{})}};
+    return {parent:{run_id:"parent",result_hash:"p",summary:"Propuesta. FIN_DELEGACION"},child:{run_id:"child",result_hash:"c",summary:"Revisión. FIN_DELEGACION",...((mode==="inspection"||mode==="recovery")?{observations}:mode==="partial"?{observations:observations.slice(0,1)}:{})}};
   }
 };
 const mock = names => "data:text/javascript,"+encodeURIComponent(names.map(n=>"export const "+n+"=globalThis.testDep."+n+";").join("\n"));
@@ -60,4 +61,11 @@ test("separate inspection consent never reports success without both observed fa
   assert.equal(result.status,200);assert.equal(result.body.meta.tools_executed,2);assert.equal(result.body.meta.model_tools_executed,0);
   assert.equal(result.body.meta.observed_facts.length,2);assert.match(result.body.reply,/GitHub: repositorio HockerAGI\/hocker.one accesible/);
   assert.match(result.body.reply,/No se comprobó la disponibilidad de Vercel ni Cloudflare/);
+});
+
+test("new recovery consent is isolated, still requires owner and no material actions",async()=>{
+ const recover={...input,message:"Confirmo recuperar la revisión de HOSTIA de GitHub y Supabase en solo lectura."};
+ calls=[];mode="not-recoverable";let result=await chatDelegationResponse(request(),recover);assert.equal(result.status,409);assert.match(result.body.error,/recuperarse de forma segura/);
+ calls=[];mode="recovery";result=await chatDelegationResponse(request(),recover);assert.equal(result.status,200);assert.equal(result.body.meta.route,"free-chat-nova-hostia-inspection-recovery");assert.equal(result.body.meta.tools_executed,2);assert.equal(result.body.meta.external_writes_executed,false);
+ calls=[];result=await chatDelegationResponse(request(),{...recover,allow_actions:true});assert.equal(result.status,400);assert.deepEqual(calls,[]);
 });
