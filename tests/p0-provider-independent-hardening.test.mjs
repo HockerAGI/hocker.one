@@ -14,7 +14,7 @@ test("Memory Mirror prompt states only the evidence actually filtered", async ()
 
 test("legacy NOVA sync cannot invalidate an already durable unified turn", async () => {
   const source = await read("src/lib/unified-nova-chat-runtime.ts");
-  const localStart = source.indexOf("  if (recallKind) {");
+  const localStart = source.indexOf("  if (recallKind || priorRecallKind) {");
   const modelStart = source.indexOf("  const routes = configuredAgiRoutes", localStart);
   assert.ok(localStart >= 0 && modelStart > localStart, "both reply paths must exist");
   for (const [branch, declaration, assistantId] of [
