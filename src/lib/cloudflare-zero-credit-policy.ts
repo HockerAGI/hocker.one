@@ -47,6 +47,15 @@ export function novaPrivatePreferenceRecallRequest(message: string): "style" | "
   return null;
 }
 
+/** Exact one-shot authorization to look up only the user's previously saved style/address.
+ * Deliberately not a persistent opt-in, and never a compound command. */
+export function novaPrivatePriorPreferenceRecallRequest(message: string): "style" | "address" | null {
+  const clean = message.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/^¿/, "");
+  if (/^(?:dime\s+)?como prefiero que respondas segun mis conversaciones anteriores[.!?]?$/.test(clean)) return "style";
+  if (/^(?:dime\s+)?como prefiero que me llames segun mis conversaciones anteriores[.!?]?$/.test(clean)) return "address";
+  return null;
+}
+
 /**
  * Optional, fail-closed chat-only free route. It is NOT a global AGI routing
  * flag: engineering, research, external tools and material actions must retain
@@ -58,10 +67,12 @@ export function novaChatFreeOnlyRequest(input: {
   allow_actions?: boolean;
   tools_requested?: boolean;
 }): boolean {
-  if (process.env.NOVA_CHAT_FREE_ONLY !== "true") return false;
   if (input.project_id !== "hocker-one" || input.allow_actions || input.tools_requested) return false;
   const message = String(input.message ?? "").trim();
   if (!message || message.length > 500) return false;
+  // Exact previous-chat lookup is provider-independent even if native inference is disabled.
+  if (novaPrivatePriorPreferenceRecallRequest(message)) return true;
+  if (process.env.NOVA_CHAT_FREE_ONLY !== "true") return false;
 
   // Explicit project overview reads a bounded server-side snapshot, never model tools.
   if (novaProjectOverviewRequest(message) || novaPrivatePreferenceRecallRequest(message)) return true;

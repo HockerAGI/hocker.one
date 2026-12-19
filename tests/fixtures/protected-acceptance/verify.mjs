@@ -197,6 +197,58 @@ try {
   console.log("PASS real laboratory TOTP/AAL2 protected action detail; queue unchanged");
   await verifyMobile({lab,cookie:owner.cookie(),own,foreign,action});
   assert.deepEqual(await snapshot(),before,"Authenticated browser changed the fixture queue");
+
+  // Exercise the exact resolver against real PostgREST and canonical schema,
+  // without any model provider, new Auth session, or production credentials.
+  const preferenceExports = {};
+  const ts = (await import("typescript")).default;
+  const vm = await import("node:vm");
+  function compileFixture(path, exports, require) {
+    const js = ts.transpileModule(read(path), {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+    vm.runInNewContext(js,{exports,require});
+  }
+  compileFixture("src/lib/nova-private-continuity.ts",preferenceExports,()=>{throw new Error("unexpected import");});
+  const storeExports = {};
+  compileFixture("src/lib/agi-session-store.ts",storeExports,name=>{
+    if(name==="@/lib/supabase-admin") return {createAdminSupabase:()=>admin};
+    if(name==="@/lib/nova-private-continuity") return preferenceExports;
+    throw new Error("Unexpected import: "+name);
+  });
+  const destination={id:randomUUID(),thread_id:randomUUID(),project_id:"hocker-one",agi_id:"nova",user_id:owner.id,channel:"hocker-one",surface:"nova-chat"};
+  checked(await admin.from("agi_sessions").insert(destination),"seed destination");
+  async function priorFixture(userId,content,created_at,patch={},messagePatch={}) {
+    const sessionId=randomUUID(),id=randomUUID();
+    checked(await admin.from("agi_sessions").insert({
+      id:sessionId,thread_id:randomUUID(),project_id:"hocker-one",agi_id:"nova",user_id:userId,channel:"hocker-one",surface:"nova-chat",
+      meta:{nova_private_preference_refs_v1:{style:id}},...patch
+    }),"seed preference session");
+    checked(await admin.from("agi_messages").insert({id,session_id:sessionId,project_id:"hocker-one",agi_id:"nova",role:"user",content,created_at,...messagePatch}),"seed preference source");
+    return {sessionId,id};
+  }
+  const older=await priorFixture(owner.id,"Prefiero respuestas breves.","2026-01-01T00:00:00Z");
+  const newer=await priorFixture(owner.id,"Prefiero respuestas claras.","2026-01-02T00:00:00Z");
+  await priorFixture(viewer.id,"Prefiero respuestas detalladas.","2026-01-03T00:00:00Z");
+  await priorFixture(owner.id,"Prefiero respuestas detalladas.","2026-01-04T00:00:00Z",{consent_state:"revoked"});
+  await priorFixture(owner.id,"Prefiero respuestas detalladas.","2026-01-05T00:00:00Z",{retention_policy:"ephemeral"});
+  await priorFixture(owner.id,"Prefiero respuestas detalladas.","2026-01-06T00:00:00Z",{surface:"other"});
+  await priorFixture(owner.id,"Prefiero respuestas detalladas.","2026-01-07T00:00:00Z",{status:"archived"});
+  const input={session_id:destination.id,project_id:"hocker-one",user_id:owner.id,kind:"style"};
+  const recall=storeExports.readPriorNovaPrivatePreference;
+  let answer=await recall(input);
+  assert.equal(answer.reply,"Prefieres respuestas claras.");
+  assert.equal(answer.sourceId,newer.id);
+  assert.equal((await recall({...input,user_id:viewer.id})).status,"unverified");
+  assert.equal((await recall({...input,project_id:"other"})).status,"unverified");
+  checked(await admin.from("agi_sessions").update({consent_state:"revoked"}).eq("id",newer.sessionId),"revoke local source");
+  answer=await recall(input);
+  assert.equal(answer.sourceId,older.id);
+  const wrongRole=await priorFixture(owner.id,"Prefiero respuestas detalladas.","2026-01-08T00:00:00Z",{},{role:"assistant"});
+  assert.equal((await recall(input)).status,"unverified");
+  checked(await admin.from("agi_sessions").update({status:"archived"}).eq("id",wrongRole.sessionId),"retire invalid local source");
+  assert.equal((await recall({...input,kind:"address"})).status,"none");
+  checked(await admin.from("agi_sessions").update({consent_state:"revoked"}).eq("id",destination.id),"revoke destination");
+  assert.equal((await recall(input)).status,"unverified");
+  console.log("PASS real PostgREST explicit prior preference: owner isolation, scope, recency, revocation, no provider");
   console.log("ACCEPTANCE_SCOPE=local_actual_auth_postgrest_http_reads_and_authenticated_mobile_ui_with_fixture_schema; PRODUCTION=not_tested");
 } finally {
   child.kill("SIGTERM");

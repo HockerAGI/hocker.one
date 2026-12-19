@@ -44,3 +44,32 @@ export function privatePreferenceReply(context: PrivatePreferenceContext | undef
     sourceId: null,
   };
 }
+
+/** One-shot, explicitly requested read across other eligible private chats.
+ * Never injected into ordinary conversation context or shared memory. */
+export type PriorPreferenceCandidate = {session_id: string; id: string};
+export type PriorPreferenceSource = {session_id: string; id: string; content: string; created_at: string};
+export type PriorPreferenceResult = {reply: string; sourceId: string | null; sourceSessionId: string | null; status: "found" | "none" | "unverified"};
+
+export function priorPreferenceUnavailable(): PriorPreferenceResult {
+  return {reply: "No pude verificar tus preferencias de conversaciones anteriores. No voy a adivinar.", sourceId: null, sourceSessionId: null, status: "unverified"};
+}
+
+/** Every reference must resolve to a matching user source. Never silently skip a
+ * missing or changed source and substitute an older preference. */
+export function selectPriorPreference(kind: PreferenceKind, candidates: readonly PriorPreferenceCandidate[], rows: readonly PriorPreferenceSource[]): PriorPreferenceResult {
+  if (candidates.length !== rows.length || new Set(candidates.map(x => x.id)).size !== candidates.length ||
+      new Set(candidates.map(x => x.session_id)).size !== candidates.length) return priorPreferenceUnavailable();
+  if (candidates.length === 0) return {
+    reply: kind === "style" ? "No encontré una preferencia de respuesta confirmada en tus conversaciones anteriores." : "No encontré una forma de llamarte confirmada en tus conversaciones anteriores.",
+    sourceId: null, sourceSessionId: null, status: "none",
+  };
+  const matches = candidates.map(c => rows.find(r => r.id === c.id && r.session_id === c.session_id));
+  if (matches.some(r => !r || privatePreferenceKind(r.content) !== kind || !Number.isFinite(Date.parse(r.created_at)))) return priorPreferenceUnavailable();
+  const sorted = (matches as PriorPreferenceSource[]).sort((a,b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+  const latest = sorted[0]!;
+  if (sorted[1] && Date.parse(latest.created_at) === Date.parse(sorted[1].created_at)) return priorPreferenceUnavailable();
+  const answer = privatePreferenceReply(preferenceContext({[kind]: latest.id}, [latest]), kind);
+  if (!answer.sourceId) return priorPreferenceUnavailable();
+  return {...answer, sourceSessionId: latest.session_id, status: "found"};
+}

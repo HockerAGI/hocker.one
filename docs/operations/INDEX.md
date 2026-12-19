@@ -39,6 +39,6 @@ Status: **ACTIVE INDEX**
 
 ## Current milestone
 
-Current recovery source: `LAST_KNOWN_STATE.md` (December 18 UTC). PRs #474/#515/#516 and NOVA #84 integrated; real NOVA inference and scoped conversation deployed and verified; private preference persistence verified on #520, recall and restoration acceptance pending. Retain historical 16/16 AGI, 48/48 evaluation and 19/19 read-tool evidence without replay. Do not infer broad autonomy from historical evidence or recorded #306 closure.
+Current recovery source: `LAST_KNOWN_STATE.md` (December 18 UTC). PRs #474/#515/#516 and NOVA #84 integrated; real NOVA inference and scoped conversation deployed and verified; private preference persistence verified on #520; restoration and exact same-chat recall verified live on #521. Prior-chat explicit read candidate is a separate gate; no persistent opt-in yet. Retain historical 16/16 AGI, 48/48 evaluation and 19/19 read-tool evidence without replay. Do not infer broad autonomy from historical evidence or recorded #306 closure.
 
 Older handoffs and closure snapshots remain historical evidence.

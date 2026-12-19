@@ -9,7 +9,7 @@ import {
 } from "@/lib/hocker-agi-operational";
 import { buildAgiInferenceContext } from "@/lib/agi-context-builder";
 import { completeAgi, configuredAgiRoutes } from "@/lib/agi-model-router";
-import { CF_MAX_INPUT_CHARS, fitFreeNovaMessages, novaChatFreeOnlyRequest, novaProjectOverviewRequest, novaPrivatePreferenceRecallRequest } from "@/lib/cloudflare-zero-credit-policy";
+import { CF_MAX_INPUT_CHARS, fitFreeNovaMessages, novaChatFreeOnlyRequest, novaProjectOverviewRequest, novaPrivatePreferenceRecallRequest, novaPrivatePriorPreferenceRecallRequest } from "@/lib/cloudflare-zero-credit-policy";
 import { privatePreferenceKind, privatePreferenceReply } from "@/lib/nova-private-continuity";
 import {
   buildAgiMcpPromptBlock,
@@ -26,6 +26,7 @@ import {
   checkpointNovaPrivatePreference,
   ensureAgiSession,
   loadAgiConversationContext,
+  readPriorNovaPrivatePreference,
   syncAgiTurnToLegacyNova,
 } from "@/lib/agi-session-store";
 import { extractLearningCandidate } from "@/lib/agi-learning-extractor";
@@ -202,11 +203,22 @@ export async function runToolEnabledUnifiedNovaChat(params: {
   // Exact preference questions use the same owner-scoped source resolver as context assembly.
   // No model completion, token usage row, tool execution or shared learning is fabricated.
   const recallKind = freeOnlyChat ? novaPrivatePreferenceRecallRequest(params.message) : null;
-  if (recallKind) {
-    const conversation = await loadAgiConversationContext({session_id: session.session_id, project_id: params.project_id, agi_id: "nova", user_id: params.user_id, limit: 1});
-    const answer = privatePreferenceReply(conversation.private_preference_context, recallKind);
+  const priorRecallKind = freeOnlyChat ? novaPrivatePriorPreferenceRecallRequest(params.message) : null;
+  if (recallKind || priorRecallKind) {
+    const prior = priorRecallKind ? await readPriorNovaPrivatePreference({session_id: session.session_id,
+      project_id: params.project_id, user_id: params.user_id, kind: priorRecallKind}) : null;
+    let answer: {reply: string; sourceId: string | null};
+    if (prior) {
+      answer = prior;
+    } else if (recallKind) {
+      const conversation = await loadAgiConversationContext({session_id: session.session_id, project_id: params.project_id, agi_id: "nova", user_id: params.user_id, limit: 1});
+      answer = privatePreferenceReply(conversation.private_preference_context, recallKind);
+    } else {
+      throw new Error("NOVA_PRIVATE_RECALL_INVALID");
+    }
     const evidence = answer.sourceId ? ["message:" + answer.sourceId] : [];
-    const readMeta = {route: "local-private-preference-read", runtime: "hocker-one-unified",
+    const readMeta = {route: prior ? "local-private-prior-preference-read" : "local-private-preference-read", runtime: "hocker-one-unified",
+      ...(prior ? {private_preference_scope: "explicit_request_only", private_preference_source_session_id: prior.sourceSessionId, private_preference_result: prior.status} : {}),
       scoped_cloudflare_free_only: true, model_requests: 0, verified_execution: false,
       private_preference_source_id: answer.sourceId, context_evidence_refs: evidence,
       owner_gate_only: true};
