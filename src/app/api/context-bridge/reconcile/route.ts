@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { reconcileProjectContinuity } from "@/lib/project-continuity";
 import { getNovaZeroCreditSnapshot } from "@/lib/nova-zero-credit-snapshot";
 import { processVerifiedFailureLearning } from "@/lib/nova-deterministic-learning";
+import { monitorSpecialistResearch } from "@/lib/syntia-specialist-research";
 import { sanitizePublicError } from "@/lib/sanitize-error";
 
 export const dynamic = "force-dynamic";
@@ -48,13 +49,16 @@ export async function GET(req: NextRequest) {
     const learning = processVerifiedFailureLearning()
       .then((summary) => ({ ok: true as const, summary }))
       .catch(() => ({ ok: false as const, reason: "NOVA_LEARNING_TRIAGE_UNAVAILABLE" }));
-    const [result, zeroCreditObservation, learningTriage] = await Promise.all([
-      reconcileProjectContinuity(), observation, learning,
+    const specialistResearch = monitorSpecialistResearch()
+      .catch(() => ({ ok: false as const, reason: "SYNTIA_SPECIALIST_RESEARCH_UNAVAILABLE" }));
+    const [result, zeroCreditObservation, learningTriage, specialistResearchStatus] = await Promise.all([
+      reconcileProjectContinuity(), observation, learning, specialistResearch,
     ]);
     return NextResponse.json({
       ...result,
       zero_credit_observation: zeroCreditObservation,
       learning_triage: learningTriage,
+      specialist_research: specialistResearchStatus,
       trace_id: traceId,
       reconciled: true,
       manifest_activated: false,

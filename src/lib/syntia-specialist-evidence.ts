@@ -1,0 +1,138 @@
+import { createHash } from "node:crypto";
+import { AGI_RESEARCH_GATE_SOURCES, AGI_SPECIALIST_SOURCES, AGI_SPECIALIST_REVIEW_PLAN, AGI_SPECIALIST_REVIEW_VERSION, assessSpecialistResearch } from "./agi-research-gate.ts";
+
+export const SPECIALIST_EVIDENCE_VERSION = "specialist-source-evidence-v1";
+export const SPECIALIST_PROJECT = "hocker-one";
+const DAY = 86_400_000;
+const catalog = new Map([...AGI_RESEARCH_GATE_SOURCES, ...AGI_SPECIALIST_SOURCES].map(source => [source.id, source]));
+type Row = Record<string, unknown>;
+type SourceState = "current" | "stale" | "missing" | "pending" | "rejected" | "unverified";
+type EvidenceRows = { events: Row[]; reviews: Row[]; memories: Row[] };
+const asRow = (value: unknown): Row => value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
+const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
+const time = (value: unknown) => Date.parse(text(value));
+const includes = (value: unknown, key: string) => Array.isArray(value) && value.includes(key);
+const scope = (row: Row) => row.project_id === SPECIALIST_PROJECT;
+const saneTime = (t: number, now: number) => Number.isFinite(t) && t <= now;
+
+function latest(rows: Row[], now: number): Row | undefined {
+  if (!rows.length || rows.some(row => !saneTime(time(row.created_at), now))) return undefined;
+  const max = Math.max(...rows.map(row => time(row.created_at)));
+  const candidates = rows.filter(row => time(row.created_at) === max);
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+function validApproval(row: Row | undefined, eventAt: number, now: number, actor: string): row is Row {
+  if (!row) return false;
+  const note = asRow(row.policy_notes);
+  const at = time(row.created_at);
+  return Boolean(text(row.id)) && row.decision === "approved" && note.gate_actor === actor &&
+    note.version === "12.7H-1" && note.reviewer_role_body_ignored === true &&
+    saneTime(at, now) && at >= eventAt;
+}
+
+function sourceState(agiId: string, sourceId: string, url: string, rows: EvidenceRows, now: number): {state:SourceState;consulted_at:string|null;due_at:string|null} {
+  const result = (state:SourceState, consulted:number|null=null, due:number|null=null) => ({
+    state, consulted_at:consulted===null?null:new Date(consulted).toISOString(),
+    due_at:due===null?null:new Date(due).toISOString(),
+  });
+  // Match the canonical URL, project and target assignment. A newer event must not be hidden by an older approval.
+  const events = rows.events.filter(row => scope(row) && row.official_source === true && row.source_type === "official_source" &&
+    row.source_url === url && includes(row.applies_to_agi_ids, agiId));
+  if (!events.length) return result("missing");
+  const event = latest(events, now);
+  if (!event) return result("unverified");
+  const evidence = asRow(asRow(event.evidence).specialist_research);
+  const consulted = time(evidence.consulted_at);
+  const eventAt = time(event.created_at);
+  const plan = AGI_SPECIALIST_REVIEW_PLAN[agiId];
+  if (!plan) return result("unverified");
+  if (event.status === "pending_review") return result("pending");
+  if (event.status === "rejected" || event.status === "blocked") return result("rejected");
+  if (event.status !== "approved" || !text(event.id) || !text(event.source_hash) ||
+      evidence.version !== SPECIALIST_EVIDENCE_VERSION || evidence.source_id !== sourceId ||
+      !saneTime(consulted, now) || consulted > eventAt || !text(evidence.revision) ||
+      !text(evidence.risk_note) || !text(evidence.provenance) || !text(event.learning_summary)) return result("unverified");
+  const reviews = rows.reviews.filter(row => scope(row) && row.learning_event_id === event.id);
+  // A SYNTIA flag on published memory is not sufficient: the existing publication gate sets it.
+  const syntia = latest(reviews.filter(row => row.reviewer_agi_id === "syntia" && row.reviewer_role === "reviewer"), now);
+  const owner = latest(reviews.filter(row => row.reviewer_agi_id === "nova" && row.reviewer_role === "owner"), now);
+  if (!validApproval(syntia,eventAt,now,"internal") || !validApproval(owner,eventAt,now,"session_owner") ||
+      time(owner.created_at) < time(syntia.created_at) || !saneTime(time(event.reviewed_at),now) ||
+      time(event.reviewed_at) < time(owner.created_at)) return result("unverified",consulted);
+  const exact = rows.memories.filter(row => {
+    const payload = asRow(row.memory_payload);
+    const publishedEvidence=asRow(asRow(payload.evidence).specialist_research);
+    return scope(row) && row.learning_event_id === event.id && row.source_url === url &&
+      row.source_hash === event.source_hash && row.summary === event.learning_summary &&
+      ["version","source_id","consulted_at","revision","risk_note","provenance"].every(key=>publishedEvidence[key]===evidence[key]) && includes(row.target_agi_ids,agiId) &&
+      row.active === true && row.safety_status === "safe" && row.approved_by_syntia === true &&
+      row.approved_by_nova === true && payload.review_id === owner.id &&
+      payload.approved_by_actor === "session_owner" && payload.publication_gate_version === "12.7H-1" &&
+      saneTime(time(row.valid_from),now);
+  });
+  if (exact.length !== 1) return result("unverified",consulted);
+  const expiries = [event.expires_at,exact[0]?.expires_at].filter(v=>v!==null&&v!==undefined).map(time);
+  if (expiries.some(v=>!Number.isFinite(v))) return result("unverified",consulted);
+  const due = Math.min(consulted+plan.maximum_age_days*DAY,...expiries);
+  const evaluated = assessSpecialistResearch(agiId,[{
+    source_id:sourceId,source_url:url,reviewed_at:new Date(consulted).toISOString(),
+    revision:text(evidence.revision),source_summary:text(event.learning_summary),
+    risk_note:text(evidence.risk_note),review_reference:text(owner.id),decision:"approved",
+  }],now).sources.find(source=>source.source_id===sourceId);
+  return result(now>=due || evaluated?.state==="stale"?"stale":evaluated?.state==="current"?"current":"unverified",consulted,due);
+}
+export function buildSpecialistStatus(rows: EvidenceRows, now=Date.now()) {
+  if (!Number.isFinite(now)) throw Error("SPECIALIST_TIME_INVALID");
+  const counts:Record<SourceState,number>={current:0,stale:0,missing:0,pending:0,rejected:0,unverified:0};
+  const specialists=Object.entries(AGI_SPECIALIST_REVIEW_PLAN).map(([agi_id,plan])=>{
+    const sources=plan.sources.map(source_id=>{
+      const source=catalog.get(source_id);
+      if (!source) throw Error("SPECIALIST_SOURCE_INVALID");
+      const status=sourceState(agi_id,source_id,source.url,rows,now);
+      counts[status.state]+=1;
+      return {source_id,title:source.title,url:source.url,...status};
+    });
+    return {agi_id,focus:plan.focus,maximum_age_days:plan.maximum_age_days,sources,review_complete:sources.every(source=>source.state==="current")};
+  });
+  return {ok:true as const,project_id:SPECIALIST_PROJECT,version:AGI_SPECIALIST_REVIEW_VERSION,checked_at:new Date(now).toISOString(),
+    counts,specialists,complete_specialists:specialists.filter(x=>x.review_complete).length,
+    attention_required:specialists.some(x=>!x.review_complete),authorizes_actions:false as const,certifies_expertise:false as const};
+}
+
+// Human/operator-assisted research consulted on Dec 20 2026 (Tijuana).
+// These are concise paraphrased notes, NOT downloaded document hashes, SYNTIA reviews, or approved memory.
+const consulted_at="2026-12-20T18:36:06.000Z";
+const curated = [
+ {source_id:"sre-monitoring",revision:"The Site Reliability Workbook, chapter 4 (Monitoring)",summary:"Instrumentar cada dependencia con códigos de respuesta, duración y tamaño de las solicitudes/respuestas ayuda a separar fallos de proveedores y del servicio local. Usar indicadores de tráfico, errores, latencia y saturación.",risk_note:"Una muestra puntual no demuestra disponibilidad histórica; no ampliar permisos ni instrumentar datos sensibles."},
+ {source_id:"cloudflare-observability",revision:"Workers Logs, actualización indicada 2026-12-16",summary:"Workers Logs permite recopilar y analizar registros de ejecución, mensajes de aplicación, errores y excepciones. El muestreo puede reducir la proporción de ejecuciones registradas.",risk_note:"Ausencia de registros no prueba ausencia de errores; revisar muestreo, retención y privacidad antes de concluir salud."},
+ {source_id:"nist-ai-rmf-genai",revision:"NIST AI 600-1, julio 2024, MS-2.3 y MS-2.5",summary:"Evaluar las capacidades declaradas de un sistema generativo mediante métodos empíricos y comunicar las pruebas antes de desplegarlo. Evitar extrapolar resultados aislados a toda la capacidad del modelo.",risk_note:"Una evaluación estrecha no certifica superioridad mundial. El marco no sustituye pruebas reales ni aprobación de cambios."},
+ {source_id:"nist-privacy-framework",revision:"Privacy Framework, página de PF 1.1 consultada 2026-12-20",summary:"El marco voluntario de NIST ayuda a identificar y administrar riesgos a la privacidad mientras se desarrollan productos y servicios. Revisar el impacto sobre las personas, no solo sobre la organización.",risk_note:"No es una autorización para seguimiento, divulgación de datos, vigilancia o tratamiento de información personal; aplicar normativa y consentimiento vigentes."},
+ {source_id:"owasp-asvs",revision:"ASVS 5.0.0, publicación 2025-05-30",summary:"ASVS define requisitos verificables de seguridad para aplicaciones web y servicios. Referenciar la versión y los identificadores de requisitos al documentar pruebas para evitar ambigüedad entre versiones.",risk_note:"Usarlo como guía de evaluación, no como afirmación de cumplimiento o permiso para probar sistemas ajenos."},
+ {source_id:"wcag-22",revision:"W3C Recommendation 2024-12-12, criterio 2.4.11 AA",summary:"Cuando un componente recibe el foco de teclado, no debe quedar totalmente oculto por contenido creado por el autor. Comprobar navegación por teclado y capas de interfaz." ,risk_note:"Una prueba aislada no acredita conformidad WCAG completa; validar el recorrido y necesidades de usuarios reales."},
+ {source_id:"who-gambling-harms",revision:"WHO Gambling fact sheet, consultada 2026-12-20",summary:"La OMS describe perjuicios financieros, familiares y sociales relacionados con el juego y señala que su comercialización puede normalizarlo. Priorizar prevención de daño y recursos de ayuda.",risk_note:"No utilizar esta información para facilitar apuestas, predecir ganancias ni autorizar servicios regulados."},
+] as const;
+export function buildCuratedProposals(now=Date.now()) {
+  if (!Number.isFinite(now) || time(consulted_at)>now) return [];
+  return curated.map(note=>{
+    const source=catalog.get(note.source_id);
+    if(!source)throw Error("SPECIALIST_SOURCE_INVALID");
+    const targets=Object.entries(AGI_SPECIALIST_REVIEW_PLAN).filter(([,plan])=>plan.sources.includes(note.source_id));
+    const expires_at=new Date(time(consulted_at)+Math.min(...targets.map(([,plan])=>plan.maximum_age_days))*DAY).toISOString();
+    const fingerprint=createHash("sha256").update(JSON.stringify([SPECIALIST_EVIDENCE_VERSION,source.url,consulted_at,note])).digest("hex");
+    return {
+      project_id:SPECIALIST_PROJECT,source_agi_id:"syntia",learning_title:"Fuente oficial para revisión: "+source.title,
+      learning_summary:note.summary,learning_category:"specialist_research",update_type:"policy_update",
+      source_type:"official_source",source_name:source.authority,source_url:source.url,official_source:true,
+      source_hash:fingerprint,canonical_memory_key:"specialist.research."+note.source_id+".2026-12-20",
+      applies_to_agi_ids:targets.map(([agi])=>agi),suggested_targets:targets.map(([agi])=>agi),
+      risk_level:"medium",action_scope:"recommendation",confidence_score:3,freshness_score:5,
+      valid_from:consulted_at,expires_at,requires_owner_approval:true,prevents_error:false,
+      retention_tier:"warm",submitted_by:"operator-assisted-specialist-research-v1",
+      evidence:{specialist_research:{version:SPECIALIST_EVIDENCE_VERSION,source_id:note.source_id,consulted_at,
+        revision:note.revision,risk_note:note.risk_note,provenance:"operator_assisted_primary_source_review",approved:false}},
+    };
+  });
+}
+export function pickUnseenProposals(proposals:ReturnType<typeof buildCuratedProposals>,seen:ReadonlySet<string>,limit:number,now:number){
+  return proposals.filter(x=>!seen.has(x.source_hash)&&time(x.expires_at)>now).slice(0,Math.max(0,Math.min(limit,3)));
+}
