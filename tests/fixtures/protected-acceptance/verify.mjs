@@ -132,7 +132,7 @@ const action={id:randomUUID(),project_id:"hocker-one",agi_id:"nova",tool_key:"gi
 checked(await admin.from("agi_action_queue").insert(action),"seed local action");
 const snapshot=async()=>checked(await admin.from("agi_action_queue").select("status,updated_at,approved_at,executed_at").eq("id",action.id).single(),"action state");
 const before=await snapshot();
-const fixtureResearch={id:randomUUID(),project_id:"hocker-one",source_type:"official_source",official_source:true,source_url:"https://sre.google/workbook/monitoring/",applies_to_agi_ids:["hostia"],status:"pending_review",learning_title:"Local fixture only",learning_summary:"Local source fixture",evidence:{}};
+const fixtureResearch={id:randomUUID(),project_id:"hocker-one",source_type:"official_source",official_source:true,source_url:"https://sre.google/workbook/monitoring/",applies_to_agi_ids:["hostia"],status:"pending_review",source_agi_id:"syntia",learning_category:"specialist_research",source_hash:"a".repeat(64),expires_at:new Date(Date.now()+5*86400000).toISOString(),learning_title:"Local fixture only",learning_summary:"Local source fixture",evidence:{specialist_research:{version:"specialist-source-evidence-v1",source_id:"sre-monitoring",consulted_at:new Date(Date.now()-60000).toISOString(),revision:"Local fixture",risk_note:"Local fixture only",provenance:"local_test"}}};
 checked(await admin.from("agi_learning_events").insert([fixtureResearch,{...fixtureResearch,id:randomUUID(),project_id:"fixture-other",applies_to_agi_ids:["nova"]}]),"seed local pending source and foreign scope");
 
 for(const tableName of ["agi_sessions","agi_messages","agi_action_queue"]) {
@@ -159,7 +159,7 @@ async function get(path,identity,expected,label) {
 const researchPath="/api/agi/runtime/memory/review?project_id=hocker-one";
 async function queueResearch(identity,expected,origin="http://127.0.0.1:3000"){
   const headers={"content-type":"application/json",Origin:origin,...(identity?{Cookie:identity.cookie()}:{})};
-  const res=await fetch("http://127.0.0.1:3000/api/agi/runtime/memory/review",{method:"POST",headers,body:JSON.stringify({project_id:"hocker-one",action:"queue_specialist_research"}),redirect:"manual",signal:AbortSignal.timeout(90000)});
+  const res=await fetch("http://127.0.0.1:3000/api/agi/runtime/memory/review",{method:"POST",headers,body:JSON.stringify({project_id:"hocker-one",action:"queue_specialist_research",confirm:true}),redirect:"manual",signal:AbortSignal.timeout(90000)});
   assert.equal(res.status,expected,"specialist intake authorization");
   return res.json();
 }
@@ -228,6 +228,10 @@ try {
   assert.equal(wrongOrigin.reason,"origin_not_allowed");
   const disabled=await queueResearch(owner,409);
   assert.equal(disabled.reason,"intake_disabled");
+  const noSyntia=await fetch("http://127.0.0.1:3000/api/agi/runtime/memory/review",{method:"POST",headers:{"content-type":"application/json",Cookie:owner.cookie()},body:JSON.stringify({project_id:"hocker-one",action:"decision",learning_event_id:fixtureResearch.id,decision:"approved",publish_to_memory:true}),redirect:"manual",signal:AbortSignal.timeout(90000)});
+  assert.equal(noSyntia.status,409,"Owner cannot publish specialist source before SYNTIA approval");
+  assert.equal((await noSyntia.json()).reason,"specialist_syntia_review_required");
+
   assert.equal(checked(await admin.from("agi_learning_events").select("id").eq("project_id","hocker-one"),"verify no source write").length,1);
   console.log("PASS authenticated source intake remains disabled outside production and denies foreign origin");
 

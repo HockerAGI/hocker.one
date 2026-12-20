@@ -16,22 +16,22 @@ export async function readSpecialistResearchStatus(projectId= SPECIALIST_PROJECT
   if(projectId!==SPECIALIST_PROJECT)return unavailable("unsupported_project");
   try{
     const db=createAdminSupabase();
-    const {data:events,error}=await db.from("agi_learning_events")
-      .select("id,project_id,source_type,source_url,official_source,source_hash,applies_to_agi_ids,status,created_at,reviewed_at,expires_at,evidence,learning_summary")
+    const {data:events,error,count}=await db.from("agi_learning_events")
+      .select("id,project_id,source_type,source_url,official_source,source_hash,applies_to_agi_ids,status,created_at,reviewed_at,expires_at,evidence,learning_summary,learning_category",{count:"exact"})
       .eq("project_id",SPECIALIST_PROJECT).eq("official_source",true).limit(EVENT_CAP+1);
-    if(error||!events||events.length>EVENT_CAP)return unavailable("unavailable");
+    if(error||!events||count!==events.length||events.length>EVENT_CAP)return unavailable("unavailable");
     const ids=events.map(row=>row.id);
     if(ids.some(id=>typeof id!=="string"))return unavailable("unavailable");
     const reviews:Row[]=[],memories:Row[]=[];
     for(let i=0;i<ids.length;i+=40){
       const group=ids.slice(i,i+40);
       const [r,m]=await Promise.all([
-        db.from("agi_learning_reviews").select("id,project_id,learning_event_id,reviewer_agi_id,reviewer_role,decision,created_at,policy_notes")
+        db.from("agi_learning_reviews").select("id,project_id,learning_event_id,reviewer_agi_id,reviewer_role,decision,created_at,policy_notes",{count:"exact"})
           .eq("project_id",SPECIALIST_PROJECT).in("learning_event_id",group).limit(RELATED_CAP+1),
-        db.from("agi_memory_mirror").select("id,project_id,learning_event_id,source_url,source_hash,summary,target_agi_ids,active,safety_status,approved_by_nova,approved_by_syntia,valid_from,expires_at,memory_payload")
+        db.from("agi_memory_mirror").select("id,project_id,learning_event_id,source_url,source_hash,summary,target_agi_ids,active,safety_status,approved_by_nova,approved_by_syntia,valid_from,expires_at,memory_payload",{count:"exact"})
           .eq("project_id",SPECIALIST_PROJECT).in("learning_event_id",group).limit(RELATED_CAP+1),
       ]);
-      if(r.error||m.error||!r.data||!m.data||r.data.length>RELATED_CAP||m.data.length>RELATED_CAP)return unavailable("unavailable");
+      if(r.error||m.error||!r.data||!m.data||r.count!==r.data.length||m.count!==m.data.length||r.data.length>RELATED_CAP||m.data.length>RELATED_CAP)return unavailable("unavailable");
       reviews.push(...r.data);memories.push(...m.data);
     }
     return buildSpecialistStatus({events,reviews,memories});
@@ -50,13 +50,14 @@ export async function queueCuratedSpecialistResearch(projectId= SPECIALIST_PROJE
   if(!proposals.length)return {ok:true,proposed:0,remaining:0,...scope};
   const db=createAdminSupabase();
   const hashes=proposals.map(p=>p.source_hash),keys=proposals.map(p=>p.canonical_memory_key);
+  const matchFixedSources=`source_hash.in.(${hashes.join(",")}),canonical_memory_key.in.(${keys.join(",")})`;
   const [events,memories]=await Promise.all([
-    db.from("agi_learning_events").select("source_hash,canonical_memory_key").eq("project_id",SPECIALIST_PROJECT)
-      .in("canonical_memory_key",keys).limit(100),
-    db.from("agi_memory_mirror").select("source_hash,canonical_memory_key").eq("project_id",SPECIALIST_PROJECT)
-      .in("source_hash",hashes).limit(100),
+    db.from("agi_learning_events").select("source_hash,canonical_memory_key",{count:"exact"}).eq("project_id",SPECIALIST_PROJECT)
+      .or(matchFixedSources).limit(100),
+    db.from("agi_memory_mirror").select("source_hash,canonical_memory_key",{count:"exact"}).eq("project_id",SPECIALIST_PROJECT)
+      .or(matchFixedSources).limit(100),
   ]);
-  if(events.error||memories.error||!events.data||!memories.data||events.data.length>=100||memories.data.length>=100)
+  if(events.error||memories.error||!events.data||!memories.data||events.count!==events.data.length||memories.count!==memories.data.length||events.data.length>=100||memories.data.length>=100)
     return {ok:false,reason:"deduplication_unavailable",proposed:0,...scope};
   const seen=new Set<string>();
   for(const row of [...events.data,...memories.data]){
@@ -65,7 +66,8 @@ export async function queueCuratedSpecialistResearch(projectId= SPECIALIST_PROJE
   const selected=pickUnseenProposals(proposals,seen,3,now);
   let proposed=0,blocked=0,deduplicated=0;
   for(const item of selected){
-    const result=await submitSyntiaMemoryProposal(item,randomUUID());
+    const {proposal_id,...draft}=item;
+    const result=await submitSyntiaMemoryProposal(draft,randomUUID(),{fixedLearningEventId:proposal_id});
     if(result.ok===true&&result.status==="pending_review"&&!("deduplicated" in result&&result.deduplicated))proposed++;
     else if("deduplicated" in result&&result.deduplicated)deduplicated++;
     else blocked++;

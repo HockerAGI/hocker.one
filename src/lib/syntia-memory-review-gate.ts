@@ -18,6 +18,8 @@ import {
   upsertErrorPattern,
 } from "@/lib/hocker-memory-mirror";
 
+import { specialistProposalDigest, hasSpecialistSyntiaApproval } from "@/lib/syntia-specialist-evidence";
+
 export const SYNTIA_MEMORY_REVIEW_GATE_VERSION = "12.7H-1";
 
 type MemoryReviewInput = Record<string, unknown>;
@@ -173,7 +175,7 @@ export async function decideSyntiaMemoryReview(
 
   const { data: learning, error: learningError } = await db
     .from("agi_learning_events")
-    .select(learningSelect)
+    .select(learningSelect+",official_source,reviewed_at")
     .eq("project_id", projectId)
     .eq("id", learningEventId)
     .maybeSingle();
@@ -188,6 +190,29 @@ export async function decideSyntiaMemoryReview(
       error: learningError?.message ?? null,
       published: false,
     };
+  }
+
+  // The specialist path deliberately keeps a separate, durable SYNTIA review
+  // before Owner AAL2 publication; owner publication alone cannot impersonate it.
+  const specialist=learning.learning_category==="specialist_research";
+  let specialistDigest:string|null=null;
+  if(specialist&&decision==="approved"){
+    const now=Date.now();
+    specialistDigest=specialistProposalDigest(learning,now);
+    if(!specialistDigest||Date.parse(String(learning.expires_at))<=now||learning.status!=="pending_review")
+      return {ok:false,http_status:409,trace_id:traceId,reason:"specialist_source_proposal_invalid_or_expired",published:false};
+    if(actor!=="internal"&&!(actor==="session_owner"&&publishToMemory))
+      return {ok:false,http_status:403,trace_id:traceId,reason:"specialist_review_requires_syntia_or_owner_publication",published:false};
+    if(publishToMemory){
+      const {data:previous,error}=await db.from("agi_learning_reviews")
+        .select("id,project_id,learning_event_id,reviewer_agi_id,reviewer_role,decision,created_at,policy_notes")
+        .eq("project_id",projectId).eq("learning_event_id",learningEventId).eq("reviewer_agi_id","syntia")
+        .eq("reviewer_role","reviewer").order("created_at",{ascending:false}).limit(2);
+      if(error||!previous||!hasSpecialistSyntiaApproval(learning,previous,now))
+        return {ok:false,http_status:409,trace_id:traceId,reason:"specialist_syntia_review_required",published:false};
+      if(input.safety_status!==undefined&&input.safety_status!=="safe")
+        return {ok:false,http_status:409,trace_id:traceId,reason:"specialist_publication_must_be_safe",published:false};
+    }
   }
 
   const reviewerRole = isOwnerActor(actor) ? "owner" : "reviewer";
@@ -210,6 +235,7 @@ export async function decideSyntiaMemoryReview(
         gate_actor: actor,
         reviewer_role_body_ignored: true,
         version: SYNTIA_MEMORY_REVIEW_GATE_VERSION,
+        ...(specialist?{specialist_research_digest:specialistDigest}:{}),
       },
     })
     .select("id")
@@ -232,7 +258,7 @@ export async function decideSyntiaMemoryReview(
   const feedErrors: string[] = [];
 
   if (decision === "approved" && publishToMemory && isOwnerActor(actor)) {
-    const targetAgiIds = agiArray(
+    const targetAgiIds = specialist ? agiArray(learning.applies_to_agi_ids) : agiArray(
       input.target_agi_ids,
       agiArray(learning.applies_to_agi_ids, agiArray(learning.suggested_targets, [learning.source_agi_id])),
     );
@@ -281,7 +307,7 @@ export async function decideSyntiaMemoryReview(
           source_agi_id: learning.source_agi_id,
           source_agi_name: learning.source_agi_name,
           target_agi_ids: targetAgiIds,
-          target_modules: stringArray(input.target_modules),
+          target_modules: specialist ? [] : stringArray(input.target_modules),
           memory_payload: {
             evidence: learning.evidence || {},
             review_id: review?.id,
@@ -434,7 +460,8 @@ export async function decideSyntiaMemoryReview(
     }
   }
 
-  const nextStatus = statusFromDecision(decision, learning.status, Boolean(memoryMirrorId));
+  const nextStatus = specialist&&actor==="internal"&&decision==="approved"&&!publishToMemory
+    ? "pending_review" : statusFromDecision(decision, learning.status, Boolean(memoryMirrorId));
 
   await db
     .from("agi_learning_events")

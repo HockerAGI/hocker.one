@@ -21,19 +21,44 @@ function latest(rows: Row[], now: number): Row | undefined {
   const candidates = rows.filter(row => time(row.created_at) === max);
   return candidates.length === 1 ? candidates[0] : undefined;
 }
-function validApproval(row: Row | undefined, eventAt: number, now: number, actor: string): row is Row {
+export function specialistProposalDigest(event:Row,now=Date.now()):string|null{
+  const evidence=asRow(asRow(event.evidence).specialist_research);
+  const source=catalog.get(text(evidence.source_id));
+  const consulted=time(evidence.consulted_at),expires=time(event.expires_at),created=time(event.created_at);
+  const targets=event.applies_to_agi_ids;
+  if(!scope(event)||event.learning_category!=="specialist_research"||event.source_type!=="official_source"||event.official_source!==true||
+    !source||event.source_url!==source.url||evidence.version!==SPECIALIST_EVIDENCE_VERSION||
+    !saneTime(consulted,now)||!saneTime(created,now)||consulted>created||!Number.isFinite(expires)||expires<=consulted||
+    !/^[a-f0-9]{64}$/.test(text(event.source_hash))||!text(evidence.revision)||!text(evidence.risk_note)||
+    !text(evidence.provenance)||!text(event.learning_summary)||!Array.isArray(targets)||!targets.length||
+    new Set(targets).size!==targets.length||targets.some(agi=>typeof agi!=="string"||
+      !Object.prototype.hasOwnProperty.call(AGI_SPECIALIST_REVIEW_PLAN,agi)||!AGI_SPECIALIST_REVIEW_PLAN[agi]?.sources.includes(source.id)))return null;
+  const maximumExpiry=consulted+Math.min(...targets.map(agi=>AGI_SPECIALIST_REVIEW_PLAN[String(agi)]!.maximum_age_days))*DAY;
+  if(expires>maximumExpiry)return null;
+  return createHash("sha256").update(JSON.stringify([SPECIALIST_EVIDENCE_VERSION,source.id,source.url,consulted,expires,
+    text(evidence.revision),text(evidence.risk_note),text(evidence.provenance),text(event.learning_summary),text(event.source_hash),[...targets].sort()])).digest("hex");
+}
+
+function validApproval(row: Row | undefined, eventAt: number, now: number, actor: string, digest:string): row is Row {
   if (!row) return false;
   const note = asRow(row.policy_notes);
   const at = time(row.created_at);
   return Boolean(text(row.id)) && row.decision === "approved" && note.gate_actor === actor &&
-    note.version === "12.7H-1" && note.reviewer_role_body_ignored === true &&
+    note.version === "12.7H-1" && note.reviewer_role_body_ignored === true && note.specialist_research_digest===digest &&
     saneTime(at, now) && at >= eventAt;
 }
 
-function sourceState(agiId: string, sourceId: string, url: string, rows: EvidenceRows, now: number): {state:SourceState;consulted_at:string|null;due_at:string|null} {
-  const result = (state:SourceState, consulted:number|null=null, due:number|null=null) => ({
+export function hasSpecialistSyntiaApproval(event:Row,reviews:Row[],now=Date.now()){
+  const digest=specialistProposalDigest(event,now);
+  if(!digest || time(event.expires_at)<=now)return false;
+  const syntia=latest(reviews.filter(row=>scope(row)&&row.learning_event_id===event.id&&row.reviewer_agi_id==="syntia"&&row.reviewer_role==="reviewer"),now);
+  return validApproval(syntia,time(event.created_at),now,"internal",digest);
+}
+
+function sourceState(agiId: string, sourceId: string, url: string, rows: EvidenceRows, now: number): {state:SourceState;consulted_at:string|null;due_at:string|null;ready_for_owner:boolean} {
+  const result = (state:SourceState, consulted:number|null=null, due:number|null=null,ready_for_owner=false) => ({
     state, consulted_at:consulted===null?null:new Date(consulted).toISOString(),
-    due_at:due===null?null:new Date(due).toISOString(),
+    due_at:due===null?null:new Date(due).toISOString(),ready_for_owner,
   });
   // Match the canonical URL, project and target assignment. A newer event must not be hidden by an older approval.
   const events = rows.events.filter(row => scope(row) && row.official_source === true && row.source_type === "official_source" &&
@@ -46,17 +71,19 @@ function sourceState(agiId: string, sourceId: string, url: string, rows: Evidenc
   const eventAt = time(event.created_at);
   const plan = AGI_SPECIALIST_REVIEW_PLAN[agiId];
   if (!plan) return result("unverified");
-  if (event.status === "pending_review") return result("pending");
+  if (event.status === "pending_review") return result("pending",null,null,hasSpecialistSyntiaApproval(event,rows.reviews,now));
   if (event.status === "rejected" || event.status === "blocked") return result("rejected");
   if (event.status !== "approved" || !text(event.id) || !text(event.source_hash) ||
       evidence.version !== SPECIALIST_EVIDENCE_VERSION || evidence.source_id !== sourceId ||
       !saneTime(consulted, now) || consulted > eventAt || !text(evidence.revision) ||
       !text(evidence.risk_note) || !text(evidence.provenance) || !text(event.learning_summary)) return result("unverified");
+  const digest=specialistProposalDigest(event,now);
+  if(!digest)return result("unverified",consulted);
   const reviews = rows.reviews.filter(row => scope(row) && row.learning_event_id === event.id);
   // A SYNTIA flag on published memory is not sufficient: the existing publication gate sets it.
   const syntia = latest(reviews.filter(row => row.reviewer_agi_id === "syntia" && row.reviewer_role === "reviewer"), now);
   const owner = latest(reviews.filter(row => row.reviewer_agi_id === "nova" && row.reviewer_role === "owner"), now);
-  if (!validApproval(syntia,eventAt,now,"internal") || !validApproval(owner,eventAt,now,"session_owner") ||
+  if (!validApproval(syntia,eventAt,now,"internal",digest) || !validApproval(owner,eventAt,now,"session_owner",digest) ||
       time(owner.created_at) < time(syntia.created_at) || !saneTime(time(event.reviewed_at),now) ||
       time(event.reviewed_at) < time(owner.created_at)) return result("unverified",consulted);
   const exact = rows.memories.filter(row => {
@@ -123,6 +150,7 @@ export function buildCuratedProposals(now=Date.now()) {
       project_id:SPECIALIST_PROJECT,source_agi_id:"syntia",learning_title:"Fuente oficial para revisión: "+source.title,
       learning_summary:note.summary,learning_category:"specialist_research",update_type:"policy_update",
       source_type:"official_source",source_name:source.authority,source_url:source.url,official_source:true,
+      proposal_id:`${fingerprint.slice(0,8)}-${fingerprint.slice(8,12)}-5${fingerprint.slice(13,16)}-8${fingerprint.slice(17,20)}-${fingerprint.slice(20,32)}`,
       source_hash:fingerprint,canonical_memory_key:"specialist.research."+note.source_id+".2026-12-20",
       applies_to_agi_ids:targets.map(([agi])=>agi),suggested_targets:targets.map(([agi])=>agi),
       risk_level:"medium",action_scope:"recommendation",confidence_score:3,freshness_score:5,

@@ -49,7 +49,15 @@ export async function POST(req: Request) {
 
     if (action === "queue_specialist_research") {
       // Same verified Owner AAL2 boundary. The server chooses the fixed curated inputs.
-      if (req.headers.get("origin") !== new URL(req.url).origin) return json({ok:false,reason:"origin_not_allowed"},403);
+      const origin=req.headers.get("origin"),host=req.headers.get("host");
+      let sameOrigin=false;
+      try{
+        const parsed=origin?new URL(origin):null;
+        sameOrigin=Boolean(parsed&&host&&parsed.host===host&&parsed.origin===origin&&
+          (parsed.protocol==="https:"||(process.env.VERCEL_ENV!=="production"&&parsed.protocol==="http:")));
+      }catch{sameOrigin=false;}
+      if(!sameOrigin)return json({ok:false,reason:"origin_not_allowed"},403);
+      if(input.confirm!==true)return json({ok:false,reason:"confirmation_required"},400);
       const result = await queueCuratedSpecialistResearch(projectId);
       return json(result, result.ok ? 200 : 409);
     }

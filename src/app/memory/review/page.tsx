@@ -133,7 +133,7 @@ export default async function MemoryReviewPage() {
                       {specialist.sources.map(source=>(
                         <li key={source.source_id} className="flex flex-wrap justify-between gap-2">
                           <a className="break-words text-sky-200 underline" href={source.url} target="_blank" rel="noreferrer">{source.title}</a>
-                          <span className={source.state==="current"?"text-emerald-200":"text-amber-200"}>{({current:"Vigente",stale:"Vencida",missing:"Sin evidencia",pending:"Pendiente",rejected:"Rechazada",unverified:"Sin verificar"})[source.state]}{source.due_at ? " · vence "+source.due_at.slice(0,10)+" UTC":""}</span>
+                          <span className={source.state==="current"?"text-emerald-200":"text-amber-200"}>{({current:"Vigente",stale:"Vencida",missing:"Sin evidencia",pending:"Pendiente",rejected:"Rechazada",unverified:"Sin verificar"})[source.state]}{source.ready_for_owner?" · lista para decisión del propietario":""}{source.due_at ? " · vence "+source.due_at.slice(0,10)+" UTC":""}</span>
                         </li>
                       ))}
                     </ul>

@@ -281,7 +281,9 @@ export async function buildSyntiaMemoryProposalPreflight(input: MemoryGateInput)
   };
 }
 
-export async function submitSyntiaMemoryProposal(input: MemoryGateInput, traceId: string) {
+export async function submitSyntiaMemoryProposal(input: MemoryGateInput, traceId: string, serverOptions?: {fixedLearningEventId:string}) {
+  // The optional ID is supplied only by an internal server caller, never by request data.
+  if(serverOptions&&!/^[a-f0-9]{8}-[a-f0-9]{4}-5[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(serverOptions.fixedLearningEventId))throw Error("MEMORY_PROPOSAL_ID_INVALID");
   const preflight = await buildSyntiaMemoryProposalPreflight(input);
 
   if (!preflight.can_submit) {
@@ -313,6 +315,7 @@ export async function submitSyntiaMemoryProposal(input: MemoryGateInput, traceId
   const { data, error } = await db
     .from("agi_learning_events")
     .insert({
+      ...(serverOptions?{id:serverOptions.fixedLearningEventId}:{}),
       project_id: draft.project_id,
       source_agi_id: draft.source_agi_id,
       source_agi_name: draft.source_agi_name,

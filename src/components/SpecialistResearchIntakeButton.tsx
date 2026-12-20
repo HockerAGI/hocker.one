@@ -12,7 +12,7 @@ export default function SpecialistResearchIntakeButton(){
     try{
       const response=await fetch("/api/agi/runtime/memory/review",{
         method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},
-        body:JSON.stringify({project_id:"hocker-one",action:"queue_specialist_research"}),
+        body:JSON.stringify({project_id:"hocker-one",action:"queue_specialist_research",confirm:true}),
       });
       const result=await response.json();
       if(response.ok&&result.ok===true){
