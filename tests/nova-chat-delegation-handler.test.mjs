@@ -14,12 +14,15 @@ globalThis.testDep={
     if(mode==="replay")throw new Error("FREE_DELEGATION_ALREADY_STARTED");
     if(mode==="failure")throw new Error("FREE_DELEGATION_COMPLETION_UNVERIFIED");
     if(mode==="not-recoverable")throw new Error("FREE_DELEGATION_RECOVERY_NOT_ELIGIBLE");
-    if(mode==="inspection"||mode==="partial")assert.equal(ref.kind,"inspection");else if(mode==="recovery")assert.equal(ref.kind,"inspection_recovery");else assert.equal(ref.kind,undefined);
-    const observations = [
+    if(mode==="inspection"||mode==="partial")assert.equal(ref.kind,"inspection");else if(mode==="recovery")assert.equal(ref.kind,"inspection_recovery");else if(mode==="infra"||mode==="infra-partial")assert.equal(ref.kind,"infrastructure");else assert.equal(ref.kind,undefined);
+    const observations = (mode==="infra"||mode==="infra-partial") ? [
+      {tool_key:"vercel",scope:"hostia_vercel_production_alias",summary:{production_alias:"hockerone.vercel.app",deployment_state:"READY"}},
+      {tool_key:"cloudflare",scope:"hostia_cloudflare_workers_ai_catalog",summary:{model_listed:true,model:"@cf/zai-org/glm-4.7-flash"}}
+    ] : [
       {tool_key:"github",summary:{repo_found:true,default_branch:"main",pushed_at:"2026-12-19T12:00:00Z"}},
       {tool_key:"supabase",summary:{profile_found:true,actions_guarded:true,status:"active"}}
     ];
-    return {parent:{run_id:"parent",result_hash:"p",summary:"Propuesta. FIN_DELEGACION"},child:{run_id:"child",result_hash:"c",summary:"Revisión. FIN_DELEGACION",...((mode==="inspection"||mode==="recovery")?{observations}:mode==="partial"?{observations:observations.slice(0,1)}:{})}};
+    return {parent:{run_id:"parent",result_hash:"p",summary:"Propuesta. FIN_DELEGACION"},child:{run_id:"child",result_hash:"c",summary:"Revisión. FIN_DELEGACION",...((mode==="inspection"||mode==="recovery"||mode==="infra")?{observations}:(mode==="partial"||mode==="infra-partial")?{observations:observations.slice(0,1)}:{})}};
   }
 };
 const mock = names => "data:text/javascript,"+encodeURIComponent(names.map(n=>"export const "+n+"=globalThis.testDep."+n+";").join("\n"));
@@ -68,4 +71,15 @@ test("new recovery consent is isolated, still requires owner and no material act
  calls=[];mode="not-recoverable";let result=await chatDelegationResponse(request(),recover);assert.equal(result.status,409);assert.match(result.body.error,/recuperarse de forma segura/);
  calls=[];mode="recovery";result=await chatDelegationResponse(request(),recover);assert.equal(result.status,200);assert.equal(result.body.meta.route,"free-chat-nova-hostia-inspection-recovery");assert.equal(result.body.meta.tools_executed,2);assert.equal(result.body.meta.external_writes_executed,false);
  calls=[];result=await chatDelegationResponse(request(),{...recover,allow_actions:true});assert.equal(result.status,400);assert.deepEqual(calls,[]);
+});
+
+test("infrastructure handler distinguishes the two facts, partial failure and permission",async()=>{
+ const infra={...input,message:"Confirmo que HOSTIA consulte Vercel y Cloudflare en solo lectura."};
+ calls=[];mode="infra-partial";let result=await chatDelegationResponse(request(),infra);
+ assert.equal(result.status,503);assert.deepEqual(calls,["auth","session","user","run"]);
+ calls=[];mode="infra";result=await chatDelegationResponse(request(),infra);
+ assert.equal(result.status,200);assert.equal(result.body.meta.route,"free-chat-nova-hostia-infrastructure");
+ assert.equal(result.body.meta.tools_executed,2);assert.equal(result.body.meta.external_writes_executed,false);
+ assert.match(result.body.reply,/estado: READY/);assert.match(result.body.reply,/No se comprobaron el tiempo de actividad/);
+ calls=[];result=await chatDelegationResponse(request(),{...infra,allow_actions:true});assert.equal(result.status,400);assert.deepEqual(calls,[]);
 });

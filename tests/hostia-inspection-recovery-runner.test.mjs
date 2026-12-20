@@ -38,12 +38,14 @@ globalThis.recoveryDeps={
   createAdminSupabase:()=>sb,assertAgiBacklogReviewed:async()=>{},AGI_QUEUE_BLOCKING_STATUSES:["pending","approved","executing"],cloudflareFreePilotConfigured:()=>true,CF_FREE_MODEL:model,
   cloudflareWorkersAiProvider:{complete:async input=>{assert.equal(input.free_only,true);assert.deepEqual(input.tools,[]);assert.equal(input.web_search,false);calls.push("model");return {provider:"cloudflare-workers-ai",route:"cloudflare-workers-ai",model,text:"Explicación normal, sin marcador final.",usage:{tokens_in:1,tokens_out:1,total_tokens:2},tool_calls:[]}}},
   buildCanonicalProfilePrompt:()=>"",requireCanonicalAgi:x=>x,requireOwnerAal2Api:async()=>({ok:true,userId:"owner"}),
-  assertChatSource:async(source,owner)=>{assert.equal(source.kind,"inspection_recovery");assert.equal(owner,"owner")},
+  assertChatSource:async(source,owner)=>{assert.ok(["inspection_recovery","infrastructure"].includes(source.kind));assert.equal(owner,"owner")},
+  assertHostiaInfrastructureAssignments:async()=>{calls.push("infra-assignments")},
+  readHostiaInfrastructureObservation:async tool=>{calls.push("read:"+tool);assert.equal(records.agi_tasks.find(x=>x.idempotency_key===chatDelegationKey("nova","infrastructure")).status,"completed");return {tool_key:tool,summary:{fixture:true}}},
   assertHostiaInspectionAssignments:async()=>{calls.push("assignments")},
   readHostiaAssignedObservation:async tool=>{calls.push("read:"+tool);assert.equal(records.agi_tasks.find(x=>x.idempotency_key===chatDelegationKey("nova","inspection_recovery")).status,"completed");return {tool_key:tool,summary:{fixture:true}}}
 };
 const mock=names=>"data:text/javascript,"+encodeURIComponent(names.map(n=>"export const "+n+"=globalThis.recoveryDeps."+n+";").join("\n"));
-registerHooks({resolve(spec,ctx,next){if(spec==="server-only")return {url:"data:text/javascript,export%20%7B%7D",shortCircuit:true};if(spec==="@/lib/nova-chat-delegation-contract")return {url:new URL("../src/lib/nova-chat-delegation-contract.ts",import.meta.url).href,shortCircuit:true};const names={"@/lib/supabase-admin":["createAdminSupabase"],"@/lib/agi-stale-backlog-gate":["assertAgiBacklogReviewed"],"@/lib/agi-queue-lock":["AGI_QUEUE_BLOCKING_STATUSES"],"@/lib/cloudflare-zero-credit-policy":["cloudflareFreePilotConfigured","CF_FREE_MODEL"],"@/lib/agi-model-providers/cloudflare-workers-ai":["cloudflareWorkersAiProvider"],"@/lib/hocker-agi-operational":["buildCanonicalProfilePrompt","requireCanonicalAgi"],"@/lib/owner-session-gate":["requireOwnerAal2Api"],"@/lib/nova-chat-delegation-source":["assertChatSource"],"@/lib/agi-read-tool-runtime":["assertHostiaInspectionAssignments","readHostiaAssignedObservation"]}[spec];return names?{url:mock(names),shortCircuit:true}:next(spec,ctx)}});
+registerHooks({resolve(spec,ctx,next){if(spec==="server-only")return {url:"data:text/javascript,export%20%7B%7D",shortCircuit:true};if(spec==="@/lib/nova-chat-delegation-contract")return {url:new URL("../src/lib/nova-chat-delegation-contract.ts",import.meta.url).href,shortCircuit:true};const names={"@/lib/supabase-admin":["createAdminSupabase"],"@/lib/agi-stale-backlog-gate":["assertAgiBacklogReviewed"],"@/lib/agi-queue-lock":["AGI_QUEUE_BLOCKING_STATUSES"],"@/lib/cloudflare-zero-credit-policy":["cloudflareFreePilotConfigured","CF_FREE_MODEL"],"@/lib/agi-model-providers/cloudflare-workers-ai":["cloudflareWorkersAiProvider"],"@/lib/hocker-agi-operational":["buildCanonicalProfilePrompt","requireCanonicalAgi"],"@/lib/owner-session-gate":["requireOwnerAal2Api"],"@/lib/nova-chat-delegation-source":["assertChatSource"],"@/lib/agi-read-tool-runtime":["assertHostiaInspectionAssignments","readHostiaAssignedObservation","assertHostiaInfrastructureAssignments","readHostiaInfrastructureObservation"]}[spec];return names?{url:mock(names),shortCircuit:true}:next(spec,ctx)}});
 const {runOneChatNovaHostiaDelegation}=await import("../src/lib/agi-free-delegation-canary.ts");
 test("real runner recovery preserves the failed parent, accepts advisory prose, and performs assigned reads exactly once",async()=>{
   const source={kind:"inspection_recovery",session_id:"s",thread_id:"t",message_id:"new-confirmation",trace_id:"trace"};
@@ -63,4 +65,18 @@ test("real runner recovery preserves the failed parent, accepts advisory prose, 
   const parent=records.agi_tasks.find(x=>x.id===result.parent.task_id);
   assert.deepEqual(parent.input.snapshot.recovery_of,{failed_task_id:task.id,failed_run_id:run.id});
   calls=[];await assert.rejects(runOneChatNovaHostiaDelegation("owner",source),/FREE_DELEGATION_ALREADY_STARTED/);assert.deepEqual(calls,[]);
+});
+
+test("distinct infrastructure reservation executes only assigned scopes; no replay",async()=>{
+  const source={kind:"infrastructure",session_id:"s2",thread_id:"t2",message_id:"infra-confirmation",trace_id:"trace2"};
+  calls=[];process.env.VERCEL_ENV="production";delete process.env.AGI_FREE_NOVA_HOSTIA_CHAT_INFRA_ENABLED;
+  await assert.rejects(runOneChatNovaHostiaDelegation("owner",source),/FREE_DELEGATION_CONFIG_DISABLED/);
+  assert.deepEqual(calls,[]);
+  process.env.AGI_FREE_NOVA_HOSTIA_CHAT_INFRA_ENABLED="true";
+  const result=await runOneChatNovaHostiaDelegation("owner",source);
+  assert.deepEqual(calls,["infra-assignments","start:nova","model","complete:nova","start:hostia","read:vercel","read:cloudflare","model","complete:hostia"]);
+  assert.deepEqual(result.child.observations.map(x=>x.tool_key),["vercel","cloudflare"]);
+  assert.deepEqual(records.agi_tasks[0],task);assert.deepEqual(records.agi_runs[0],run);
+  calls=[];await assert.rejects(runOneChatNovaHostiaDelegation("owner",source),/FREE_DELEGATION_ALREADY_STARTED/);
+  assert.deepEqual(calls,[]);
 });

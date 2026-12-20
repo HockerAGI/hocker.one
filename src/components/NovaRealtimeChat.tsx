@@ -12,7 +12,7 @@ import type { ChatActionDraft, Msg, QueueLock, RuntimeAction, RuntimeSummary } f
 import { BLOCKING_STATUSES } from "@/components/nova-chat-types";
 import { extractActions, extractQueueLock, generateId, pickContent, shouldAllowActionDraft } from "@/components/nova-chat-helpers";
 import { parseNovaResumeThread } from "@/lib/nova-history-query";
-import { isNovaChatDelegationConfirmation, isNovaChatInspectionConfirmation, isNovaChatInspectionRecoveryConfirmation } from "@/lib/nova-chat-delegation-contract";
+import { isNovaChatDelegationConfirmation, isNovaChatInspectionConfirmation, isNovaChatInspectionRecoveryConfirmation, isNovaChatInfrastructureConfirmation } from "@/lib/nova-chat-delegation-contract";
 
 type SummaryResponse = { ok?: boolean; summary?: RuntimeSummary; error?: string };
 type ActionResponse = { ok?: boolean; actions?: RuntimeAction[]; queue_lock?: QueueLock; error?: string };
@@ -310,7 +310,7 @@ function NovaConversation({ projectId, ready, requestedThreadId, protectedAvaila
     setMessages((current) => [...current, userMessage, novaMessage]);
     setInput(""); setError(null); setSending(true);
     const controller = new AbortController(); abortRef.current = controller;
-    const delegationConfirmation = isNovaChatDelegationConfirmation(prompt) || isNovaChatInspectionConfirmation(prompt) || isNovaChatInspectionRecoveryConfirmation(prompt);
+    const delegationConfirmation = isNovaChatDelegationConfirmation(prompt) || isNovaChatInspectionConfirmation(prompt) || isNovaChatInspectionRecoveryConfirmation(prompt) || isNovaChatInfrastructureConfirmation(prompt);
     const actionRequest = shouldAllowActionDraft(prompt);
     setStoppable(!actionRequest && !delegationConfirmation);
     try {
