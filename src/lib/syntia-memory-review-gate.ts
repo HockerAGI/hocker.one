@@ -175,7 +175,7 @@ export async function decideSyntiaMemoryReview(
 
   const { data: learning, error: learningError } = await db
     .from("agi_learning_events")
-    .select(learningSelect+",official_source,reviewed_at")
+    .select(`${learningSelect},official_source,reviewed_at` as const)
     .eq("project_id", projectId)
     .eq("id", learningEventId)
     .maybeSingle();
