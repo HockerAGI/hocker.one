@@ -48,7 +48,11 @@ export default function MemoryReviewDecisionButtons({
         const data = (await res.json().catch(() => ({}))) as ApiResult;
 
         if (!res.ok || !data.ok) {
-          setResult(data.reason || data.message || "No se pudo registrar la decisión.");
+          setResult(data.reason === "specialist_syntia_review_required"
+            ? "Primero hace falta una revisión de SYNTIA."
+            : data.reason === "specialist_source_proposal_invalid_or_expired"
+              ? "La fuente no se pudo verificar o su revisión venció."
+              : data.reason || data.message || "No se pudo registrar la decisión.");
           return;
         }
 

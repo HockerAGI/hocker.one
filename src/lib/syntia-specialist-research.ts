@@ -1,0 +1,86 @@
+import "server-only";
+import { randomUUID } from "node:crypto";
+import { createAdminSupabase } from "@/lib/supabase-admin";
+import { submitSyntiaMemoryProposal } from "@/lib/syntia-memory-write-gate";
+import { buildSpecialistStatus, buildCuratedProposals, pickUnseenProposals, SPECIALIST_PROJECT } from "@/lib/syntia-specialist-evidence";
+
+const EVENT_CAP=200;
+const RELATED_CAP=400;
+type Row=Record<string,unknown>;
+type Snapshot=ReturnType<typeof buildSpecialistStatus>;
+type Unavailable={ok:false;reason:"unavailable"|"unsupported_project";authorizes_actions:false;certifies_expertise:false};
+const unavailable=(reason:Unavailable["reason"]):Unavailable=>({ok:false,reason,authorizes_actions:false,certifies_expertise:false});
+
+/** Same project-scoped existing records, never a second memory store. No partial snapshot is called current. */
+export async function readSpecialistResearchStatus(projectId= SPECIALIST_PROJECT):Promise<Snapshot|Unavailable>{
+  if(projectId!==SPECIALIST_PROJECT)return unavailable("unsupported_project");
+  try{
+    const db=createAdminSupabase();
+    const {data:events,error,count}=await db.from("agi_learning_events")
+      .select("id,project_id,source_type,source_url,official_source,source_hash,applies_to_agi_ids,status,created_at,reviewed_at,expires_at,evidence,learning_summary,learning_category",{count:"exact"})
+      .eq("project_id",SPECIALIST_PROJECT).eq("official_source",true).limit(EVENT_CAP+1);
+    if(error||!events||count!==events.length||events.length>EVENT_CAP)return unavailable("unavailable");
+    const ids=events.map(row=>row.id);
+    if(ids.some(id=>typeof id!=="string"))return unavailable("unavailable");
+    const reviews:Row[]=[],memories:Row[]=[];
+    for(let i=0;i<ids.length;i+=40){
+      const group=ids.slice(i,i+40);
+      const [r,m]=await Promise.all([
+        db.from("agi_learning_reviews").select("id,project_id,learning_event_id,reviewer_agi_id,reviewer_role,decision,created_at,policy_notes",{count:"exact"})
+          .eq("project_id",SPECIALIST_PROJECT).in("learning_event_id",group).limit(RELATED_CAP+1),
+        db.from("agi_memory_mirror").select("id,project_id,learning_event_id,source_url,source_hash,summary,target_agi_ids,active,safety_status,approved_by_nova,approved_by_syntia,valid_from,expires_at,memory_payload",{count:"exact"})
+          .eq("project_id",SPECIALIST_PROJECT).in("learning_event_id",group).limit(RELATED_CAP+1),
+      ]);
+      if(r.error||m.error||!r.data||!m.data||r.count!==r.data.length||m.count!==m.data.length||r.data.length>RELATED_CAP||m.data.length>RELATED_CAP)return unavailable("unavailable");
+      reviews.push(...r.data);memories.push(...m.data);
+    }
+    return buildSpecialistStatus({events,reviews,memories});
+  }catch{return unavailable("unavailable");}
+}
+
+/** Bounded initial curated research intake. Existing gate owns all inserts/audits.
+ * No external fetch, model call, automatic review, publication, trigger or execution.
+ * Treat any previously submitted event (including rejected/blocked) as consumed. */
+export async function queueCuratedSpecialistResearch(projectId= SPECIALIST_PROJECT){
+  const scope={published:0,actions:0,external_writes:false};
+  if(projectId!==SPECIALIST_PROJECT)return {ok:false,reason:"unsupported_project",proposed:0,...scope};
+  if(process.env.VERCEL_ENV!=="production"||process.env.SYNTIA_CURATED_RESEARCH_INTAKE_ENABLED!=="true")
+    return {ok:false,reason:"intake_disabled",proposed:0,...scope};
+  const now=Date.now(),proposals=buildCuratedProposals(now);
+  if(!proposals.length)return {ok:true,proposed:0,remaining:0,...scope};
+  const db=createAdminSupabase();
+  const hashes=proposals.map(p=>p.source_hash),keys=proposals.map(p=>p.canonical_memory_key);
+  const matchFixedSources=`source_hash.in.(${hashes.join(",")}),canonical_memory_key.in.(${keys.join(",")})`;
+  const [events,memories]=await Promise.all([
+    db.from("agi_learning_events").select("source_hash,canonical_memory_key",{count:"exact"}).eq("project_id",SPECIALIST_PROJECT)
+      .or(matchFixedSources).limit(100),
+    db.from("agi_memory_mirror").select("source_hash,canonical_memory_key",{count:"exact"}).eq("project_id",SPECIALIST_PROJECT)
+      .or(matchFixedSources).limit(100),
+  ]);
+  if(events.error||memories.error||!events.data||!memories.data||events.count!==events.data.length||memories.count!==memories.data.length||events.data.length>=100||memories.data.length>=100)
+    return {ok:false,reason:"deduplication_unavailable",proposed:0,...scope};
+  const seen=new Set<string>();
+  for(const row of [...events.data,...memories.data]){
+    for(const p of proposals)if(row.source_hash===p.source_hash||row.canonical_memory_key===p.canonical_memory_key)seen.add(p.source_hash);
+  }
+  const selected=pickUnseenProposals(proposals,seen,3,now);
+  let proposed=0,blocked=0,deduplicated=0;
+  for(const item of selected){
+    const {proposal_id,...draft}=item;
+    const result=await submitSyntiaMemoryProposal(draft,randomUUID(),{fixedLearningEventId:proposal_id});
+    if(result.ok===true&&result.status==="pending_review"&&!("deduplicated" in result&&result.deduplicated))proposed++;
+    else if("deduplicated" in result&&result.deduplicated)deduplicated++;
+    else blocked++;
+  }
+  return {ok:blocked===0,proposed,blocked,deduplicated,previously_seen:seen.size,
+    remaining:proposals.filter(p=>!seen.has(p.source_hash)&&Date.parse(p.expires_at)>now).length-proposed-deduplicated,...scope};
+}
+
+export async function monitorSpecialistResearch(){
+  const status=await readSpecialistResearchStatus();
+  // Only public aggregate counts, not source notes, user content or credentials, in the existing cron's logs.
+  console.info("SYNTIA_SPECIALIST_RESEARCH",JSON.stringify(status.ok?{checked_at:status.checked_at,attention_required:status.attention_required,counts:status.counts,complete_specialists:status.complete_specialists}:{ok:false,reason:status.reason}));
+  const intake=process.env.SYNTIA_CURATED_RESEARCH_INTAKE_ENABLED==="true"&&status.ok
+    ?await queueCuratedSpecialistResearch():{ok:false,reason:"intake_disabled_or_status_unavailable",proposed:0,actions:0,published:0};
+  return {status:status.ok?{ok:true,checked_at:status.checked_at,counts:status.counts,complete_specialists:status.complete_specialists,attention_required:status.attention_required}:status,intake};
+}

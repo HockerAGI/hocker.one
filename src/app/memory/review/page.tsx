@@ -3,6 +3,9 @@ import Link from "next/link";
 import Hint from "@/components/Hint";
 import MemoryReviewDecisionButtons from "@/components/MemoryReviewDecisionButtons";
 import PageShell from "@/components/PageShell";
+import SpecialistResearchIntakeButton from "@/components/SpecialistResearchIntakeButton";
+import { requirePrivateSession } from "@/lib/require-private-session";
+import { readSpecialistResearchStatus } from "@/lib/syntia-specialist-research";
 import { createAdminSupabase } from "@/lib/supabase-admin";
 import { getSyntiaMemoryReviewGatePublicContext } from "@/lib/syntia-memory-review-gate";
 
@@ -68,7 +71,8 @@ async function loadQueue(): Promise<LearningRow[]> {
 }
 
 export default async function MemoryReviewPage() {
-  const rows = await loadQueue();
+  await requirePrivateSession();
+  const [rows, research] = await Promise.all([loadQueue(), readSpecialistResearchStatus()]);
   const gate = getSyntiaMemoryReviewGatePublicContext();
 
   const pending = rows.filter((row) => row.status === "pending_review").length;
@@ -108,6 +112,38 @@ export default async function MemoryReviewPage() {
           <div className="hocker-panel-pro p-4">
             <p className="text-[9px] font-black uppercase tracking-widest text-red-400">Bloqueadas</p>
             <p className="mt-1 text-2xl font-black text-white">{blocked}</p>
+          </div>
+        </section>
+
+        <section className="hocker-panel-pro p-5">
+          <h2 className="text-lg font-bold text-white">Actualización de conocimientos</h2>
+          <p className="mt-2 text-sm leading-6 text-slate-300">SYNTIA controla las fuentes oficiales y su vigencia. Solo una revisión de SYNTIA y una publicación owner verificadas permiten marcar evidencia como vigente. Esto no certifica la experiencia de ninguna AGI.</p>
+          {research.ok ? (
+            <>
+              <p className="mt-3 text-sm font-semibold text-white">{research.complete_specialists} de {research.specialists.length} especialistas con todas sus fuentes vigentes.</p>
+              {research.attention_required ? <p className="mt-2 text-sm text-amber-200">Hay fuentes que necesitan revisión.</p> : null}
+              <div className="mt-4 space-y-3">
+                {research.specialists.map((specialist) => (
+                  <details key={specialist.agi_id} className="rounded-xl border border-white/10 p-3">
+                    <summary className="cursor-pointer text-sm font-semibold text-white">
+                      {specialist.agi_id.replaceAll("_"," ").toUpperCase()} · {specialist.sources.filter(x=>x.state==="current").length}/{specialist.sources.length} vigentes · cada {specialist.maximum_age_days} días
+                    </summary>
+                    <p className="mt-2 text-sm text-slate-300">{specialist.focus}</p>
+                    <ul className="mt-3 space-y-2 text-sm">
+                      {specialist.sources.map(source=>(
+                        <li key={source.source_id} className="flex flex-wrap justify-between gap-2">
+                          <a className="break-words text-sky-200 underline" href={source.url} target="_blank" rel="noreferrer">{source.title}</a>
+                          <span className={source.state==="current"?"text-emerald-200":"text-amber-200"}>{({current:"Vigente",stale:"Vencida",missing:"Sin evidencia",pending:"Pendiente",rejected:"Rechazada",unverified:"Sin verificar"})[source.state]}{source.ready_for_owner?" · lista para decisión del propietario":""}{source.due_at ? " · vence "+source.due_at.slice(0,10)+" UTC":""}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                ))}
+              </div>
+            </>
+          ) : <p className="mt-3 text-sm text-amber-200">No se pudo comprobar la evidencia. No se consideran vigentes las fuentes sin una consulta completa.</p>}
+          <div className="mt-4 border-t border-white/10 pt-4">
+            <SpecialistResearchIntakeButton />
           </div>
         </section>
 

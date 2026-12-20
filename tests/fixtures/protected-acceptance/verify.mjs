@@ -61,6 +61,13 @@ const sql = [
   "revoke all on public.agi_action_queue from public, anon, authenticated;",
   "grant select, insert on public.agi_action_queue to service_role;",
   "create policy fixture_queue_deny on public.agi_action_queue for all to public using (false) with check (false);",
+  // Minimal read-only research evidence fixture; no production data or schema migration.
+  "create table public.agi_learning_events (id uuid primary key, project_id text, source_agi_id text, source_agi_name text, source_module text, learning_title text, learning_summary text, learning_category text, evidence jsonb, suggested_targets text[], applies_to_agi_ids text[], risk_level text, status text, update_type text, source_type text, source_name text, source_url text, source_platform text, source_hash text, semantic_hash text, canonical_memory_key text, client_id text, brand_id text, campaign_id text, content_id text, profile_id text, confidence_score integer, freshness_score integer, valid_from timestamptz, expires_at timestamptz, prevents_error boolean, error_pattern text, recommended_action text, requires_owner_approval boolean, retention_tier text, created_at timestamptz default now(), updated_at timestamptz default now(), reviewed_at timestamptz, official_source boolean);",
+  "create table public.agi_learning_reviews (id uuid primary key,project_id text,learning_event_id uuid,reviewer_agi_id text,reviewer_role text,decision text,created_at timestamptz,policy_notes jsonb);",
+  "create table public.agi_memory_mirror (id uuid primary key,project_id text,learning_event_id uuid,source_url text,source_hash text,summary text,target_agi_ids text[],active boolean,safety_status text,approved_by_nova boolean,approved_by_syntia boolean,valid_from timestamptz,expires_at timestamptz,memory_payload jsonb);",
+  "alter table public.agi_learning_events enable row level security; alter table public.agi_learning_reviews enable row level security; alter table public.agi_memory_mirror enable row level security;",
+  "revoke all on public.agi_learning_events, public.agi_learning_reviews, public.agi_memory_mirror from public, anon, authenticated;",
+  "grant select, insert on public.agi_learning_events, public.agi_learning_reviews, public.agi_memory_mirror to service_role;",
   "insert into public.projects(id) values ('hocker-one');",
   "notify pgrst, 'reload schema';", "commit;"
 ].join("\n");
@@ -125,6 +132,9 @@ const action={id:randomUUID(),project_id:"hocker-one",agi_id:"nova",tool_key:"gi
 checked(await admin.from("agi_action_queue").insert(action),"seed local action");
 const snapshot=async()=>checked(await admin.from("agi_action_queue").select("status,updated_at,approved_at,executed_at").eq("id",action.id).single(),"action state");
 const before=await snapshot();
+const fixtureResearch={id:randomUUID(),project_id:"hocker-one",source_type:"official_source",official_source:true,source_url:"https://sre.google/workbook/monitoring/",applies_to_agi_ids:["hostia"],status:"pending_review",source_agi_id:"syntia",learning_category:"specialist_research",source_hash:"a".repeat(64),expires_at:new Date(Date.now()+5*86400000).toISOString(),learning_title:"Local fixture only",learning_summary:"Local source fixture",evidence:{specialist_research:{version:"specialist-source-evidence-v1",source_id:"sre-monitoring",consulted_at:new Date(Date.now()-60000).toISOString(),revision:"Local fixture",risk_note:"Local fixture only",provenance:"local_test"}}};
+checked(await admin.from("agi_learning_events").insert([fixtureResearch,{...fixtureResearch,id:randomUUID(),project_id:"fixture-other",applies_to_agi_ids:["nova"]}]),"seed local pending source and foreign scope");
+
 for(const tableName of ["agi_sessions","agi_messages","agi_action_queue"]) {
   const result=await owner.client.from(tableName).select("id").limit(1);
   assert.ok([401,403].includes(result.status) && result.error?.code === "42501", "Expected PostgREST permission denial: "+tableName+" status="+result.status);
@@ -144,6 +154,13 @@ const detail="/api/agi/runtime/actions/decision?project_id=hocker-one&action_id=
 async function get(path,identity,expected,label) {
   const res=await fetch("http://127.0.0.1:3000"+path,{redirect:"manual",headers:identity?{Cookie:identity.cookie()}:{},signal:AbortSignal.timeout(90000)});
   assert.equal(res.status,expected,label+" HTTP status");
+  return res.json();
+}
+const researchPath="/api/agi/runtime/memory/review?project_id=hocker-one";
+async function queueResearch(identity,expected,origin="http://127.0.0.1:3000"){
+  const headers={"content-type":"application/json",Origin:origin,...(identity?{Cookie:identity.cookie()}:{})};
+  const res=await fetch("http://127.0.0.1:3000/api/agi/runtime/memory/review",{method:"POST",headers,body:JSON.stringify({project_id:"hocker-one",action:"queue_specialist_research",confirm:true}),redirect:"manual",signal:AbortSignal.timeout(90000)});
+  assert.equal(res.status,expected,"specialist intake authorization");
   return res.json();
 }
 try {
@@ -180,6 +197,18 @@ try {
   const nonowner=await get(detail,viewer,403,"nonowner action detail");
   assert.equal(nonowner.owner_gate_reason,"owner_role_required");
   console.log("PASS actual Owner AAL1 and nonowner action detail denial");
+  await get(researchPath,null,401,"anonymous research state");
+  await get(researchPath,outsider,403,"nonmember research state");
+  const sourceStatus=await get(researchPath,owner,200,"Owner read-only specialist evidence");
+  assert.equal(sourceStatus.specialist_research.ok,true);
+  assert.equal(sourceStatus.specialist_research.specialists.length,16);
+  assert.equal(sourceStatus.specialist_research.counts.pending,1);
+  assert.equal(sourceStatus.specialist_research.counts.current,0);
+  assert.equal(sourceStatus.specialist_research.specialists.find(x=>x.agi_id==="nova").sources.find(x=>x.source_id==="sre-monitoring").state,"missing");
+  await queueResearch(owner,403);
+  await queueResearch(viewer,403);
+  console.log("PASS local real PostgREST source status, project isolation and AAL1/nonowner intake denial");
+
   // Enroll only the disposable laboratory identity. No real Owner account or factor is touched.
   const enrolled=checked(await owner.client.auth.mfa.enroll({factorType:"totp"}),"local factor enrollment");
   // Avoid codes generated immediately before a 30-second boundary.
@@ -195,6 +224,17 @@ try {
   assert.equal(reviewed.can_approve,false);
   assert.deepEqual(await snapshot(),before,"GET action detail mutated the fixture");
   console.log("PASS real laboratory TOTP/AAL2 protected action detail; queue unchanged");
+  const wrongOrigin=await queueResearch(owner,403,"https://foreign.example");
+  assert.equal(wrongOrigin.reason,"origin_not_allowed");
+  const disabled=await queueResearch(owner,409);
+  assert.equal(disabled.reason,"intake_disabled");
+  const noSyntia=await fetch("http://127.0.0.1:3000/api/agi/runtime/memory/review",{method:"POST",headers:{"content-type":"application/json",Cookie:owner.cookie()},body:JSON.stringify({project_id:"hocker-one",action:"decision",learning_event_id:fixtureResearch.id,decision:"approved",publish_to_memory:true}),redirect:"manual",signal:AbortSignal.timeout(90000)});
+  assert.equal(noSyntia.status,409,"Owner cannot publish specialist source before SYNTIA approval");
+  assert.equal((await noSyntia.json()).reason,"specialist_syntia_review_required");
+
+  assert.equal(checked(await admin.from("agi_learning_events").select("id").eq("project_id","hocker-one"),"verify no source write").length,1);
+  console.log("PASS authenticated source intake remains disabled outside production and denies foreign origin");
+
   await verifyMobile({lab,cookie:owner.cookie(),own,foreign,action});
   assert.deepEqual(await snapshot(),before,"Authenticated browser changed the fixture queue");
 
