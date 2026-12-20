@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { requireOwnerAal2Api } from "@/lib/owner-session-gate";
 import { appendAgiMessage, ensureAgiSession, syncAgiTurnToLegacyNova } from "@/lib/agi-session-store";
 import { freeChatNovaHostiaDelegationConfigured, runOneChatNovaHostiaDelegation } from "@/lib/agi-free-delegation-canary";
-import { chatDelegationSameOrigin, isNovaChatDelegationConfirmation, isNovaChatInspectionConfirmation, isNovaChatInspectionRecoveryConfirmation } from "@/lib/nova-chat-delegation-contract";
+import { chatDelegationSameOrigin, isNovaChatDelegationConfirmation, isNovaChatInspectionConfirmation, isNovaChatInspectionRecoveryConfirmation, isNovaChatInfrastructureConfirmation } from "@/lib/nova-chat-delegation-contract";
 
 const PROJECT = "hocker-one";
 type ResponseBody = Record<string, unknown>;
@@ -17,11 +17,12 @@ export async function chatDelegationResponse(request: Request, input: {
   allow_actions: boolean; tools_requested?: unknown;
 }): Promise<ChatDelegationResult> {
   // This endpoint path is isolated from ordinary inference and never falls back.
+  const infrastructure = isNovaChatInfrastructureConfirmation(input.message);
   const recovery = isNovaChatInspectionRecoveryConfirmation(input.message);
   const inspection = recovery || isNovaChatInspectionConfirmation(input.message);
-  const kind = recovery ? "inspection_recovery" as const : inspection ? "inspection" as const : undefined;
-  const route = recovery ? "free-chat-nova-hostia-inspection-recovery" : inspection ? "free-chat-nova-hostia-inspection" : "free-chat-nova-hostia-delegation";
-  if (input.project_id !== PROJECT || (!isNovaChatDelegationConfirmation(input.message) && !inspection) ||
+  const kind = infrastructure ? "infrastructure" as const : recovery ? "inspection_recovery" as const : inspection ? "inspection" as const : undefined;
+  const route = infrastructure ? "free-chat-nova-hostia-infrastructure" : recovery ? "free-chat-nova-hostia-inspection-recovery" : inspection ? "free-chat-nova-hostia-inspection" : "free-chat-nova-hostia-delegation";
+  if (input.project_id !== PROJECT || (!isNovaChatDelegationConfirmation(input.message) && !inspection && !infrastructure) ||
     input.allow_actions || (input.tools_requested !== undefined && (!Array.isArray(input.tools_requested) || input.tools_requested.length !== 0))) {
     return fail(400,"La revisión de HOSTIA requiere una confirmación exclusiva de solo lectura.");
   }
@@ -50,11 +51,20 @@ export async function chatDelegationResponse(request: Request, input: {
     if (inspection && (!observations || observations.length !== 2 || !github || !supabase || github.tool_key !== "github" || supabase.tool_key !== "supabase" || github.summary.repo_found !== true || supabase.summary.profile_found !== true || supabase.summary.actions_guarded !== true || typeof github.summary.default_branch !== "string" || typeof supabase.summary.status !== "string")) {
       return fail(503,"No pude confirmar ambas consultas. Consulta el estado antes de repetir.");
     }
-    const reply = inspection && github && supabase ? "Inspección limitada completada con dos consultas reales de solo lectura.\n\nGitHub: repositorio HockerAGI/hocker.one accesible; rama principal: "+github.summary.default_branch+"; último envío: "+(github.summary.pushed_at ?? "sin dato")+".\nSupabase: perfil HOSTIA encontrado; estado: "+supabase.summary.status+"; modificaciones bloqueadas.\n\nNOVA: "+summary(result.parent.summary)+"\n\nAnálisis de HOSTIA (orientativo, no evidencia adicional): "+summary(result.child.summary)+"\n\nNo se comprobó la disponibilidad de Vercel ni Cloudflare ni el tiempo de actividad de los servicios. No se modificaron sistemas externos." : "Revisión delegada y completada. NOVA y HOSTIA registraron sus resultados.\n\nNOVA: "+summary(result.parent.summary)+
+    if (infrastructure && (!observations || observations.length !== 2 || !github || !supabase ||
+      github.tool_key !== "vercel" || github.scope !== "hostia_vercel_production_alias" ||
+      github.summary.production_alias !== "hockerone.vercel.app" || typeof github.summary.deployment_state !== "string" ||
+      supabase.tool_key !== "cloudflare" || supabase.scope !== "hostia_cloudflare_workers_ai_catalog" ||
+      supabase.summary.model_listed !== true || typeof supabase.summary.model !== "string")) {
+      return fail(503,"No pude confirmar ambas observaciones de infraestructura. Consulta su estado antes de repetir.");
+    }
+    const reply = infrastructure && github && supabase ?
+      "Inspección limitada de infraestructura completada.\n\nVercel: despliegue de producción asignado a hockerone.vercel.app; estado: "+github.summary.deployment_state+".\nCloudflare: modelo "+supabase.summary.model+" encontrado en el catálogo.\n\nNOVA: "+summary(result.parent.summary)+"\n\nAnálisis de HOSTIA (orientativo, no evidencia adicional): "+summary(result.child.summary)+"\n\nNo se comprobaron el tiempo de actividad, endpoints, salud de Workers, DNS, certificados ni facturación. No se modificaron sistemas externos." :
+      inspection && github && supabase ? "Inspección limitada completada con dos consultas reales de solo lectura.\n\nGitHub: repositorio HockerAGI/hocker.one accesible; rama principal: "+github.summary.default_branch+"; último envío: "+(github.summary.pushed_at ?? "sin dato")+".\nSupabase: perfil HOSTIA encontrado; estado: "+supabase.summary.status+"; modificaciones bloqueadas.\n\nNOVA: "+summary(result.parent.summary)+"\n\nAnálisis de HOSTIA (orientativo, no evidencia adicional): "+summary(result.child.summary)+"\n\nNo se comprobó la disponibilidad de Vercel ni Cloudflare ni el tiempo de actividad de los servicios. No se modificaron sistemas externos." : "Revisión delegada y completada. NOVA y HOSTIA registraron sus resultados.\n\nNOVA: "+summary(result.parent.summary)+
       "\n\nHOSTIA: "+summary(result.child.summary)+"\n\nSolo lectura: no se usaron herramientas ni se modificaron sistemas externos.";
     const meta = {route,runtime:"hocker-one-unified",verified_execution:true,
-      free_only:true,no_paid_fallback:true,no_autonomous_dispatch:true,model_requests:2,tools_executed:inspection ? 2 : 0,external_writes_executed:false,
-      ...(inspection ? {observed_facts:observations,model_tools_executed:0} : {}),
+      free_only:true,no_paid_fallback:true,no_autonomous_dispatch:true,model_requests:2,tools_executed:(inspection || infrastructure) ? 2 : 0,external_writes_executed:false,
+      ...((inspection || infrastructure) ? {observed_facts:observations,model_tools_executed:0} : {}),
       parent_run_id:result.parent.run_id,parent_result_hash:result.parent.result_hash,
       child_run_id:result.child.run_id,child_result_hash:result.child.result_hash};
     const assistant = await appendAgiMessage({session_id:session.session_id,project_id:PROJECT,agi_id:"nova",

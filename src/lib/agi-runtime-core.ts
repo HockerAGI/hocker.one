@@ -667,7 +667,9 @@ export async function syncAgiRuntimeCatalog(
     const agentTools = agents.flatMap((agent) =>
       agiToolKeys(canonicalAgiId(agent.agi_id)).map((tool_key) => {
         const tool = toolByKey.get(tool_key);
-        const planned = canonicalAgiId(agent.agi_id) === "shadows";
+        const boundedInfra = project_id === "hocker-one" && canonicalAgiId(agent.agi_id) === "hostia" && (tool_key === "vercel" || tool_key === "cloudflare");
+        // Bounded infrastructure must not be executable through the general catalog.
+        const planned = canonicalAgiId(agent.agi_id) === "shadows" || boundedInfra;
 
         return {
           project_id,
@@ -676,12 +678,12 @@ export async function syncAgiRuntimeCatalog(
           permission_level: agent.agi_id === "nova" ? "admin_guarded" : "read_guarded",
           enabled: Boolean(tool?.execution_enabled && !planned),
           policy: {
-            owner_gate_required: tool?.owner_gate_required ?? true,
+            owner_gate_required: boundedInfra ? true : tool?.owner_gate_required ?? true,
             dry_run_first: tool?.dry_run_first ?? true,
             writes_blocked_by_default: true,
             normalized_status: tool?.status ?? "missing_code",
             implementation_status: tool?.implementation_status ?? "missing_code",
-            execution_enabled: tool?.execution_enabled ?? false,
+            execution_enabled: boundedInfra ? false : tool?.execution_enabled ?? false,
             next_step: tool?.next_step ?? "Registrar herramienta.",
           },
           created_at: now,
@@ -716,10 +718,22 @@ export async function syncAgiRuntimeCatalog(
     const t = await sb.from("agi_tools").upsert(toolRows, { onConflict: "tool_key" });
     if (t.error) throw t.error;
 
+    // Do not overwrite a scope-specific operator grant or revocation during catalog sync.
+    // Initialize missing HOSTIA rows disabled; any later scoped grant must be explicit.
+    const isBoundedInfra = (row: (typeof agentTools)[number]) =>
+      row.project_id === "hocker-one" && row.agi_id === "hostia" && (row.tool_key === "vercel" || row.tool_key === "cloudflare");
+    const ordinaryAssignments = agentTools.filter(row=>!isBoundedInfra(row));
+    const boundedAssignments = agentTools.filter(isBoundedInfra);
     const at = await sb
       .from("agi_agent_tools")
-      .upsert(agentTools, { onConflict: "project_id,agi_id,tool_key" });
+      .upsert(ordinaryAssignments, { onConflict: "project_id,agi_id,tool_key" });
     if (at.error) throw at.error;
+    if (boundedAssignments.length) {
+      const scoped = await sb.from("agi_agent_tools").upsert(boundedAssignments, {
+        onConflict: "project_id,agi_id,tool_key", ignoreDuplicates: true,
+      });
+      if (scoped.error) throw scoped.error;
+    }
 
     return { ok: true };
   } catch (error) {
