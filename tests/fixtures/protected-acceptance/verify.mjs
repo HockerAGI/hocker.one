@@ -282,7 +282,7 @@ try {
   await assert.rejects(delegationSource.assertChatSource(recovery,viewer.id),/FREE_DELEGATION_CHAT_SOURCE_INVALID/);
   checked(await admin.from("agi_sessions").update({consent_state:"revoked"}).eq("id",recovery.session_id),"revoke disposable recovery session");
   await assert.rejects(delegationSource.assertChatSource(recovery,owner.id),/FREE_DELEGATION_CHAT_SOURCE_INVALID/);
-  const infrastructure={session_id:randomUUID(),thread_id:randomUUID(),message_id:randomUUID(),trace_id:randomUUID(),kind:"inspection_infrastructure"};
+  const infrastructure={session_id:randomUUID(),thread_id:randomUUID(),message_id:randomUUID(),trace_id:randomUUID(),kind:"infrastructure"};
   checked(await admin.from("agi_sessions").insert({id:infrastructure.session_id,thread_id:infrastructure.thread_id,project_id:"hocker-one",agi_id:"nova",user_id:owner.id,channel:"hocker-one",surface:"nova-chat"}),"seed disposable infrastructure session");
   checked(await admin.from("agi_messages").insert({id:infrastructure.message_id,session_id:infrastructure.session_id,trace_id:infrastructure.trace_id,project_id:"hocker-one",agi_id:"nova",role:"user",content:"Confirmo que HOSTIA consulte Vercel y Cloudflare en solo lectura."}),"seed disposable infrastructure consent");
   await delegationSource.assertChatSource(infrastructure,owner.id);
