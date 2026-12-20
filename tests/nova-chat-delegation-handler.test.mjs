@@ -14,15 +14,19 @@ globalThis.testDep={
     if(mode==="replay")throw new Error("FREE_DELEGATION_ALREADY_STARTED");
     if(mode==="failure")throw new Error("FREE_DELEGATION_COMPLETION_UNVERIFIED");
     if(mode==="not-recoverable")throw new Error("FREE_DELEGATION_RECOVERY_NOT_ELIGIBLE");
-    if(mode==="inspection"||mode==="partial")assert.equal(ref.kind,"inspection");else if(mode==="recovery")assert.equal(ref.kind,"inspection_recovery");else if(mode==="infra"||mode==="infra-partial")assert.equal(ref.kind,"infrastructure");else assert.equal(ref.kind,undefined);
-    const observations = (mode==="infra"||mode==="infra-partial") ? [
+    if(mode==="inspection"||mode==="partial")assert.equal(ref.kind,"inspection");else if(mode==="recovery")assert.equal(ref.kind,"inspection_recovery");else if(mode==="infra"||mode==="infra-partial")assert.equal(ref.kind,"infrastructure");else if(mode==="health"||mode==="health-partial")assert.equal(ref.kind,"public_health");else assert.equal(ref.kind,undefined);
+    const healthSummary={http_state:"reachable",http_status:"200",dns_state:"resolved",tls_state:"valid",certificate_expires_at:"2027-02-01T00:00:00Z",uptime_verified:false,cron_verified:false,authenticated_endpoints_verified:false};
+    const observations = (mode==="health"||mode==="health-partial") ? [
+      {tool_key:"vercel",scope:"hostia_hocker_one_public_health",summary:healthSummary},
+      {tool_key:"cloudflare",scope:"hostia_coordinator_public_health",summary:{...healthSummary,http_state:"unknown",http_status:null}}
+    ] : (mode==="infra"||mode==="infra-partial") ? [
       {tool_key:"vercel",scope:"hostia_vercel_production_alias",summary:{production_alias:"hockerone.vercel.app",deployment_state:"READY"}},
       {tool_key:"cloudflare",scope:"hostia_cloudflare_workers_ai_catalog",summary:{model_listed:true,model:"@cf/zai-org/glm-4.7-flash"}}
     ] : [
       {tool_key:"github",summary:{repo_found:true,default_branch:"main",pushed_at:"2026-12-19T12:00:00Z"}},
       {tool_key:"supabase",summary:{profile_found:true,actions_guarded:true,status:"active"}}
     ];
-    return {parent:{run_id:"parent",result_hash:"p",summary:"Propuesta. FIN_DELEGACION"},child:{run_id:"child",result_hash:"c",summary:"Revisión. FIN_DELEGACION",...((mode==="inspection"||mode==="recovery"||mode==="infra")?{observations}:(mode==="partial"||mode==="infra-partial")?{observations:observations.slice(0,1)}:{})}};
+    return {parent:{run_id:"parent",result_hash:"p",summary:"Propuesta. FIN_DELEGACION"},child:{run_id:"child",result_hash:"c",summary:"Revisión. FIN_DELEGACION",...((mode==="inspection"||mode==="recovery"||mode==="infra"||mode==="health")?{observations}:(mode==="partial"||mode==="infra-partial"||mode==="health-partial")?{observations:observations.slice(0,1)}:{})}};
   }
 };
 const mock = names => "data:text/javascript,"+encodeURIComponent(names.map(n=>"export const "+n+"=globalThis.testDep."+n+";").join("\n"));
@@ -82,4 +86,11 @@ test("infrastructure handler distinguishes the two facts, partial failure and pe
  assert.equal(result.body.meta.tools_executed,2);assert.equal(result.body.meta.external_writes_executed,false);
  assert.match(result.body.reply,/estado: READY/);assert.match(result.body.reply,/No se comprobaron el tiempo de actividad/);
  calls=[];result=await chatDelegationResponse(request(),{...infra,allow_actions:true});assert.equal(result.status,400);assert.deepEqual(calls,[]);
+});
+
+test("public health reports unknown rather than availability, and requires both observations",async()=>{
+ const health={...input,message:"Confirmo que HOSTIA compruebe la salud pública de Hocker ONE y el coordinador NOVA en solo lectura."};
+ calls=[];mode="health-partial";let result=await chatDelegationResponse(request(),health);assert.equal(result.status,503);
+ calls=[];mode="health";result=await chatDelegationResponse(request(),health);assert.equal(result.status,200);assert.equal(result.body.meta.route,"free-chat-nova-hostia-public-health");assert.equal(result.body.meta.tools_executed,2);assert.match(result.body.reply,/Coordinador NOVA: HTTP no confirmado/);assert.match(result.body.reply,/no demuestra una caída/);
+ calls=[];result=await chatDelegationResponse(request(),{...health,allow_actions:true});assert.equal(result.status,400);assert.deepEqual(calls,[]);
 });

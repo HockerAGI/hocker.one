@@ -290,6 +290,14 @@ try {
   await assert.rejects(delegationSource.assertChatSource(infrastructure,viewer.id),/FREE_DELEGATION_CHAT_SOURCE_INVALID/);
   checked(await admin.from("agi_sessions").update({consent_state:"revoked"}).eq("id",infrastructure.session_id),"revoke disposable infrastructure session");
   await assert.rejects(delegationSource.assertChatSource(infrastructure,owner.id),/FREE_DELEGATION_CHAT_SOURCE_INVALID/);
+  const publicHealth={session_id:randomUUID(),thread_id:randomUUID(),message_id:randomUUID(),trace_id:randomUUID(),kind:"public_health"};
+  checked(await admin.from("agi_sessions").insert({id:publicHealth.session_id,thread_id:publicHealth.thread_id,project_id:"hocker-one",agi_id:"nova",user_id:owner.id,channel:"hocker-one",surface:"nova-chat"}),"seed disposable publicHealth session");
+  checked(await admin.from("agi_messages").insert({id:publicHealth.message_id,session_id:publicHealth.session_id,trace_id:publicHealth.trace_id,project_id:"hocker-one",agi_id:"nova",role:"user",content:"Confirmo que HOSTIA compruebe la salud pública de Hocker ONE y el coordinador NOVA en solo lectura."}),"seed disposable publicHealth consent");
+  await delegationSource.assertChatSource(publicHealth,owner.id);
+  await assert.rejects(delegationSource.assertChatSource({...publicHealth,kind:"inspection"},owner.id),/FREE_DELEGATION_CHAT_SOURCE_INVALID/);
+  await assert.rejects(delegationSource.assertChatSource(publicHealth,viewer.id),/FREE_DELEGATION_CHAT_SOURCE_INVALID/);
+  checked(await admin.from("agi_sessions").update({consent_state:"revoked"}).eq("id",publicHealth.session_id),"revoke disposable publicHealth session");
+  await assert.rejects(delegationSource.assertChatSource(publicHealth,owner.id),/FREE_DELEGATION_CHAT_SOURCE_INVALID/);
   console.log("PASS real PostgREST chat delegation source: exact session/trace, owner isolation, revoked consent; no model calls");
   console.log("ACCEPTANCE_SCOPE=local_actual_auth_postgrest_http_reads_and_authenticated_mobile_ui_with_fixture_schema; PRODUCTION=not_tested");
 } finally {
