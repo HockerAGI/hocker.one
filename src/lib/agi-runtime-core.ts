@@ -667,15 +667,16 @@ export async function syncAgiRuntimeCatalog(
     const agentTools = agents.flatMap((agent) =>
       agiToolKeys(canonicalAgiId(agent.agi_id)).map((tool_key) => {
         const tool = toolByKey.get(tool_key);
-        const planned = canonicalAgiId(agent.agi_id) === "shadows";
         const boundedInfra = project_id === "hocker-one" && canonicalAgiId(agent.agi_id) === "hostia" && (tool_key === "vercel" || tool_key === "cloudflare");
+        // Bounded infrastructure must not be executable through the general catalog.
+        const planned = canonicalAgiId(agent.agi_id) === "shadows" || boundedInfra;
 
         return {
           project_id,
           agi_id: canonicalAgiId(agent.agi_id),
           tool_key,
           permission_level: agent.agi_id === "nova" ? "admin_guarded" : "read_guarded",
-          enabled: Boolean(tool?.execution_enabled && !planned && !boundedInfra),
+          enabled: Boolean(tool?.execution_enabled && !planned),
           policy: {
             owner_gate_required: boundedInfra ? true : tool?.owner_gate_required ?? true,
             dry_run_first: tool?.dry_run_first ?? true,
