@@ -150,3 +150,69 @@ export const CHIDO_RESEARCH_GATE_MATRIX = [
     status: "controlled",
   },
 ] as const;
+
+// Specialist research maintenance is not an execution authorization or a new memory store.
+// Primary source discovery does not certify that a model has learned its contents.
+export const AGI_SPECIALIST_REVIEW_VERSION = "specialist-research-v1";
+export const AGI_SPECIALIST_SOURCE_DISCOVERY_DATE = "2026-12-19";
+const specialistSource = (id:string,title:string,authority:string,url:string) => ({id,title,authority,url});
+export const AGI_SPECIALIST_SOURCES = [
+  specialistSource("sre-monitoring","Monitoring systems","Google SRE","https://sre.google/workbook/monitoring/"),
+  specialistSource("vercel-observability","Observability","Vercel","https://vercel.com/docs/observability"),
+  specialistSource("cloudflare-observability","Workers Logs","Cloudflare","https://developers.cloudflare.com/workers/observability/logs/workers-logs/"),
+  specialistSource("github-actions-runs","Workflow run metadata","GitHub","https://docs.github.com/en/rest/actions/workflow-runs"),
+  specialistSource("node-tls","TLS","Node.js","https://nodejs.org/api/tls.html"),
+  specialistSource("node-dns","DNS","Node.js","https://nodejs.org/api/dns.html"),
+  specialistSource("nist-ai-rmf-genai","AI RMF Generative AI Profile (NIST AI 600-1)","NIST","https://doi.org/10.6028/NIST.AI.600-1"),
+  specialistSource("nist-privacy-framework","Privacy Framework 1.1","NIST","https://www.nist.gov/privacy-framework"),
+  specialistSource("owasp-asvs","Application Security Verification Standard","OWASP","https://asvs.owasp.org/"),
+  specialistSource("wcag-22","Accessibility Guidelines 2.2","W3C","https://www.w3.org/TR/WCAG22/"),
+  specialistSource("c2pa-specifications","Content provenance and authenticity","C2PA","https://spec.c2pa.org/"),
+  specialistSource("google-ads-policy","Advertising policies","Google Ads","https://support.google.com/adspolicy/answer/6008942?hl=en-GB"),
+  specialistSource("hubspot-crm-search","CRM Search API","HubSpot","https://developers.hubspot.com/docs/api-reference/latest/crm/search-the-crm"),
+  specialistSource("nist-statistics","Engineering Statistics Handbook","NIST","https://www.itl.nist.gov/div898/handbook/howto.htm"),
+  specialistSource("sat-cfdi","Electronic invoicing","SAT","https://wwwmat.sat.gob.mx/tramites/82914/genera-facturas-por-tu-actividad-como-persona-fisica"),
+  specialistSource("who-gambling-harms","Gambling harm prevention","WHO","https://www.who.int/news-room/fact-sheets/detail/gambling/"),
+] as const;
+
+type SpecialistPlan = {focus:string;maximum_age_days:number;sources:readonly string[]};
+// Age limits are internal review targets, not external publication promises.
+// Regulated, platform-policy and infrastructure domains receive shorter review windows.
+export const AGI_SPECIALIST_REVIEW_PLAN:Readonly<Record<string,SpecialistPlan>> = {
+  nova:{focus:"orquestación, calidad y riesgo de IA",maximum_age_days:14,sources:["nist-ai-rmf-genai","sre-monitoring","owasp-asvs"]},
+  syntia:{focus:"memoria, procedencia, consentimiento, privacidad y resistencia a datos engañosos",maximum_age_days:14,sources:["nist-ai-rmf-genai","nist-privacy-framework","supabase-rls"]},
+  vertx:{focus:"seguridad verificable, permisos y respuesta a incidentes",maximum_age_days:7,sources:["owasp-asvs","owasp-api-top10-2023","supabase-rls","nist-sp-800-63-4"]},
+  jurix:{focus:"revisión normativa y privacidad, sin sustituir asesoría jurídica",maximum_age_days:7,sources:["nist-privacy-framework","nist-sp-800-63-4","segob-juegos-sorteos","sat-actividades-vulnerables"]},
+  curvewind:{focus:"validación de escenarios, incertidumbre y límites de predicción",maximum_age_days:14,sources:["nist-statistics","nist-ai-rmf-genai","who-gambling-harms"]},
+  numia:{focus:"control financiero, conciliación, fiscalidad y comunicación de incertidumbre",maximum_age_days:7,sources:["sat-cfdi","sat-actividades-vulnerables","nist-statistics","owasp-asvs"]},
+  candy:{focus:"comunicación visual, accesibilidad y procedencia de contenido",maximum_age_days:30,sources:["wcag-22","c2pa-specifications","nist-ai-rmf-genai"]},
+  pro_ia:{focus:"producción audiovisual, accesibilidad y autenticidad",maximum_age_days:30,sources:["c2pa-specifications","wcag-22","nist-ai-rmf-genai"]},
+  nova_ads:{focus:"políticas publicitarias, calidad de activos y medición responsable",maximum_age_days:7,sources:["google-ads-policy","wcag-22","c2pa-specifications"]},
+  hostia:{focus:"disponibilidad, seguridad de despliegues, DNS/TLS, telemetría, incidentes y recuperación",maximum_age_days:7,sources:["sre-monitoring","vercel-observability","cloudflare-observability","github-actions-runs","node-tls","node-dns","next-route-handlers","supabase-api-keys","owasp-asvs"]},
+  trackhok:{focus:"telemetría consentida, precisión y minimización de datos",maximum_age_days:14,sources:["nist-privacy-framework","nist-statistics","owasp-asvs"]},
+  nexpa:{focus:"bienestar digital, protección ética, privacidad y autorización explícita",maximum_age_days:7,sources:["nist-privacy-framework","owasp-asvs","wcag-22"]},
+  shadows:{focus:"investigación defensiva autorizada y prevención de abuso",maximum_age_days:7,sources:["nist-privacy-framework","owasp-asvs","nist-ai-rmf-genai"]},
+  chido_wins:{focus:"prevención de daño, incertidumbre estadística y ningún juego real autorizado por esta política",maximum_age_days:7,sources:["who-gambling-harms","nist-statistics","segob-juegos-sorteos"]},
+  chido_gerente:{focus:"cumplimiento supervisado, prevención de daño y controles financieros",maximum_age_days:7,sources:["who-gambling-harms","segob-juegos-sorteos","sat-actividades-vulnerables","nist-sp-800-63-4"]},
+  revia:{focus:"operación comercial consentida, calidad CRM y medición responsable",maximum_age_days:14,sources:["hubspot-crm-search","nist-privacy-framework","nist-statistics"]},
+};
+export type SpecialistReviewEvidence = {source_id:string;source_url:string;reviewed_at:string;revision:string;source_summary:string;risk_note:string;review_reference:string;decision:"approved"|"pending"|"rejected"};
+/** Caller must retrieve verified evidence from existing SYNTIA review path. This function only evaluates completeness and freshness; it never publishes memory, changes grants, or certifies expertise. */
+export function assessSpecialistResearch(agiId:string,evidence:readonly SpecialistReviewEvidence[],now=Date.now()){
+ const plan=Object.prototype.hasOwnProperty.call(AGI_SPECIALIST_REVIEW_PLAN,agiId)?AGI_SPECIALIST_REVIEW_PLAN[agiId]:undefined;
+ if(!plan||!Number.isFinite(now))throw Error("SPECIALIST_REVIEW_SCOPE_INVALID");
+ const byId=new Map([...AGI_RESEARCH_GATE_SOURCES,...AGI_SPECIALIST_SOURCES].map(source=>[source.id,source.url]));
+ const sources=plan.sources.map(source_id=>{
+   const url=byId.get(source_id);
+   if(!url)throw Error("SPECIALIST_REVIEW_SOURCE_INVALID");
+   const matching=evidence.filter(row=>row.source_id===source_id&&row.source_url===url&&
+     Number.isFinite(Date.parse(row.reviewed_at))&&Date.parse(row.reviewed_at)<=now);
+   const checked=matching.reduce((max,row)=>Math.max(max,Date.parse(row.reviewed_at)),-Infinity);
+   const latest=matching.filter(row=>Date.parse(row.reviewed_at)===checked);
+   // A later pending/rejected or incomplete decision must not be hidden by an older approval.
+   const approved=latest.length>0&&latest.every(row=>row.decision==="approved"&&
+     [row.revision,row.source_summary,row.risk_note,row.review_reference].every(value=>typeof value==="string"&&value.trim().length>0));
+   return {source_id,url,state:!approved?"missing":now-checked>plan.maximum_age_days*86400000?"stale":"current",reviewed_at:Number.isFinite(checked)?new Date(checked).toISOString():null};
+ });
+ return {agi_id:agiId,version:AGI_SPECIALIST_REVIEW_VERSION,focus:plan.focus,maximum_age_days:plan.maximum_age_days,sources,review_complete:sources.every(x=>x.state==="current"),certifies_expertise:false,authorizes_actions:false};
+}

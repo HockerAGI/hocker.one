@@ -22,6 +22,12 @@ export function isNovaChatInfrastructureConfirmation(message: string): boolean {
   return /^confirmo que hostia consulte vercel y cloudflare en solo lectura[.!]?$/.test(text);
 }
 
+/** Public point-in-time service health; never replays previous inspections. */
+export function isNovaChatHealthConfirmation(message: string): boolean {
+  const text = message.trim().normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+  return /^confirmo que hostia compruebe la salud publica de hocker one y el coordinador nova en solo lectura[.!]?$/.test(text);
+}
+
 export function chatDelegationSameOrigin(url: string, origin: string | null, host: string | null): boolean {
   if (!origin || !host) return false;
   try {
@@ -30,12 +36,13 @@ export function chatDelegationSameOrigin(url: string, origin: string | null, hos
   } catch { return false; }
 }
 
-export type ChatDelegationKind = "inspection" | "inspection_recovery" | "infrastructure";
+export type ChatDelegationKind = "inspection" | "inspection_recovery" | "infrastructure" | "public_health";
 export function isInspectionKind(kind?: ChatDelegationKind): boolean {
   return kind === "inspection" || kind === "inspection_recovery";
 }
 export type ChatDelegationSource = { session_id: string; thread_id: string; message_id: string; trace_id: string; kind?: ChatDelegationKind };
 export const chatDelegationKey = (step: "nova" | "hostia", kind?: ChatDelegationKind) =>
+  kind === "public_health" ? (step === "nova" ? "free-nova-hostia-v1:public-health:parent:one-time" : "free-nova-hostia-v1:public-health:child:one-time") :
   kind === "infrastructure" ? (step === "nova" ? "free-nova-hostia-v1:infra:parent:one-time" : "free-nova-hostia-v1:infra:child:one-time") :
   kind === "inspection_recovery" ? (step === "nova" ? "free-nova-hostia-v1:inspect-recovery:parent:one-time" : "free-nova-hostia-v1:inspect-recovery:child:one-time") :
   kind === "inspection" ? (step === "nova" ? "free-nova-hostia-v1:inspect:parent:one-time" : "free-nova-hostia-v1:inspect:child:one-time") :
@@ -52,7 +59,7 @@ export function isChatDelegationSource(value: unknown, ref: ChatDelegationSource
   return Boolean(ownerId && ref.message_id && ref.session_id && ref.trace_id && ref.thread_id &&
     row.id === ref.message_id && row.session_id === ref.session_id && row.trace_id === ref.trace_id &&
     row.project_id === "hocker-one" && row.agi_id === "nova" && row.role === "user" &&
-    typeof row.content === "string" && (ref.kind === "infrastructure" ? isNovaChatInfrastructureConfirmation(row.content) : ref.kind === "inspection_recovery" ? isNovaChatInspectionRecoveryConfirmation(row.content) : ref.kind === "inspection" ? isNovaChatInspectionConfirmation(row.content) : ref.kind === undefined && isNovaChatDelegationConfirmation(row.content)) &&
+    typeof row.content === "string" && (ref.kind === "public_health" ? isNovaChatHealthConfirmation(row.content) : ref.kind === "infrastructure" ? isNovaChatInfrastructureConfirmation(row.content) : ref.kind === "inspection_recovery" ? isNovaChatInspectionRecoveryConfirmation(row.content) : ref.kind === "inspection" ? isNovaChatInspectionConfirmation(row.content) : ref.kind === undefined && isNovaChatDelegationConfirmation(row.content)) &&
     session.id === ref.session_id && session.thread_id === ref.thread_id &&
     session.user_id === ownerId && session.project_id === "hocker-one" && session.agi_id === "nova" &&
     session.channel === "hocker-one" && session.surface === "nova-chat" &&

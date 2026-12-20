@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { requireOwnerAal2Api } from "@/lib/owner-session-gate";
 import { appendAgiMessage, ensureAgiSession, syncAgiTurnToLegacyNova } from "@/lib/agi-session-store";
 import { freeChatNovaHostiaDelegationConfigured, runOneChatNovaHostiaDelegation } from "@/lib/agi-free-delegation-canary";
-import { chatDelegationSameOrigin, isNovaChatDelegationConfirmation, isNovaChatInspectionConfirmation, isNovaChatInspectionRecoveryConfirmation, isNovaChatInfrastructureConfirmation } from "@/lib/nova-chat-delegation-contract";
+import { chatDelegationSameOrigin, isNovaChatDelegationConfirmation, isNovaChatInspectionConfirmation, isNovaChatInspectionRecoveryConfirmation, isNovaChatInfrastructureConfirmation, isNovaChatHealthConfirmation } from "@/lib/nova-chat-delegation-contract";
 
 const PROJECT = "hocker-one";
 type ResponseBody = Record<string, unknown>;
@@ -17,12 +17,13 @@ export async function chatDelegationResponse(request: Request, input: {
   allow_actions: boolean; tools_requested?: unknown;
 }): Promise<ChatDelegationResult> {
   // This endpoint path is isolated from ordinary inference and never falls back.
+  const publicHealth = isNovaChatHealthConfirmation(input.message);
   const infrastructure = isNovaChatInfrastructureConfirmation(input.message);
   const recovery = isNovaChatInspectionRecoveryConfirmation(input.message);
   const inspection = recovery || isNovaChatInspectionConfirmation(input.message);
-  const kind = infrastructure ? "infrastructure" as const : recovery ? "inspection_recovery" as const : inspection ? "inspection" as const : undefined;
-  const route = infrastructure ? "free-chat-nova-hostia-infrastructure" : recovery ? "free-chat-nova-hostia-inspection-recovery" : inspection ? "free-chat-nova-hostia-inspection" : "free-chat-nova-hostia-delegation";
-  if (input.project_id !== PROJECT || (!isNovaChatDelegationConfirmation(input.message) && !inspection && !infrastructure) ||
+  const kind = publicHealth ? "public_health" as const : infrastructure ? "infrastructure" as const : recovery ? "inspection_recovery" as const : inspection ? "inspection" as const : undefined;
+  const route = publicHealth ? "free-chat-nova-hostia-public-health" : infrastructure ? "free-chat-nova-hostia-infrastructure" : recovery ? "free-chat-nova-hostia-inspection-recovery" : inspection ? "free-chat-nova-hostia-inspection" : "free-chat-nova-hostia-delegation";
+  if (input.project_id !== PROJECT || (!isNovaChatDelegationConfirmation(input.message) && !inspection && !infrastructure && !publicHealth) ||
     input.allow_actions || (input.tools_requested !== undefined && (!Array.isArray(input.tools_requested) || input.tools_requested.length !== 0))) {
     return fail(400,"La revisión de HOSTIA requiere una confirmación exclusiva de solo lectura.");
   }
@@ -58,13 +59,29 @@ export async function chatDelegationResponse(request: Request, input: {
       supabase.summary.model_listed !== true || typeof supabase.summary.model !== "string")) {
       return fail(503,"No pude confirmar ambas observaciones de infraestructura. Consulta su estado antes de repetir.");
     }
-    const reply = infrastructure && github && supabase ?
+    const validHealth = (fact:typeof github, key:string, scope:string) =>
+      fact && fact.tool_key===key && fact.scope===scope &&
+      ["reachable","contract_mismatch","redirected","restricted","http_error","unknown"].includes(String(fact.summary.http_state)) &&
+      ["resolved","unknown"].includes(String(fact.summary.dns_state)) &&
+      ["valid","expiring","invalid_certificate","unknown"].includes(String(fact.summary.tls_state)) &&
+      (fact.summary.certificate_expires_at===null || typeof fact.summary.certificate_expires_at==="string") &&
+      fact.summary.uptime_verified===false && fact.summary.cron_verified===false && fact.summary.authenticated_endpoints_verified===false;
+    if (publicHealth && (!observations || observations.length!==2 ||
+      !validHealth(github,"vercel","hostia_hocker_one_public_health") ||
+      !validHealth(supabase,"cloudflare","hostia_coordinator_public_health"))) {
+      return fail(503,"No pude confirmar ambas observaciones públicas. Consulta su estado antes de repetir.");
+    }
+    const labels:Record<string,string>={reachable:"respuesta esperada",contract_mismatch:"respuesta no coincide",redirected:"redirección no seguida",restricted:"acceso restringido",http_error:"error HTTP",unknown:"no confirmado",resolved:"resolución comprobada",valid:"certificado válido",expiring:"certificado próximo a vencer",invalid_certificate:"certificado no válido"};
+    const healthLine=(name:string,fact:NonNullable<typeof github>)=>name+": HTTP "+labels[String(fact.summary.http_state)]+(fact.summary.http_status?" ("+fact.summary.http_status+")":"")+"; DNS "+labels[String(fact.summary.dns_state)]+"; TLS "+labels[String(fact.summary.tls_state)]+(fact.summary.certificate_expires_at?"; vence "+fact.summary.certificate_expires_at:"")+".";
+    const reply = publicHealth && github && supabase ?
+      "Comprobación puntual de salud pública completada.\n\n"+healthLine("Hocker ONE",github)+"\n"+healthLine("Coordinador NOVA",supabase)+"\n\nNOVA: "+summary(result.parent.summary)+"\n\nAnálisis de HOSTIA (orientativo, no evidencia adicional): "+summary(result.child.summary)+"\n\nNo se comprobó uptime histórico, rutas privadas, ejecución de Cron ni configuración DNS autoritativa. Un resultado no confirmado no demuestra una caída. No se modificaron sistemas externos." :
+      infrastructure && github && supabase ?
       "Inspección limitada de infraestructura completada.\n\nVercel: despliegue de producción asignado a hockerone.vercel.app; estado: "+github.summary.deployment_state+".\nCloudflare: modelo "+supabase.summary.model+" encontrado en el catálogo.\n\nNOVA: "+summary(result.parent.summary)+"\n\nAnálisis de HOSTIA (orientativo, no evidencia adicional): "+summary(result.child.summary)+"\n\nNo se comprobaron el tiempo de actividad, endpoints, salud de Workers, DNS, certificados ni facturación. No se modificaron sistemas externos." :
       inspection && github && supabase ? "Inspección limitada completada con dos consultas reales de solo lectura.\n\nGitHub: repositorio HockerAGI/hocker.one accesible; rama principal: "+github.summary.default_branch+"; último envío: "+(github.summary.pushed_at ?? "sin dato")+".\nSupabase: perfil HOSTIA encontrado; estado: "+supabase.summary.status+"; modificaciones bloqueadas.\n\nNOVA: "+summary(result.parent.summary)+"\n\nAnálisis de HOSTIA (orientativo, no evidencia adicional): "+summary(result.child.summary)+"\n\nNo se comprobó la disponibilidad de Vercel ni Cloudflare ni el tiempo de actividad de los servicios. No se modificaron sistemas externos." : "Revisión delegada y completada. NOVA y HOSTIA registraron sus resultados.\n\nNOVA: "+summary(result.parent.summary)+
       "\n\nHOSTIA: "+summary(result.child.summary)+"\n\nSolo lectura: no se usaron herramientas ni se modificaron sistemas externos.";
     const meta = {route,runtime:"hocker-one-unified",verified_execution:true,
-      free_only:true,no_paid_fallback:true,no_autonomous_dispatch:true,model_requests:2,tools_executed:(inspection || infrastructure) ? 2 : 0,external_writes_executed:false,
-      ...((inspection || infrastructure) ? {observed_facts:observations,model_tools_executed:0} : {}),
+      free_only:true,no_paid_fallback:true,no_autonomous_dispatch:true,model_requests:2,tools_executed:(inspection || infrastructure || publicHealth) ? 2 : 0,external_writes_executed:false,
+      ...((inspection || infrastructure || publicHealth) ? {observed_facts:observations,model_tools_executed:0} : {}),
       parent_run_id:result.parent.run_id,parent_result_hash:result.parent.result_hash,
       child_run_id:result.child.run_id,child_result_hash:result.child.result_hash};
     const assistant = await appendAgiMessage({session_id:session.session_id,project_id:PROJECT,agi_id:"nova",

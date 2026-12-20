@@ -41,3 +41,7 @@ jobs:
           HOCKER_CRON_MONITOR_DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ops/monitor-nova-cron.mjs
+
+      - name: Inspect HOSTIA public health, DNS resolution and TLS
+        if: ${{ !cancelled() }}
+        run: node --experimental-strip-types scripts/ops/monitor-hostia-public-health.mjs

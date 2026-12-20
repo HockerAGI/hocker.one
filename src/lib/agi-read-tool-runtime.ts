@@ -8,6 +8,9 @@ import { createAdminSupabase, getAdminSupabaseUrl } from "@/lib/supabase-admin";
 import { HOSTIA_INFRA_TOOLS, assertBoundedInfrastructureAssignment, readBoundedInfrastructure, type HostiaInfraTool, type HostiaInfrastructureObservation } from "./hostia-infra-observation.ts";
 export type { HostiaInfrastructureObservation } from "./hostia-infra-observation.ts";
 
+import { assertHealthGrant, probePublicService, type HostiaHealthObservation } from "./hostia-public-health.ts";
+export type { HostiaHealthObservation } from "./hostia-public-health.ts";
+
 type UntypedSupabase = SupabaseClient<any, "public", any>;
 type JsonRecord = Record<string, unknown>;
 
@@ -166,7 +169,7 @@ export async function readHostiaAssignedObservation(tool: SupportedReadToolKey):
 }
 
 // Read the exact canonical row for this special scope; no general assignment is opened.
-async function loadHostiaInfraAssignment(tool: HostiaInfraTool) {
+async function loadHostiaInfraAssignment(tool: HostiaInfraTool, health = false) {
   hostiaInspectionSource();
   if (!HOSTIA_INFRA_TOOLS.includes(tool)) throw new Error("HOSTIA_INFRA_SCOPE_INVALID");
   const {data,error} = await db().from("agi_agent_tools")
@@ -174,7 +177,8 @@ async function loadHostiaInfraAssignment(tool: HostiaInfraTool) {
     .eq("project_id","hocker-one").eq("agi_id","hostia").eq("tool_key",tool)
     .eq("enabled",false).abortSignal(AbortSignal.timeout(5000)).maybeSingle();
   if (error || !data) throw new Error("HOSTIA_INFRA_ASSIGNMENT_UNAVAILABLE");
-  assertBoundedInfrastructureAssignment(tool,data);
+  if (health) assertHealthGrant(tool,data);
+  else assertBoundedInfrastructureAssignment(tool,data);
   return data;
 }
 
@@ -184,6 +188,16 @@ export async function assertHostiaInfrastructureAssignments(): Promise<void> {
 
 export async function readHostiaInfrastructureObservation(tool: HostiaInfraTool): Promise<HostiaInfrastructureObservation> {
   return readBoundedInfrastructure(tool, await loadHostiaInfraAssignment(tool));
+}
+
+export async function assertHostiaHealthAssignments(): Promise<void> {
+  for (const tool of HOSTIA_INFRA_TOOLS) await loadHostiaInfraAssignment(tool,true);
+}
+
+export async function readHostiaHealthObservation(tool: HostiaInfraTool): Promise<HostiaHealthObservation> {
+  const row=await loadHostiaInfraAssignment(tool,true);
+  assertHealthGrant(tool,row);
+  return probePublicService(tool);
 }
 
 export async function runAgiReadOnlyToolProbe(input: {

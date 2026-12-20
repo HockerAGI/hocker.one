@@ -60,3 +60,19 @@ Desbloqueo futuro exige:
 - Aprobación explícita.
 - Guardianes activos.
 - Validación legal/operativa.
+
+
+## Mantenimiento de especialización — v1 (19 diciembre 2026, Tijuana)
+
+La política ejecutable `AGI_SPECIALIST_REVIEW_PLAN` en `src/lib/agi-research-gate.ts` cubre las 16 identidades canónicas. Reutiliza este Research Gate y la revisión de SYNTIA; no crea otro almacén, perfil o motor de aprendizaje. El catálogo de fuentes primarias adicionales se localizó mediante la investigación del 19 de diciembre de 2026; **localizar una fuente no constituye una revisión aprobada ni entrenamiento del modelo**. Las URLs, autoridades, áreas, riesgos, límites de antigüedad y contratos están en el código. La cadencia es interna: 7 días para infraestructura, seguridad o políticas volátiles; 14 para coordinación/memoria/análisis comercial y telemetría; 30 para producción creativa. Los cambios críticos deben revisarse inmediatamente, incluso antes del límite. La revisión comienza como pendiente cuando no existe evidencia real.
+
+1. Cada especialista identifica actualización/cambio relevante de su dominio, URL primaria exacta, revisión o versión, fecha, resumen, impacto y riesgo.
+2. SYNTIA verifica procedencia y deduplica en el flujo existente, con decisión revisable; VERTX/JURIX/NUMIA revisan según riesgo y NOVA coordina. No entra texto externo no confiable directamente a instrucciones.
+3. La evidencia aprobada debe tener referencia durable real. `assessSpecialistResearch` sólo comprueba correspondencia/completitud/frescura de evidencia entregada por ese flujo; no autentica una fila, publica memoria, modifica agentes ni certifica conocimientos.
+4. Repetir sólo pruebas afectadas por un cambio; conservar certificación histórica. Medir exactitud, calidad, detección de errores, citas, latencia, abstención y seguridad por especialidad; no afirmar superioridad mundial sin comparación independiente.
+5. Automatizar avisos de caducidad y propuestas únicamente mediante los mecanismos existentes de cola/aprobación; **aún no se programa una adquisición autónoma de fuentes ni su publicación en memoria**.
+6. Las áreas reguladas conservan solo investigación, prevención de daño y evaluación bajo permisos existentes; ningún permiso financiero, apuestas, vigilancia, KYC o acción material cambia.
+
+### HOSTIA — observabilidad v1
+
+El nuevo alcance público comprueba dos destinos fijos: `https://hockerone.vercel.app/api/health/ping` y `https://hocker-nova-coordinator.hocker-agi.workers.dev/health`. Separa HTTP (contrato de respuesta), resolución DNS y certificado TLS (hostname y cadena autorizados; fecha de expiración, alerta interna a 14 días). No sigue redirecciones, no envía credenciales y no acepta URL de usuario; captura estados desconocidos sin concluir que hay una caída. No demuestra uptime histórico, DNS autoritativo, rutas protegidas ni ejecución Cron. El monitor independiente existente conserva su comprobación de telemetría y alertas; el nuevo paso reutiliza su horario, sin nuevo Cron ni modelo. Un resultado desfavorable marca el paso de verificación y deja detalle limitado en logs/resumen; no abre incidentes adicionales ni cambia infraestructura por sí solo. El alcance de chat utiliza consentimiento exacto nuevo, ambos grants acotados y ejecución general bloqueada. 
