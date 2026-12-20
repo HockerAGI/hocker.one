@@ -34,3 +34,13 @@ test("new production scope is not previous grant or broad execution",()=>{
  for(const bad of [{...row,enabled:true},{...row,agi_id:"nova"},{...row,policy:{...row.policy,bounded_health_observation:null}},{...row,tool_key:"cloudflare"}])assert.throws(()=>assertHealthGrant("vercel",bad,env));
  assert.throws(()=>assertHealthGrant("vercel",row,{...env,VERCEL_ENV:"preview"}));
 });
+
+
+test("200 body transport failures remain unknown; invalid JSON and oversized body are contract mismatches",async()=>{
+ const broken=await probePublicService("vercel",{...fixture(hocker),fetcher:async()=>new Response(new ReadableStream({start(controller){controller.error(new DOMException("transport failure","TimeoutError"))}}),{status:200})});
+ assert.equal(broken.summary.http_state,"unknown");assert.equal(broken.summary.http_status,"200");
+ for(const body of ["not json","x".repeat(4097)]){
+  const mismatch=await probePublicService("vercel",{...fixture(hocker),fetcher:async()=>new Response(body,{status:200})});
+  assert.equal(mismatch.summary.http_state,"contract_mismatch");assert.equal(mismatch.summary.http_status,"200");
+ }
+});

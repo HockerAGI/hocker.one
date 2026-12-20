@@ -64,10 +64,11 @@ function inspectTls(hostname:string, now:number):Promise<TlsState> {
     });
   });
 }
+class InvalidHealthBody extends Error {}
 async function readSmallJson(response:Response):Promise<unknown> {
-  if(!response.body)throw Error("NO_BODY");
+  if(!response.body)throw new InvalidHealthBody("NO_BODY");
   const reader=response.body.getReader(),decoder=new TextDecoder();let size=0,raw="";
-  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>4096){await reader.cancel();throw Error("BODY_LIMIT")}raw+=decoder.decode(value,{stream:true});}return JSON.parse(raw+decoder.decode());}
+  try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>4096){void reader.cancel().catch(()=>{});throw new InvalidHealthBody("BODY_LIMIT")}raw+=decoder.decode(value,{stream:true});}try{return JSON.parse(raw+decoder.decode());}catch{throw new InvalidHealthBody("INVALID_JSON");}}
   finally{reader.releaseLock();}
 }
 async function httpProbe(tool:HostiaHealthTool, now:number, fetcher:typeof fetch) {
@@ -75,7 +76,9 @@ async function httpProbe(tool:HostiaHealthTool, now:number, fetcher:typeof fetch
     const response=await fetcher(SERVICE_TARGETS[tool].url,{method:"GET",redirect:"manual",credentials:"omit",cache:"no-store",headers:{Accept:"application/json"},signal:AbortSignal.timeout(LIMIT_MS)});
     const status=String(response.status);
     if(response.status!==200){void response.body?.cancel().catch(()=>{});return {http_state:response.status>=300&&response.status<400?"redirected":[401,403].includes(response.status)?"restricted":"http_error",http_status:status};}
-    const body=record(await readSmallJson(response).catch(()=>null));
+    let body:Record<string,unknown>;
+    try{body=record(await readSmallJson(response));}
+    catch(error){return {http_state:error instanceof InvalidHealthBody?"contract_mismatch":"unknown",http_status:status};}
     const ts=typeof body.timestamp==="string"?Date.parse(body.timestamp):NaN;
     const match=body.ok===true&&body.service===SERVICE_TARGETS[tool].service&&(tool==="vercel"?
       body.status==="online"&&Number.isFinite(ts)&&Math.abs(now-ts)<=120000:
@@ -94,3 +97,4 @@ export async function probePublicService(tool:HostiaHealthTool,deps:HealthDeps={
   return {tool_key:tool,source_url:target.url,scope:target.scope,checked_at:new Date(now).toISOString(),
     summary:{...http,dns_state:dns,...cert,uptime_verified:false,cron_verified:false,authenticated_endpoints_verified:false,authoritative_dns_config_verified:false}};
 }
+
