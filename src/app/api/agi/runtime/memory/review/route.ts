@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto";
 import { json, parseBody, parseQuery, requireProjectRole, toApiError } from "@/app/api/_lib";
 import { readSpecialistResearchStatus, queueCuratedSpecialistResearch } from "@/lib/syntia-specialist-research";
+import { readSyntiaReviewPilot } from "@/lib/syntia-review-pilot";
 import { requireOwnerAal2Api } from "@/lib/owner-session-gate";
 import {
   decideSyntiaMemoryReview,
@@ -15,14 +16,16 @@ export async function GET(req: Request) {
     const query = parseQuery(req);
     const projectId = query.get("project_id") || "hocker-one";
     const ctx = await requireProjectRole(projectId, ["owner", "admin", "operator", "viewer"]);
-    const [snapshot, specialistResearch] = await Promise.all([
+    const [snapshot, specialistResearch, specialistAdvisory] = await Promise.all([
       listSyntiaMemoryReviewQueue(ctx.project_id, Number(query.get("limit") || 50)),
       readSpecialistResearchStatus(ctx.project_id),
+      ctx.project_id==="hocker-one"?readSyntiaReviewPilot():Promise.resolve(null),
     ]);
 
     return json({
       ...snapshot,
       specialist_research: specialistResearch,
+      specialist_advisory: specialistAdvisory,
       role: ctx.role,
       message: "Memory Review Gate 12.7H leído con seguridad. GET no publica memoria.",
     });
@@ -87,3 +90,4 @@ export async function POST(req: Request) {
     return json({ ...err.body, trace_id: traceId }, err.status);
   }
 }
+

@@ -45,6 +45,7 @@ function validApproval(row: Row | undefined, eventAt: number, now: number, actor
   const at = time(row.created_at);
   return Boolean(text(row.id)) && row.decision === "approved" && note.gate_actor === actor &&
     note.version === "12.7H-1" && note.reviewer_role_body_ignored === true && note.specialist_research_digest===digest &&
+    Boolean(text(note.specialist_advisory_run_id)) && /^[a-f0-9]{64}$/.test(text(note.specialist_advisory_result_hash)) &&
     saneTime(at, now) && at >= eventAt;
 }
 
@@ -84,6 +85,8 @@ function sourceState(agiId: string, sourceId: string, url: string, rows: Evidenc
   const syntia = latest(reviews.filter(row => row.reviewer_agi_id === "syntia" && row.reviewer_role === "reviewer"), now);
   const owner = latest(reviews.filter(row => row.reviewer_agi_id === "nova" && row.reviewer_role === "owner"), now);
   if (!validApproval(syntia,eventAt,now,"internal",digest) || !validApproval(owner,eventAt,now,"session_owner",digest) ||
+      asRow(owner.policy_notes).specialist_advisory_run_id!==asRow(syntia.policy_notes).specialist_advisory_run_id ||
+      asRow(owner.policy_notes).specialist_advisory_result_hash!==asRow(syntia.policy_notes).specialist_advisory_result_hash ||
       time(owner.created_at) < time(syntia.created_at) || !saneTime(time(event.reviewed_at),now) ||
       time(event.reviewed_at) < time(owner.created_at)) return result("unverified",consulted);
   const exact = rows.memories.filter(row => {
@@ -164,3 +167,4 @@ export function buildCuratedProposals(now=Date.now()) {
 export function pickUnseenProposals(proposals:ReturnType<typeof buildCuratedProposals>,seen:ReadonlySet<string>,limit:number,now:number){
   return proposals.filter(x=>!seen.has(x.source_hash)&&time(x.expires_at)>now).slice(0,Math.max(0,Math.min(limit,3)));
 }
+

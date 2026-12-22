@@ -68,6 +68,10 @@ const sql = [
   "alter table public.agi_learning_events enable row level security; alter table public.agi_learning_reviews enable row level security; alter table public.agi_memory_mirror enable row level security;",
   "revoke all on public.agi_learning_events, public.agi_learning_reviews, public.agi_memory_mirror from public, anon, authenticated;",
   "grant select, insert on public.agi_learning_events, public.agi_learning_reviews, public.agi_memory_mirror to service_role;",
+  "create table public.agi_tasks (id uuid primary key,project_id text,agi_id text,status text,idempotency_key text,attempt_count integer,max_attempts integer,input jsonb,output jsonb,result_hash text);",
+  "alter table public.agi_tasks enable row level security;",
+  "revoke all on public.agi_tasks from public, anon, authenticated;",
+  "grant select on public.agi_tasks to service_role;",
   "insert into public.projects(id) values ('hocker-one');",
   "notify pgrst, 'reload schema';", "commit;"
 ].join("\n");
@@ -141,12 +145,13 @@ for(const tableName of ["agi_sessions","agi_messages","agi_action_queue"]) {
 }
 console.log("PASS real PostgREST direct-access denial for private history and queue");
 const log=openSync(join(lab,"next.log"),"w",0o600);
+const fixtureInternalToken=randomBytes(32).toString("hex");
 const child=spawn(process.execPath,["node_modules/next/dist/bin/next","dev","--webpack","--hostname","127.0.0.1","--port","3000"],{
   cwd:root,stdio:["ignore",log,log],
   // Deliberately do not inherit CI tokens, external provider credentials or production configuration.
   env:{PATH:process.env.PATH,HOME:lab,TMPDIR:lab,NEXT_TELEMETRY_DISABLED:"1",
     NEXT_PUBLIC_SUPABASE_URL:api,NEXT_PUBLIC_SUPABASE_ANON_KEY:anon,
-    SUPABASE_URL:api,SUPABASE_SERVICE_ROLE_KEY:service,NEXT_PUBLIC_HOCKER_PROJECT_ID:"hocker-one"}
+    SUPABASE_URL:api,SUPABASE_SERVICE_ROLE_KEY:service,NEXT_PUBLIC_HOCKER_PROJECT_ID:"hocker-one",HOCKER_ONE_INTERNAL_TOKEN:fixtureInternalToken}
 });
 closeSync(log);
 const history="/api/nova/history?project_id=hocker-one";
@@ -201,6 +206,7 @@ try {
   await get(researchPath,outsider,403,"nonmember research state");
   const sourceStatus=await get(researchPath,owner,200,"Owner read-only specialist evidence");
   assert.equal(sourceStatus.specialist_research.ok,true);
+  assert.equal(sourceStatus.specialist_advisory.status,"not_started");
   assert.equal(sourceStatus.specialist_research.specialists.length,16);
   assert.equal(sourceStatus.specialist_research.counts.pending,1);
   assert.equal(sourceStatus.specialist_research.counts.current,0);
@@ -228,6 +234,13 @@ try {
   assert.equal(wrongOrigin.reason,"origin_not_allowed");
   const disabled=await queueResearch(owner,409);
   assert.equal(disabled.reason,"intake_disabled");
+  // Actual internal-gate credential generated exclusively for this local stack:
+  // caller-supplied proof may not impersonate an actual recorded reviewer run.
+  const fakeProof=await fetch("http://127.0.0.1:3000/api/agi/learning/review",{method:"POST",headers:{"content-type":"application/json","x-hocker-internal-key":fixtureInternalToken},body:JSON.stringify({project_id:"hocker-one",learning_event_id:fixtureResearch.id,decision:"approved",publish_to_memory:false,policy_notes:{specialist_advisory_run_id:randomUUID(),specialist_advisory_result_hash:"a".repeat(64)}}),redirect:"manual",signal:AbortSignal.timeout(90000)});
+  assert.equal(fakeProof.status,409,"Internal caller cannot approve specialist source without verified advisory");
+  assert.equal((await fakeProof.json()).reason,"specialist_verified_advisory_required");
+  assert.equal(checked(await admin.from("agi_learning_reviews").select("id"),"verify no forged review").length,0);
+  console.log("PASS actual internal API gate rejects caller-supplied advisory proof");
   const noSyntia=await fetch("http://127.0.0.1:3000/api/agi/runtime/memory/review",{method:"POST",headers:{"content-type":"application/json",Cookie:owner.cookie()},body:JSON.stringify({project_id:"hocker-one",action:"decision",learning_event_id:fixtureResearch.id,decision:"approved",publish_to_memory:true}),redirect:"manual",signal:AbortSignal.timeout(90000)});
   assert.equal(noSyntia.status,409,"Owner cannot publish specialist source before SYNTIA approval");
   assert.equal((await noSyntia.json()).reason,"specialist_syntia_review_required");
@@ -343,3 +356,4 @@ try {
 } finally {
   child.kill("SIGTERM");
 }
+
