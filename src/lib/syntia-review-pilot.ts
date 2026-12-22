@@ -7,7 +7,7 @@ import { CF_FREE_MODEL, CF_MAX_INPUT_CHARS, cloudflareFreePilotConfigured } from
 import { cloudflareWorkersAiProvider } from "@/lib/agi-model-providers/cloudflare-workers-ai";
 import { buildCanonicalProfilePrompt, requireCanonicalAgi } from "@/lib/hocker-agi-operational";
 import { buildCuratedProposals, SPECIALIST_PROJECT } from "@/lib/syntia-specialist-evidence";
-import { SRE_URL, SRE_PILOT_KEY, SRE_PROVIDER, verifySreProposal, fetchSreEvidence, parseSyntiaAssessment, reviewHash, verifySyntiaPilotRun } from "@/lib/syntia-review-pilot-contract";
+import { SRE_URL, SRE_PILOT_KEY, SRE_PROVIDER, verifySreProposal, fetchSreEvidence, parseSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus } from "@/lib/syntia-review-pilot-contract";
 
 const PROJECT=SPECIALIST_PROJECT;
 type Row=Record<string,unknown>;
@@ -37,12 +37,13 @@ export async function readSyntiaReviewPilot(event?:Row){
   try{
     const task=await readExistingTask();
     if(!task)return {status:"not_started" as const,...scope};
-    if(task.status!=="completed")return {status:task.status==="failed"?"failed" as const:"unconfirmed" as const,...scope};
-    const proposal=event??await currentProposal();
-    if(!proposal)return {status:"unconfirmed" as const,...scope};
+    if(task.status!=="completed"&&task.status!=="failed")return {status:"unconfirmed" as const,...scope};
     const {data:runs,error,count}=await createAdminSupabase().from("agi_runs").select(runProjection,{count:"exact"})
       .eq("project_id",PROJECT).eq("task_id",task.id).limit(2);
     if(error||count!==1||runs?.length!==1||!runs[0])return {status:"unconfirmed" as const,...scope};
+    if(task.status==="failed")return {status:runs[0].status==="failed"&&runs[0].agi_id==="syntia"?"failed" as const:"unconfirmed" as const,...scope};
+    const proposal=event??await currentProposal();
+    if(!proposal)return {status:"unconfirmed" as const,...scope};
     const verified=verifySyntiaPilotRun(proposal,task,runs[0]);
     return verified??{status:"unconfirmed" as const,...scope};
   }catch{return {status:"unavailable" as const,...scope};}
@@ -87,7 +88,7 @@ export async function runScheduledSyntiaReviewPilot(){
   }).select("id").single();
   if(reserveError||!task)return {status:reserveError?.code==="23505"?"already_reserved" as const:"reservation_unconfirmed" as const,...scope};
   let runId:string|null=null;
-  let completing=false;
+  let phase:"starting"|"running"|"completing"="starting";
   let source:Awaited<ReturnType<typeof fetchSreEvidence>>|null=null;
   try{
     const started=await rpc.rpc<Array<{run_id:string}>>("start_serverless_agi_execution",{
@@ -95,7 +96,8 @@ export async function runScheduledSyntiaReviewPilot(){
       p_input:input,p_trace_id:randomUUID(),p_attempt:1,
     });
     runId=started.data?.[0]?.run_id??null;
-    if(started.error||!runId)throw Error("SYNTIA_PILOT_START_UNCONFIRMED");
+    if(started.error||!runId)return {status:"start_unconfirmed" as const,...scope};
+    phase="running";
     source=await fetchSreEvidence();
     const latest=await currentProposal();
     if(!latest||verifySreProposal(latest)!==digest||!configured())throw Error("SYNTIA_PILOT_PROPOSAL_CHANGED");
@@ -122,7 +124,7 @@ export async function runScheduledSyntiaReviewPilot(){
       worker_id:workerId,provider:SRE_PROVIDER,model:CF_FREE_MODEL,attempt:1,input,output,result_hash:resultHash,evidence}))
       throw Error("SYNTIA_PILOT_EVIDENCE_INVALID");
     // An uncertain finalizer is NOT retried and must not be overwritten by a failure.
-    completing=true;
+    phase="completing";
     const ended=await rpc.rpc<Array<{run_id:string;result_hash:string}>>("complete_serverless_agi_execution",{
       p_task_id:task.id,p_worker_id:workerId,p_run_id:runId,p_output:output,p_evidence:evidence,p_result_hash:resultHash,
     });
@@ -132,7 +134,8 @@ export async function runScheduledSyntiaReviewPilot(){
     const persisted=await readSyntiaReviewPilot();
     return {status:persisted.status,...scope};
   }catch(error){
-    if(completing)return {status:"completion_unconfirmed" as const,...scope};
+    const uncertain=pilotUncertainStatus(phase);
+    if(uncertain)return {status:uncertain,...scope};
     const reason=error instanceof Error&&/^SYNTIA_[A-Z_]+$/.test(error.message)?error.message:"SYNTIA_PILOT_FAILED";
     try{
       const failureProof=[{kind:"syntia_specialist_advisory_failure",task_id:task.id,run_id:runId,worker_id:workerId,
@@ -144,6 +147,10 @@ export async function runScheduledSyntiaReviewPilot(){
           result_hash:null,finished_at:new Date().toISOString()}).eq("id",runId).eq("status","running").eq("worker_id",workerId);
         if(runError)return {status:"failure_unconfirmed" as const,...scope};
       }
+      const recordedTask=await readExistingTask();
+      const recordedRun=runId?await sb.from("agi_runs").select("id,status,worker_id").eq("project_id",PROJECT).eq("id",runId).maybeSingle():null;
+      if(recordedTask?.id!==task.id||recordedTask.status!=="failed"||recordedRun?.error||recordedRun?.data?.status!=="failed"||
+        recordedRun.data.worker_id!==workerId)return {status:"failure_unconfirmed" as const,...scope};
       return {status:"failed" as const,...scope};
     }catch{return {status:"failure_unconfirmed" as const,...scope};}
   }

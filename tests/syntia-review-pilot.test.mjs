@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SRE_URL, SRE_PILOT_KEY, verifySreProposal, extractSreEvidence, fetchSreEvidence, parseSyntiaAssessment, reviewHash, verifySyntiaPilotRun } from "../src/lib/syntia-review-pilot-contract.ts";
+import { SRE_URL, SRE_PILOT_KEY, verifySreProposal, extractSreEvidence, fetchSreEvidence, parseSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus } from "../src/lib/syntia-review-pilot-contract.ts";
 import { buildCuratedProposals } from "../src/lib/syntia-specialist-evidence.ts";
 const now=Date.parse("2026-12-21T18:40:00Z");
 const proposal=buildCuratedProposals(now).find(x=>x.source_url===SRE_URL);
@@ -55,8 +55,15 @@ test("verified execution binds exact task, run, proposal, source and result hash
  const task={id:"task",project_id:"hocker-one",agi_id:"syntia",idempotency_key:SRE_PILOT_KEY,attempt_count:1,max_attempts:1,status:"completed",input,output,result_hash:hash};
  const run={id:"run",task_id:"task",project_id:"hocker-one",agi_id:"syntia",worker_id:worker,status:"completed",provider:output.provider,model:output.model,attempt:1,input,output,result_hash:hash,evidence:[proof]};
  assert.ok(verifySyntiaPilotRun(event,task,run,now));
+ assert.equal(verifySyntiaPilotRun(event,task,run,now).current_for_review,true);
+ const historical=verifySyntiaPilotRun({...event,status:"approved"},task,run,Date.parse("2026-12-29"));
+ assert.equal(historical?.status,"verified_advisory");
+ assert.equal(historical?.current_for_review,false);
+ assert.equal(verifySyntiaPilotRun({...event,status:"approved",learning_summary:"altered"},task,run,now),null);
  assert.equal(verifySyntiaPilotRun({...event,learning_summary:"changed"},task,run,now),null);
  assert.equal(verifySyntiaPilotRun(event,{...task,result_hash:"wrong"},run,now),null);
  assert.equal(verifySyntiaPilotRun(event,task,{...run,evidence:[{...proof,source_sha256:"wrong"}]},now),null);
  assert.equal(verifySyntiaPilotRun(event,task,{...run,output:{...output,approved:true}},now),null);
 });
+
+test("start and completion uncertainty never permits failure mutation",()=>{assert.equal(pilotUncertainStatus("starting"),"start_unconfirmed");assert.equal(pilotUncertainStatus("completing"),"completion_unconfirmed");assert.equal(pilotUncertainStatus("running"),null);});

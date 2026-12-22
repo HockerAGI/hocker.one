@@ -151,7 +151,7 @@ export default async function MemoryReviewPage() {
                 <p>{advisory.assessment.reason}</p>
                 <p>{advisory.assessment.limitations}</p>
                 <p><a href={advisory.source_url} target="_blank" rel="noreferrer" className="text-sky-200 underline">Fuente consultada</a> · {safeDate(advisory.observed_at)}</p>
-                <p className="text-xs text-amber-200">Evaluación orientativa; no aprueba ni publica conocimiento.</p>
+                <p className="text-xs text-amber-200">{advisory.current_for_review?"Evaluación orientativa; no aprueba ni publica conocimiento.":"Evaluación histórica; no autoriza una nueva revisión."}</p>
               </div>
             ) : <p className="mt-2 text-sm text-amber-200">{advisory.status==="not_started"?"Sin ejecución comprobada.":advisory.status==="failed"?"Evaluación fallida; no se repetirá automáticamente.":"No se pudo confirmar una evaluación completa."}</p>}
             <div className="mt-4"><SpecialistResearchIntakeButton /></div>

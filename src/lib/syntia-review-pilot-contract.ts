@@ -89,8 +89,17 @@ export function parseSyntiaAssessment(raw:string):Assessment|null{
   }catch{return null;}
 }
 
+export function pilotUncertainStatus(phase:"starting"|"running"|"completing"){
+  return phase==="starting"?"start_unconfirmed" as const:phase==="completing"?"completion_unconfirmed" as const:null;
+}
+
 export function verifySyntiaPilotRun(event:Row,task:Row,run:Row,now=Date.now()){
-  const digest=verifySreProposal(event,now),input=row(task.input),out=row(run.output),source=row(out.source),usage=row(out.usage);
+  const input=row(task.input),out=row(run.output),source=row(out.source),usage=row(out.usage);
+  // Historical verification is tied to the actual observation time, not today's
+  // proposal state. Eligibility for a new approval is checked separately.
+  const observed=at(source.observed_at);
+  const digest=["pending_review","approved","rejected","blocked"].includes(String(event.status))&&Number.isFinite(observed)&&observed<=now
+    ?verifySreProposal({...event,status:"pending_review"},observed):null;
   const proof=Array.isArray(run.evidence)&&run.evidence.length===1?row(run.evidence[0]):{};
   const assessment=parseSyntiaAssessment(JSON.stringify(out.assessment??null));
   if(!digest||!assessment||task.project_id!==SPECIALIST_PROJECT||run.project_id!==SPECIALIST_PROJECT||
@@ -113,5 +122,5 @@ export function verifySyntiaPilotRun(event:Row,task:Row,run:Row,now=Date.now()){
     proof.kind!=="verified_syntia_specialist_advisory_v1"||proof.task_id!==task.id||proof.run_id!==run.id||proof.worker_id!==run.worker_id||
     proof.model_input_sha256!==out.model_input_sha256||proof.model_response_sha256!==out.model_response_sha256||proof.proposal_digest!==digest||proof.source_sha256!==source.document_sha256||proof.input_sha256!==reviewHash(input)||proof.output_sha256!==run.result_hash)return null;
   return {status:"verified_advisory" as const,proposal_id:event.id,run_id:run.id,result_hash:run.result_hash,
-    source_url:SRE_URL,observed_at:String(source.observed_at),assessment,approved:false as const,published:false as const};
+    source_url:SRE_URL,observed_at:String(source.observed_at),assessment,current_for_review:verifySreProposal(event,now)===digest,approved:false as const,published:false as const};
 }

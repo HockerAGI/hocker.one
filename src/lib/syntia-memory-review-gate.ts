@@ -208,9 +208,9 @@ export async function decideSyntiaMemoryReview(
     // A model run is advisory, never an approval. A trusted internal reviewer
     // must separately decide, but cannot approve a source without its exact durable proof.
     const advisory=await readSyntiaReviewPilot(learning);
-    if(actor==="internal"&&(advisory.status!=="verified_advisory"||advisory.assessment.assessment!=="supported"))
+    if(actor==="internal"&&(advisory.status!=="verified_advisory"||!advisory.current_for_review||advisory.assessment.assessment!=="supported"))
       return {ok:false,http_status:409,trace_id:traceId,reason:"specialist_verified_advisory_required",published:false};
-    if(advisory.status==="verified_advisory"&&advisory.assessment.assessment==="supported")
+    if(advisory.status==="verified_advisory"&&advisory.current_for_review&&advisory.assessment.assessment==="supported")
       specialistProof={specialist_advisory_run_id:String(advisory.run_id),specialist_advisory_result_hash:String(advisory.result_hash)};
     if(publishToMemory){
       const {data:previous,error}=await db.from("agi_learning_reviews")
