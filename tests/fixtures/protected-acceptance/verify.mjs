@@ -137,7 +137,10 @@ checked(await admin.from("agi_action_queue").insert(action),"seed local action")
 const snapshot=async()=>checked(await admin.from("agi_action_queue").select("status,updated_at,approved_at,executed_at").eq("id",action.id).single(),"action state");
 const before=await snapshot();
 const fixtureResearch={id:randomUUID(),project_id:"hocker-one",source_type:"official_source",official_source:true,source_url:"https://sre.google/workbook/monitoring/",applies_to_agi_ids:["hostia"],status:"pending_review",source_agi_id:"syntia",learning_category:"specialist_research",source_hash:"a".repeat(64),expires_at:new Date(Date.now()+5*86400000).toISOString(),learning_title:"Local fixture only",learning_summary:"Local source fixture",evidence:{specialist_research:{version:"specialist-source-evidence-v1",source_id:"sre-monitoring",consulted_at:new Date(Date.now()-60000).toISOString(),revision:"Local fixture",risk_note:"Local fixture only",provenance:"local_test"}}};
-checked(await admin.from("agi_learning_events").insert([fixtureResearch,{...fixtureResearch,id:randomUUID(),project_id:"fixture-other",applies_to_agi_ids:["nova"]}]),"seed local pending source and foreign scope");
+const expiredResearch={...fixtureResearch,id:randomUUID(),source_url:"https://developers.cloudflare.com/workers/observability/logs/workers-logs/",source_hash:"b".repeat(64),
+  created_at:new Date(Date.now()-6*86400000+60000).toISOString(),expires_at:new Date(Date.now()-86400000).toISOString(),
+  evidence:{specialist_research:{...fixtureResearch.evidence.specialist_research,source_id:"cloudflare-observability",consulted_at:new Date(Date.now()-6*86400000).toISOString()}}};
+checked(await admin.from("agi_learning_events").insert([fixtureResearch,expiredResearch,{...fixtureResearch,id:randomUUID(),project_id:"fixture-other",applies_to_agi_ids:["nova"]}]),"seed local pending, expired and foreign source scope");
 
 for(const tableName of ["agi_sessions","agi_messages","agi_action_queue"]) {
   const result=await owner.client.from(tableName).select("id").limit(1);
@@ -210,6 +213,17 @@ try {
   assert.equal(sourceStatus.specialist_research.specialists.length,16);
   assert.equal(sourceStatus.specialist_research.counts.pending,1);
   assert.equal(sourceStatus.specialist_research.counts.current,0);
+  assert.equal(sourceStatus.specialist_research.counts.stale,1);
+  const plan=sourceStatus.specialist_research.renewal_plan;
+  assert.equal(plan.source_count,1);
+  assert.equal(plan.assignment_count,1);
+  assert.equal(plan.sources[0].source_id,"cloudflare-observability");
+  assert.deepEqual(plan.sources[0].assignments.map(x=>[x.agi_id,x.reason]),[["hostia","expired_pending_review"]]);
+  assert.equal(plan.requires_new_observation,true);
+  assert.equal(plan.authorizes_submission,false);
+  assert.equal(plan.authorizes_publication,false);
+  assert.equal(sourceStatus.specialist_research.specialists.find(x=>x.agi_id==="hostia").sources.find(x=>x.source_id==="cloudflare-observability").ready_for_owner,false);
+  console.log("PASS expired source read-only renewal plan from real local PostgREST");
   assert.equal(sourceStatus.specialist_research.specialists.find(x=>x.agi_id==="nova").sources.find(x=>x.source_id==="sre-monitoring").state,"missing");
   await queueResearch(owner,403);
   await queueResearch(viewer,403);
@@ -245,7 +259,7 @@ try {
   assert.equal(noSyntia.status,409,"Owner cannot publish specialist source before SYNTIA approval");
   assert.equal((await noSyntia.json()).reason,"specialist_syntia_review_required");
 
-  assert.equal(checked(await admin.from("agi_learning_events").select("id").eq("project_id","hocker-one"),"verify no source write").length,1);
+  assert.equal(checked(await admin.from("agi_learning_events").select("id").eq("project_id","hocker-one"),"verify no source write").length,2);
   console.log("PASS authenticated source intake remains disabled outside production and denies foreign origin");
 
   await verifyMobile({lab,cookie:owner.cookie(),own,foreign,action});
