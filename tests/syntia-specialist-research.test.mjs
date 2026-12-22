@@ -57,3 +57,81 @@ test("curated research is real dated proposal material, covers 16 AGIs, never re
  assert.equal(pickUnseenProposals(proposals,new Set(),3,Date.parse("2027-02-01")).length,0);
 });
 
+test("expired pending review becomes due without authorizing submission or publication",()=>{
+ const pending={...event,status:"pending_review"};
+ const cutoff=Date.parse(pending.expires_at);
+ const data={events:[pending],reviews:[],memories:[]};
+ const before=buildSpecialistStatus(data,cutoff-1);
+ const at=buildSpecialistStatus(data,cutoff);
+ assert.equal(state(data,cutoff-1),"pending");
+ assert.equal(state(data,cutoff),"stale");
+ assert.equal(before.renewal_plan.sources.length,0);
+ assert.equal(at.renewal_plan.sources.length,1);
+ const renewal=at.renewal_plan.sources[0];
+ assert.equal(renewal.source_id,"sre-monitoring");
+ assert.deepEqual(renewal.assignments.map(x=>x.agi_id).sort(),[...p.applies_to_agi_ids].sort());
+ assert.ok(renewal.assignments.every(x=>x.reason==="expired_pending_review"&&x.due_at===pending.expires_at));
+ assert.equal(at.renewal_plan.requires_new_observation,true);
+ assert.equal(at.renewal_plan.authorizes_submission,false);
+ assert.equal(at.renewal_plan.authorizes_publication,false);
+ const hostia=at.specialists.find(x=>x.agi_id==="hostia").sources.find(x=>x.source_id==="sre-monitoring");
+ assert.equal(hostia.ready_for_owner,false);
+});
+test("missing, malformed, rejected, blocked and inconsistent review never become renewal candidates",()=>{
+ const cutoff=Date.parse(p.expires_at);
+ const invalids=[
+  {...event,status:"pending_review",evidence:{}},
+  {...event,status:"pending_review",expires_at:"bad"},
+  {...event,status:"pending_review",source_hash:"invalid"},
+  {...event,status:"pending_review",applies_to_agi_ids:["hostia","unknown"]},
+  {...event,status:"rejected"},
+  {...event,status:"blocked"},
+ ];
+ for(const candidate of invalids){
+  const status=buildSpecialistStatus({events:[candidate],reviews:[],memories:[]},cutoff);
+  assert.equal(status.renewal_plan.sources.length,0);
+  assert.equal(status.counts.stale,0);
+ }
+ const conflicting={...syntia,decision:"rejected"};
+ const status=buildSpecialistStatus({events:[{...event,status:"pending_review"}],reviews:[conflicting],memories:[]},cutoff);
+ assert.equal(status.renewal_plan.sources.length,0);
+ assert.equal(status.specialists.find(x=>x.agi_id==="hostia").sources.find(x=>x.source_id==="sre-monitoring").state,"unverified");
+ assert.equal(buildSpecialistStatus({events:[],reviews:[],memories:[]},cutoff).renewal_plan.sources.length,0);
+});
+test("verified expired approved source renews once per source; fresh revision supersedes old evidence",()=>{
+ const cutoff=Date.parse(p.expires_at);
+ const status=buildSpecialistStatus(records,cutoff);
+ assert.equal(status.renewal_plan.sources.length,1);
+ assert.ok(status.renewal_plan.sources[0].assignments.every(x=>x.reason==="expired_approved_memory"));
+ const consulted_at=new Date(cutoff+1000).toISOString();
+ const expires_at=new Date(cutoff+7*86400000+1000).toISOString();
+ const next={...event,id:"fresh",status:"pending_review",created_at:consulted_at,expires_at,source_hash:"c".repeat(64),
+  evidence:{specialist_research:{...p.evidence.specialist_research,consulted_at,revision:"fresh document observation"}}};
+ const newer=buildSpecialistStatus({...records,events:[event,next]},cutoff+2000);
+ assert.equal(newer.renewal_plan.sources.length,0);
+ assert.equal(state({...records,events:[event,next]},cutoff+2000),"pending");
+ const rejected=buildSpecialistStatus({...records,events:[event,{...next,status:"rejected"}]},cutoff+2000);
+ assert.equal(rejected.renewal_plan.sources.length,0);
+ assert.equal(state({...records,events:[event,{...next,status:"rejected"}]},cutoff+2000),"rejected");
+});
+test("initial pilot and consumed proposal identities remain unchanged",()=>{
+ const proposals=buildCuratedProposals(now);
+ const ids=proposals.slice(0,3).map(x=>x.proposal_id);
+ assert.deepEqual(ids,["60e726a3-95d0-522e-8005-a4260d893c0d","edf1aeb5-f239-5e82-8c47-6fe0ed8fdd52","00d9da3c-d8c6-5b5f-8592-1b28c006f509"]);
+});
+test("renewal plan excludes a fresher assignment and does not preserve expired owner readiness",()=>{
+ const cutoff=Date.parse(p.expires_at);
+ const pending={...event,status:"pending_review"};
+ const ready=buildSpecialistStatus({events:[pending],reviews:[syntia],memories:[]},cutoff-1);
+ assert.equal(ready.specialists.find(x=>x.agi_id==="hostia").sources.find(x=>x.source_id==="sre-monitoring").ready_for_owner,true);
+ const expired=buildSpecialistStatus({events:[pending],reviews:[syntia],memories:[]},cutoff);
+ assert.equal(expired.specialists.find(x=>x.agi_id==="hostia").sources.find(x=>x.source_id==="sre-monitoring").ready_for_owner,false);
+ const consulted_at=new Date(cutoff+1000).toISOString();
+ const newer={...pending,id:"fresh-hostia",applies_to_agi_ids:["hostia"],created_at:consulted_at,
+  expires_at:new Date(cutoff+7*86400000+1000).toISOString(),source_hash:"d".repeat(64),
+  evidence:{specialist_research:{...p.evidence.specialist_research,consulted_at,revision:"new Hostia observation"}}};
+ const grouped=buildSpecialistStatus({events:[pending,newer],reviews:[syntia],memories:[]},cutoff+2000);
+ assert.equal(grouped.renewal_plan.source_count,1);
+ assert.deepEqual(grouped.renewal_plan.sources[0].assignments.map(x=>x.agi_id).sort(),p.applies_to_agi_ids.filter(x=>x!=="hostia").sort());
+ assert.equal(state({events:[pending,newer],reviews:[syntia],memories:[]},cutoff+2000),"pending");
+});
