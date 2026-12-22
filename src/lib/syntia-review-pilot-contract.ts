@@ -38,9 +38,36 @@ const EXCERPT_RULES=[
 // These are limited passages, not a general HTML parser or proof about the entire document.
 // Do not follow links, scripts or embedded instructions. Changed/missing passages fail closed.
 export function extractSreEvidence(html:string):Excerpt[]{
-  const cleaned=html.replace(/<!--[\s\S]*?-->/g,"").replace(/<(script|style|template|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,"");
-  const paragraphs=[...cleaned.matchAll(/<p(?:\s[^>]*)?>([\s\S]*?)<\/p\s*>/gi)].map(m=>
-    m[1]!.replace(/<[^>]*>/g," ").replace(/&nbsp;|&#160;/gi," ").replace(/&amp;/gi,"&").replace(/&quot;/gi,'"').replace(/&#39;|&apos;/gi,"'").replace(/\s+/g," ").trim());
+  // Scan tokens without rewriting the document: never join fragments of markup
+  // or double-decode entities. Only text from complete, ordinary paragraphs
+  // qualifies; unsupported markup inside a paragraph fails that candidate.
+  const tokens=/<(?:!--[\s\S]*?-->|(script|style|template|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>|[^>]*>)|[^<]+|</gi;
+  const paragraphs:string[]=[];
+  let parts:string[]|null=null,valid=false;
+  for(const match of html.matchAll(tokens)){
+    const token=match[0];
+    if(token.startsWith("<!--")){
+      if(!token.endsWith("-->"))throw Error("SYNTIA_SOURCE_MARKUP_UNVERIFIED");
+      if(parts)valid=false;
+    }else if(match[1]){
+      if(parts)valid=false;
+    }else if(/^<(?:script|style|template|noscript)\b/i.test(token)){
+      throw Error("SYNTIA_SOURCE_MARKUP_UNVERIFIED");
+    }else if(/^<p(?:\s[^<>]*)?>$/i.test(token)){
+      if(parts)throw Error("SYNTIA_SOURCE_MARKUP_UNVERIFIED");
+      parts=[];valid=true;
+    }else if(/^<\/p\s*>$/i.test(token)){
+      if(parts&&valid){
+        const paragraph=parts.join(" ").replace(/\s+/g," ").trim();
+        if(!/[<>]/.test(paragraph))paragraphs.push(paragraph);
+      }
+      parts=null;valid=false;
+    }else if(parts){
+      if(token.startsWith("<")){
+        if(!/^<\/?(?:a|em|strong|b|i|code|span|sup|sub|br)\b[^<>]*>$/i.test(token))valid=false;
+      }else parts.push(token);
+    }
+  }
   return EXCERPT_RULES.map(rule=>{
     const matches=paragraphs.filter(p=>rule.terms.every(t=>p.toLowerCase().includes(t)));
     if(matches.length!==1||!matches[0]||matches[0].length>MAX_EXCERPT)throw Error("SYNTIA_SOURCE_PASSAGES_UNVERIFIED");

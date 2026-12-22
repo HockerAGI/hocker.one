@@ -25,6 +25,11 @@ test("source evidence requires both relevant paragraphs and ignores script text"
  assert.ok(evidence.every(x=>x.text.startsWith("Fixture:")));
  assert.throws(()=>extractSreEvidence("<script><p>request and response size latency response codes</p><p>monitor and track the usage of every resource</p></script>"));
  assert.throws(()=>extractSreEvidence("<p>irrelevant</p>"));
+ assert.throws(()=>extractSreEvidence("<script broken><p>request and response size latency response codes</p><p>monitor and track the usage of every resource</p>"));
+ assert.throws(()=>extractSreEvidence("<!-- broken <p>request and response size latency response codes</p><p>monitor and track the usage of every resource</p>"));
+ assert.deepEqual(extractSreEvidence("<!--"+html+"-->"+html),evidence);
+ assert.deepEqual(extractSreEvidence("<p><script><p>request and response size latency response codes</p><p>monitor and track the usage of every resource</p></script></p>"+html),evidence);
+ assert.ok(extractSreEvidence(html.replace("Fixture: export","Fixture: &amp;lt; export"))[0].text.includes("&amp;lt;"));
 });
 test("fetch reads only the fixed exact HTTPS source, with bounded body and checked type",async()=>{
  const evidence=await fetchSreEvidence(mockFetch());

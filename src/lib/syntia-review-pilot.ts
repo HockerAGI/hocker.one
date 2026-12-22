@@ -149,7 +149,7 @@ export async function runScheduledSyntiaReviewPilot(){
       }
       const recordedTask=await readExistingTask();
       const recordedRun=runId?await sb.from("agi_runs").select("id,status,worker_id").eq("project_id",PROJECT).eq("id",runId).maybeSingle():null;
-      if(recordedTask?.id!==task.id||recordedTask.status!=="failed"||recordedRun?.error||recordedRun?.data?.status!=="failed"||
+      if(!recordedTask||recordedTask.id!==task.id||recordedTask.status!=="failed"||!recordedRun||recordedRun.error||!recordedRun.data||recordedRun.data.status!=="failed"||
         recordedRun.data.worker_id!==workerId)return {status:"failure_unconfirmed" as const,...scope};
       return {status:"failed" as const,...scope};
     }catch{return {status:"failure_unconfirmed" as const,...scope};}
