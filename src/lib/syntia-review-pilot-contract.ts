@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { parse, defaultTreeAdapter as tree, type DefaultTreeAdapterTypes as Html } from "parse5";
 import { buildCuratedProposals, specialistProposalDigest, SPECIALIST_PROJECT } from "./syntia-specialist-evidence.ts";
 import { CF_FREE_MODEL } from "./cloudflare-zero-credit-policy.ts";
 
@@ -35,38 +36,50 @@ const EXCERPT_RULES=[
   {id:"resources",terms:["monitor and track the usage","resource"]},
 ] as const;
 
-// These are limited passages, not a general HTML parser or proof about the entire document.
-// Do not follow links, scripts or embedded instructions. Changed/missing passages fail closed.
-export function extractSreEvidence(html:string):Excerpt[]{
-  // Scan tokens without rewriting the document: never join fragments of markup
-  // or double-decode entities. Only text from complete, ordinary paragraphs
-  // qualifies; unsupported markup inside a paragraph fails that candidate.
-  const tokens=/<(?:!--[\s\S]*?-->|(script|style|template|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>|[^>]*>)|[^<]+|</gi;
-  const paragraphs:string[]=[];
-  let parts:string[]|null=null,valid=false;
-  for(const match of html.matchAll(tokens)){
-    const token=match[0];
-    if(token.startsWith("<!--")){
-      if(!token.endsWith("-->"))throw Error("SYNTIA_SOURCE_MARKUP_UNVERIFIED");
-      if(parts)valid=false;
-    }else if(match[1]){
-      if(parts)valid=false;
-    }else if(/^<(?:script|style|template|noscript)\b/i.test(token)){
-      throw Error("SYNTIA_SOURCE_MARKUP_UNVERIFIED");
-    }else if(/^<p(?:\s[^<>]*)?>$/i.test(token)){
-      if(parts)throw Error("SYNTIA_SOURCE_MARKUP_UNVERIFIED");
-      parts=[];valid=true;
-    }else if(/^<\/p\s*>$/i.test(token)){
-      if(parts&&valid){
-        const paragraph=parts.join(" ").replace(/\s+/g," ").trim();
-        if(!/[<>]/.test(paragraph))paragraphs.push(paragraph);
-      }
-      parts=null;valid=false;
-    }else if(parts){
-      if(token.startsWith("<")){
-        if(!/^<\/?(?:a|em|strong|b|i|code|span|sup|sub|br)\b[^<>]*>$/i.test(token))valid=false;
-      }else parts.push(token);
+// Only complete paragraphs in the ordinary document tree qualify. The HTML5
+// parser handles raw text, comments, attributes, entities and nested templates;
+// do not serialize markup or interpret the extracted text as HTML.
+const INERT_TAGS=new Set(["head","script","style","template","noscript","textarea","title","iframe","xmp","noembed","noframes","plaintext","select","object","audio","video","canvas","dialog","details","hidden"]);
+const INLINE_TAGS=new Set(["a","em","strong","b","i","code","span","sup","sub","br"]);
+function excluded(el:Html.Element){
+  return el.namespaceURI!=="http://www.w3.org/1999/xhtml"||INERT_TAGS.has(el.tagName)||
+    el.attrs.some(a=>["hidden","inert","style"].includes(a.name)||(a.name==="aria-hidden"&&a.value.toLowerCase()==="true"));
+}
+function ordinaryParagraph(el:Html.Element):string|null{
+  if(!el.sourceCodeLocation?.startTag||!el.sourceCodeLocation.endTag)return null;
+  const pending:Html.Node[]=[...el.childNodes].reverse();const chunks:string[]=[];
+  let length=0;
+  while(pending.length){
+    const node=pending.pop()!;
+    if(tree.isTextNode(node)){length+=node.value.length;chunks.push(node.value);}
+    else if(tree.isElementNode(node)){
+      if(excluded(node)||!INLINE_TAGS.has(node.tagName))return null;
+      if(node.tagName==="br"){chunks.push(" ");length++;}
+      else for(let i=node.childNodes.length-1;i>=0;i--)pending.push(node.childNodes[i]!);
     }
+    else return null;
+    if(length>MAX_EXCERPT*4)return null;
+  }
+  return chunks.join("").replace(/\s+/g," ").trim();
+}
+export function extractSreEvidence(html:string):Excerpt[]{
+  if(Buffer.byteLength(html,"utf8")>MAX_BODY)throw Error("SYNTIA_SOURCE_TOO_LARGE");
+  const doc=parse(html,{scriptingEnabled:true,sourceCodeLocationInfo:true});
+  const pending:Html.Node[]=[doc];const paragraphs:string[]=[];
+  let seen=0;
+  while(pending.length){
+    if(++seen>50_000)throw Error("SYNTIA_SOURCE_MARKUP_UNVERIFIED");
+    const node=pending.pop()!;
+    if(tree.isElementNode(node)){
+      if(excluded(node))continue;
+      if(node.tagName==="p"){
+        const paragraph=ordinaryParagraph(node);
+        if(paragraph)paragraphs.push(paragraph);
+        continue;
+      }
+    }
+    if("childNodes" in node)
+      for(let i=node.childNodes.length-1;i>=0;i--)pending.push(node.childNodes[i]!);
   }
   return EXCERPT_RULES.map(rule=>{
     const matches=paragraphs.filter(p=>rule.terms.every(t=>p.toLowerCase().includes(t)));

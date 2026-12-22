@@ -28,8 +28,15 @@ test("source evidence requires both relevant paragraphs and ignores script text"
  assert.throws(()=>extractSreEvidence("<script broken><p>request and response size latency response codes</p><p>monitor and track the usage of every resource</p>"));
  assert.throws(()=>extractSreEvidence("<!-- broken <p>request and response size latency response codes</p><p>monitor and track the usage of every resource</p>"));
  assert.deepEqual(extractSreEvidence("<!--"+html+"-->"+html),evidence);
+ for(const wrapper of ["template","textarea","noscript","xmp","iframe","select","details"]){
+   assert.throws(()=>extractSreEvidence("<"+wrapper+"><p>request and response size latency response codes</p><p>monitor and track the usage of every resource</p></"+wrapper+">"));
+ }
+ assert.throws(()=>extractSreEvidence("<template><template></template><p>request and response size latency response codes</p><p>monitor and track the usage of every resource</p></template>"));
+ assert.throws(()=>extractSreEvidence("<div hidden>"+html+"</div>"));
+ assert.throws(()=>extractSreEvidence("<div aria-hidden='true'>"+html+"</div>"));
+ assert.throws(()=>extractSreEvidence("<div style='display:none'>"+html+"</div>"));
  assert.deepEqual(extractSreEvidence("<p><script><p>request and response size latency response codes</p><p>monitor and track the usage of every resource</p></script></p>"+html),evidence);
- assert.ok(extractSreEvidence(html.replace("Fixture: export","Fixture: &amp;lt; export"))[0].text.includes("&amp;lt;"));
+ assert.ok(extractSreEvidence(html.replace("Fixture: export","Fixture: &amp;lt; export"))[0].text.includes("&lt;"));
 });
 test("fetch reads only the fixed exact HTTPS source, with bounded body and checked type",async()=>{
  const evidence=await fetchSreEvidence(mockFetch());

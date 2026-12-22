@@ -36,6 +36,7 @@
     "lucide-react": "^1.83.0",
     "next": "16.5.1",
     "node-cron": "^4.2.1",
+    "parse5": "8.1.1",
     "pdfkit": "0.21.0",
     "react": "19.2.8",
     "react-dom": "19.2.8",
