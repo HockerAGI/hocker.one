@@ -5,6 +5,7 @@ import MemoryReviewDecisionButtons from "@/components/MemoryReviewDecisionButton
 import PageShell from "@/components/PageShell";
 import SpecialistResearchIntakeButton from "@/components/SpecialistResearchIntakeButton";
 import { requirePrivateSession } from "@/lib/require-private-session";
+import { readSyntiaReviewPilot } from "@/lib/syntia-review-pilot";
 import { readSpecialistResearchStatus } from "@/lib/syntia-specialist-research";
 import { createAdminSupabase } from "@/lib/supabase-admin";
 import { getSyntiaMemoryReviewGatePublicContext } from "@/lib/syntia-memory-review-gate";
@@ -72,7 +73,7 @@ async function loadQueue(): Promise<LearningRow[]> {
 
 export default async function MemoryReviewPage() {
   await requirePrivateSession();
-  const [rows, research] = await Promise.all([loadQueue(), readSpecialistResearchStatus()]);
+  const [rows, research, advisory] = await Promise.all([loadQueue(), readSpecialistResearchStatus(), readSyntiaReviewPilot()]);
   const gate = getSyntiaMemoryReviewGatePublicContext();
 
   const pending = rows.filter((row) => row.status === "pending_review").length;
@@ -143,7 +144,17 @@ export default async function MemoryReviewPage() {
             </>
           ) : <p className="mt-3 text-sm text-amber-200">No se pudo comprobar la evidencia. No se consideran vigentes las fuentes sin una consulta completa.</p>}
           <div className="mt-4 border-t border-white/10 pt-4">
-            <SpecialistResearchIntakeButton />
+            <h3 className="text-sm font-semibold text-white">Evaluación de SYNTIA · Google SRE</h3>
+            {advisory.status==="verified_advisory" ? (
+              <div className="mt-2 space-y-2 text-sm text-slate-300">
+                <p className="font-semibold text-white">{({supported:"Respaldada por los pasajes",partial:"Respaldo parcial",unsupported:"Sin respaldo",insufficient:"Evidencia insuficiente"})[advisory.assessment.assessment]}</p>
+                <p>{advisory.assessment.reason}</p>
+                <p>{advisory.assessment.limitations}</p>
+                <p><a href={advisory.source_url} target="_blank" rel="noreferrer" className="text-sky-200 underline">Fuente consultada</a> · {safeDate(advisory.observed_at)}</p>
+                <p className="text-xs text-amber-200">Evaluación orientativa; no aprueba ni publica conocimiento.</p>
+              </div>
+            ) : <p className="mt-2 text-sm text-amber-200">{advisory.status==="not_started"?"Sin ejecución comprobada.":advisory.status==="failed"?"Evaluación fallida; no se repetirá automáticamente.":"No se pudo confirmar una evaluación completa."}</p>}
+            <div className="mt-4"><SpecialistResearchIntakeButton /></div>
           </div>
         </section>
 
@@ -242,3 +253,4 @@ export default async function MemoryReviewPage() {
     </PageShell>
   );
 }
+

@@ -1,6 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import { createAdminSupabase } from "@/lib/supabase-admin";
+import { runScheduledSyntiaReviewPilot } from "@/lib/syntia-review-pilot";
 import { submitSyntiaMemoryProposal } from "@/lib/syntia-memory-write-gate";
 import { buildSpecialistStatus, buildCuratedProposals, pickUnseenProposals, SPECIALIST_PROJECT } from "@/lib/syntia-specialist-evidence";
 
@@ -82,5 +83,10 @@ export async function monitorSpecialistResearch(){
   console.info("SYNTIA_SPECIALIST_RESEARCH",JSON.stringify(status.ok?{checked_at:status.checked_at,attention_required:status.attention_required,counts:status.counts,complete_specialists:status.complete_specialists}:{ok:false,reason:status.reason}));
   const intake=process.env.SYNTIA_CURATED_RESEARCH_INTAKE_ENABLED==="true"&&status.ok
     ?await queueCuratedSpecialistResearch():{ok:false,reason:"intake_disabled_or_status_unavailable",proposed:0,actions:0,published:0};
-  return {status:status.ok?{ok:true,checked_at:status.checked_at,counts:status.counts,complete_specialists:status.complete_specialists,attention_required:status.attention_required}:status,intake};
+  const advisory=status.ok&&intake.ok
+    ?await runScheduledSyntiaReviewPilot().catch(()=>({status:"unavailable",approved:false,published:false}))
+    :{status:"not_attempted",approved:false,published:false};
+  console.info("SYNTIA_SPECIALIST_ADVISORY",JSON.stringify(advisory));
+  return {advisory,status:status.ok?{ok:true,checked_at:status.checked_at,counts:status.counts,complete_specialists:status.complete_specialists,attention_required:status.attention_required}:status,intake};
 }
+
