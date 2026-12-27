@@ -9,7 +9,7 @@ Status: **ACTIVE INDEX**
 | Purpose | Current source | Rule |
 | --- | --- | --- |
 | Current NOVA Developer E2E continuity | [GitHub issue #306](https://github.com/HockerAGI/hocker.one/issues/306) | Active mutable evidence for Hocker One, NOVA and the scoped repos; re-query exact PR HEAD, CI and Production. |
-| Current cross-provider reconciliation and branch cleanup | `LAST_KNOWN_STATE.md` + [issue #306](https://github.com/HockerAGI/hocker.one/issues/306) | December 18 UTC recovery and activation cut; re-query relevant mutable facts. |
+| Current cross-provider reconciliation and branch cleanup | `LAST_KNOWN_STATE.md` + [issue #306](https://github.com/HockerAGI/hocker.one/issues/306) | December 27 UTC verified SYNTIA second-trial success and functional recovery cut; re-query relevant mutable facts. |
 | Historical December 1 reconciliation | `LIVE_RECONCILIATION_2026-12-01.md` | Prior audit and branch-cleanup evidence, not current state. |
 | Historical September handoff | `HANDOFF_2026-09-05-R2.md` | Archival baseline, **not** present-day production or engineering readiness. |
 | Emergency recovery card | `LAST_KNOWN_STATE.md` | Compact pointers only; re-query mutable facts before action. |
@@ -39,6 +39,6 @@ Status: **ACTIVE INDEX**
 
 ## Current milestone
 
-Current recovery source: `LAST_KNOWN_STATE.md` (December 18 UTC). PRs #474/#515/#516 and NOVA #84 integrated; real NOVA inference and scoped conversation deployed and verified; private preference persistence verified on #520; restoration and exact same-chat recall verified live on #521. Prior-chat explicit read candidate is a separate gate; no persistent opt-in yet. Retain historical 16/16 AGI, 48/48 evaluation and 19/19 read-tool evidence without replay. Do not infer broad autonomy from historical evidence or recorded #306 closure.
+Current recovery source: `LAST_KNOWN_STATE.md` (December 27 UTC). [SYNTIA real second trial completed and independently verified](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8120714556), #535 in production, #533/#534 and automatic dependency proposals consolidated; prior #520–#522 private continuity and #525–#527 bounded HOSTIA acceptances are not to be replayed. First SYNTIA failed trial remains historical evidence; second result is advisory only, no knowledge approval or publication. Next: real source renewal and independently governed review, then explicit Owner decision where applicable. Preserve historical scope certifications without claiming broad autonomy or launch readiness.
 
 Older handoffs and closure snapshots remain historical evidence.
