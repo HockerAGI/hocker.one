@@ -160,10 +160,15 @@ test("recovery card keeps current production and certification pointers explicit
   const state = await source("docs/operations/LAST_KNOWN_STATE.md");
   assert.match(state, /REQUERY MUTABLE FACTS BEFORE ACTION/);
   assert.match(state, /HANDOFF_2026-09-05-R2\.md/);
-  assert.match(state, /## Current verified pointers/);
-  assert.match(state, /Core AGI certification baseline: `2026\.08\.21-8` \+ `score-v5`/i);
+  const [active, historical] = state.split(/^## Prior recovery snapshot — historical, not current instructions$/m);
+  assert.ok(historical, "historical recovery evidence remains separate");
+  assert.match(active, /^## Current verified functional baseline$/m);
+  assert.match(active, /functional main[^\n]*[a-f0-9]{40}/i);
+  assert.match(active, /Vercel production[^\n]*READY/);
+  assert.match(historical, /^### Historical verified pointers$/m);
+  assert.match(historical, /Core AGI certification baseline: `2026\.08\.21-8` \+ `score-v5`/i);
   assert.match(state, /allow_actions=false/);
-  assert.match(state, /## Current architecture/);
+  assert.match(historical, /^### Current architecture$/m);
   assert.match(state, /Release rule/);
   assert.match(state, /Historical sources remain preserved for audit/i);
   assert.doesNotMatch(state, /32244656734|TS18047|progress possibly null/i);

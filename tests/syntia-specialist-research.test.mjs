@@ -167,6 +167,11 @@ test("fixed SRE renewal waits for expiry and preserves predecessor and both pilo
  assert.equal(draft.action_scope,"recommendation");
  assert.ok(isReservedSreRenewalInput(draft));
  assert.ok(isReservedSreRenewalInput({canonical_memory_key:"  "+draft.canonical_memory_key}));
+ assert.ok(isReservedSreRenewalInput({canonical_memory_key:[draft.canonical_memory_key]}));
+ assert.ok(isReservedSreRenewalInput({canonical_memory_key:[[draft.canonical_memory_key]]}));
+ assert.ok(isReservedSreRenewalInput({submitted_by:[" specialist-sre-renewal-v1 "]}));
+ assert.ok(isReservedSreRenewalInput({canonical_memory_key:{toString:"invalid"}}));
+ assert.equal(isReservedSreRenewalInput({canonical_memory_key:["normal.proposal"],submitted_by:["operator"]}),false);
  assert.ok(isReservedSreRenewalInput({evidence:{specialist_research:{renewal:null}}}));
  assert.equal(isReservedSreRenewalInput(originalSre),false);
  assert.deepEqual(draft.applies_to_agi_ids,[...p.applies_to_agi_ids].sort());

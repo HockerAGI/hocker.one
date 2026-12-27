@@ -201,9 +201,13 @@ export function pickUnseenProposals(proposals:ReturnType<typeof buildCuratedProp
 // requires fresh independent review of the note, not a keyword-based assertion.
 export const SRE_RENEWAL_VERSION="specialist-sre-renewal-v1";
 export function isReservedSreRenewalInput(input:Row){
-  return text(input.canonical_memory_key).startsWith("specialist.research.sre-monitoring.renewal.")||
-    text(input.submitted_by)===SRE_RENEWAL_VERSION||
-    Object.prototype.hasOwnProperty.call(asRow(asRow(input.evidence).specialist_research),"renewal");
+  // Match the legacy and generic persistence coercion, including JSON arrays;
+  // an uncoercible value must fail closed rather than bypass namespace checks.
+  try{
+    return String(input.canonical_memory_key??"").trim().startsWith("specialist.research.sre-monitoring.renewal.")||
+      String(input.submitted_by??"").trim()===SRE_RENEWAL_VERSION||
+      Object.prototype.hasOwnProperty.call(asRow(asRow(input.evidence).specialist_research),"renewal");
+  }catch{return true;}
 }
 const SRE_REVIEWED_DOCUMENT="59b5a725916658fd26a0e7feff813f4854be46e878e0bf19ec7f040a71314143";
 const SRE_REVIEWED_PASSAGES=[

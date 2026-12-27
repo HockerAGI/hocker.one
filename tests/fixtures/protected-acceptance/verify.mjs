@@ -417,6 +417,10 @@ try {
   const reservedInput={project_id:"hocker-one",source_agi_id:"syntia",learning_title:"Local reserved proof",learning_summary:"Local fixture",canonical_memory_key:reservedKey,source_hash:"c".repeat(64)};
   await submitFixture(legacySubmit,reservedInput,403);
   await submitFixture(genericWrite,{...reservedInput,action:"submit_proposal"},403);
+  for(const forged of [{canonical_memory_key:[reservedKey]},{canonical_memory_key:[[reservedKey]]},{canonical_memory_key:"fixture.nonreserved",submitted_by:[" specialist-sre-renewal-v1 "]}]){
+    await submitFixture(legacySubmit,{...reservedInput,...forged},403);
+    await submitFixture(genericWrite,{...reservedInput,...forged,action:"submit_proposal"},403);
+  }
   const reservedId=randomUUID();
   checked(await admin.from("agi_learning_events").insert({...reservedInput,id:reservedId,status:"pending_review",times_seen:1,official_source:false}),"seed nonofficial reserved fixture");
   const {canonical_memory_key:ignoredReservedKey,...hashOnly}=reservedInput;
