@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SRE_URL, SRE_PILOT_KEY, verifySreProposal, extractSreEvidence, fetchSreEvidence, SYNTIA_ADVISORY_INSTRUCTIONS, inspectSyntiaAssessment, parseSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus } from "../src/lib/syntia-review-pilot-contract.ts";
+import { SRE_URL, SRE_PILOT_KEY, SRE_SECOND_PILOT_KEY, verifyFirstPilotFailure, secondPilotHasTime, verifySreProposal, extractSreEvidence, fetchSreEvidence, SYNTIA_ADVISORY_INSTRUCTIONS, inspectSyntiaAssessment, parseSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus } from "../src/lib/syntia-review-pilot-contract.ts";
 import { buildCuratedProposals } from "../src/lib/syntia-specialist-evidence.ts";
 const now=Date.parse("2026-12-21T18:40:00Z");
 const proposal=buildCuratedProposals(now).find(x=>x.source_url===SRE_URL);
@@ -106,3 +106,40 @@ test("verified execution binds exact task, run, proposal, source and result hash
 });
 
 test("start and completion uncertainty never permits failure mutation",()=>{assert.equal(pilotUncertainStatus("starting"),"start_unconfirmed");assert.equal(pilotUncertainStatus("completing"),"completion_unconfirmed");assert.equal(pilotUncertainStatus("running"),null);});
+
+test("a second pilot requires the exact failed v1 task, unique run, first-attempt proof and live proposal",()=>{
+ const digest=verifySreProposal(event,now);
+ const input={proposal_id:event.id,proposal_digest:digest,source_url:SRE_URL,free_only:true,no_model_tools:true};
+ const worker="hocker-one-unified:test:00000000-0000-4000-8000-000000000000";
+ const failure={kind:"syntia_specialist_advisory_failure",task_id:"first-task",run_id:"first-run",worker_id:worker,proposal_digest:digest,source_sha256:"b".repeat(64)};
+ const task={id:"first-task",project_id:"hocker-one",agi_id:"syntia",idempotency_key:SRE_PILOT_KEY,status:"failed",attempt_count:1,max_attempts:1,error:"SYNTIA_PILOT_ADVISORY_INVALID",result_hash:null,input,evidence:[failure]};
+ const run={id:"first-run",project_id:"hocker-one",agi_id:"syntia",task_id:task.id,worker_id:worker,status:"failed",attempt:1,error:task.error,result_hash:null,provider:"cloudflare-workers-ai",model:"@cf/zai-org/glm-4.7-flash",input};
+ const predecessor=verifyFirstPilotFailure(task,run,event.id,digest);
+ assert.deepEqual(predecessor,{first_task_id:task.id,first_run_id:run.id,first_failure_sha256:reviewHash(failure)});
+ assert.notEqual(SRE_SECOND_PILOT_KEY,SRE_PILOT_KEY);
+ for(const altered of [{status:"completed"},{attempt_count:2},{max_attempts:2},{error:"OTHER"},{idempotency_key:SRE_SECOND_PILOT_KEY},{result_hash:"a".repeat(64)},{evidence:[{...failure,source_sha256:null}]}])
+   assert.equal(verifyFirstPilotFailure({...task,...altered},run,event.id,digest),null);
+ for(const altered of [{status:"running"},{attempt:2},{task_id:"different"},{provider:"other"},{worker_id:"different"},{input:{...input,free_only:false}}])
+   assert.equal(verifyFirstPilotFailure(task,{...run,...altered},event.id,digest),null);
+ assert.equal(verifyFirstPilotFailure(task,run,event.id,"c".repeat(64)),null);
+ assert.ok(secondPilotHasTime(event,now));
+ assert.equal(secondPilotHasTime(event,Date.parse(event.expires_at)-60_000),false);
+ assert.equal(secondPilotHasTime(event,Date.parse(event.expires_at)),false);
+});
+
+test("second trial proof is separate, bound to the verified first failure, and cannot satisfy the v1 approval gate",async()=>{
+ const digest=verifySreProposal(event,now),source=await fetchSreEvidence(mockFetch(),now);
+ const predecessor={first_task_id:"first-task",first_run_id:"first-run",first_failure_sha256:"a".repeat(64)};
+ const input={proposal_id:event.id,proposal_digest:digest,source_url:SRE_URL,free_only:true,no_model_tools:true,pilot_stage:"owner_second_v2",owner_authorized:true,...predecessor};
+ const output={kind:"syntia_specialist_advisory_v2",proposal_id:event.id,proposal_digest:digest,source,assessment,provider:"cloudflare-workers-ai",model:"@cf/zai-org/glm-4.7-flash",no_paid_fallback:true,model_tools_executed:0,external_writes_executed:false,published:false,approved:false,model_response_sha256:reviewHash(JSON.stringify(assessment)),model_input_sha256:reviewHash(input),usage:{tokens_in:100,tokens_out:70,total_tokens:170}};
+ const hash=reviewHash(output),worker="hocker-one-unified:test:00000000-0000-4000-8000-000000000000";
+ const proof={kind:"verified_syntia_specialist_advisory_v2",task_id:"second-task",run_id:"second-run",worker_id:worker,proposal_digest:digest,source_sha256:source.document_sha256,model_input_sha256:output.model_input_sha256,model_response_sha256:output.model_response_sha256,input_sha256:reviewHash(input),output_sha256:hash};
+ const task={id:"second-task",project_id:"hocker-one",agi_id:"syntia",idempotency_key:SRE_SECOND_PILOT_KEY,created_by:"00000000-0000-4000-8000-000000000001",attempt_count:1,max_attempts:1,status:"completed",input,output,result_hash:hash};
+ const run={id:"second-run",task_id:task.id,project_id:"hocker-one",agi_id:"syntia",worker_id:worker,status:"completed",provider:output.provider,model:output.model,attempt:1,input,output,result_hash:hash,evidence:[proof]};
+ assert.equal(verifySyntiaPilotRun(event,task,run,now),null);
+ assert.equal(verifySyntiaPilotRun(event,task,run,now,predecessor)?.status,"verified_advisory");
+ assert.equal(verifySyntiaPilotRun(event,task,run,now,{...predecessor,first_run_id:"wrong"}),null);
+ assert.equal(verifySyntiaPilotRun(event,{...task,created_by:null},run,now,predecessor),null);
+ assert.equal(verifySyntiaPilotRun(event,{...task,idempotency_key:SRE_PILOT_KEY},run,now,predecessor),null);
+ assert.equal(verifySyntiaPilotRun(event,task,run,Date.parse("2026-12-29"),predecessor)?.current_for_review,false);
+});

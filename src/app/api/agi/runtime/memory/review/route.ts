@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import { json, parseBody, parseQuery, requireProjectRole, toApiError } from "@/app/api/_lib";
 import { readSpecialistResearchStatus, queueCuratedSpecialistResearch } from "@/lib/syntia-specialist-research";
-import { readSyntiaReviewPilot } from "@/lib/syntia-review-pilot";
+import { readSyntiaReviewPilot, readSyntiaSecondReviewPilot, runOwnerSyntiaSecondReviewPilot } from "@/lib/syntia-review-pilot";
 import { requireOwnerAal2Api } from "@/lib/owner-session-gate";
 import {
   decideSyntiaMemoryReview,
@@ -9,6 +9,8 @@ import {
   listSyntiaMemoryReviewQueue,
 } from "@/lib/syntia-memory-review-gate";
 
+export const runtime = "nodejs";
+export const maxDuration = 60;
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
@@ -16,16 +18,18 @@ export async function GET(req: Request) {
     const query = parseQuery(req);
     const projectId = query.get("project_id") || "hocker-one";
     const ctx = await requireProjectRole(projectId, ["owner", "admin", "operator", "viewer"]);
-    const [snapshot, specialistResearch, specialistAdvisory] = await Promise.all([
+    const [snapshot, specialistResearch, specialistAdvisory, secondTrial] = await Promise.all([
       listSyntiaMemoryReviewQueue(ctx.project_id, Number(query.get("limit") || 50)),
       readSpecialistResearchStatus(ctx.project_id),
       ctx.project_id==="hocker-one"?readSyntiaReviewPilot():Promise.resolve(null),
+      ctx.project_id==="hocker-one"?readSyntiaSecondReviewPilot():Promise.resolve(null),
     ]);
 
     return json({
       ...snapshot,
       specialist_research: specialistResearch,
       specialist_advisory: specialistAdvisory,
+      specialist_advisory_second_trial: secondTrial,
       role: ctx.role,
       message: "Memory Review Gate 12.7H leído con seguridad. GET no publica memoria.",
     });
@@ -50,7 +54,7 @@ export async function POST(req: Request) {
       return json(await listSyntiaMemoryReviewQueue(projectId));
     }
 
-    if (action === "queue_specialist_research") {
+    if (action === "queue_specialist_research" || action === "run_specialist_advisory_v2") {
       // Same verified Owner AAL2 boundary. The server chooses the fixed curated inputs.
       const origin=req.headers.get("origin"),host=req.headers.get("host");
       let sameOrigin=false;
@@ -61,6 +65,14 @@ export async function POST(req: Request) {
       }catch{sameOrigin=false;}
       if(!sameOrigin)return json({ok:false,reason:"origin_not_allowed"},403);
       if(input.confirm!==true)return json({ok:false,reason:"confirmation_required"},400);
+      if(action==="run_specialist_advisory_v2"){
+        // No caller-specified proposal, key, provider, model or tools are accepted.
+        if(projectId!=="hocker-one"||input.project_id!=="hocker-one"||input.action!==action||
+          Object.keys(input).sort().join(",")!=="action,confirm,project_id")
+          return json({ok:false,reason:"second_pilot_fixed_scope_required"},400);
+        const advisory=await runOwnerSyntiaSecondReviewPilot(ownerGate.userId);
+        return json({ok:advisory.status==="verified_advisory",...advisory},advisory.status==="verified_advisory"?200:409);
+      }
       const result = await queueCuratedSpecialistResearch(projectId);
       return json(result, result.ok ? 200 : 409);
     }
@@ -71,7 +83,7 @@ export async function POST(req: Request) {
           ok: false,
           trace_id: traceId,
           reason: "unsupported_memory_review_action",
-          allowed_actions: ["list", "decision", "queue_specialist_research"],
+          allowed_actions: ["list", "decision", "queue_specialist_research", "run_specialist_advisory_v2"],
           public_context: getSyntiaMemoryReviewGatePublicContext(),
         },
         400,

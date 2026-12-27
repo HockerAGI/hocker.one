@@ -68,7 +68,7 @@ const sql = [
   "alter table public.agi_learning_events enable row level security; alter table public.agi_learning_reviews enable row level security; alter table public.agi_memory_mirror enable row level security;",
   "revoke all on public.agi_learning_events, public.agi_learning_reviews, public.agi_memory_mirror from public, anon, authenticated;",
   "grant select, insert on public.agi_learning_events, public.agi_learning_reviews, public.agi_memory_mirror to service_role;",
-  "create table public.agi_tasks (id uuid primary key,project_id text,agi_id text,status text,idempotency_key text,attempt_count integer,max_attempts integer,input jsonb,output jsonb,result_hash text);",
+  "create table public.agi_tasks (id uuid primary key,project_id text,agi_id text,status text,idempotency_key text,attempt_count integer,max_attempts integer,input jsonb,output jsonb,result_hash text,error text,evidence jsonb,created_by uuid);",
   "alter table public.agi_tasks enable row level security;",
   "revoke all on public.agi_tasks from public, anon, authenticated;",
   "grant select on public.agi_tasks to service_role;",
@@ -175,9 +175,9 @@ async function get(path,identity,expected,label) {
   return res.json();
 }
 const researchPath="/api/agi/runtime/memory/review?project_id=hocker-one";
-async function queueResearch(identity,expected,origin="http://127.0.0.1:3000"){
+async function queueResearch(identity,expected,origin="http://127.0.0.1:3000",body={project_id:"hocker-one",action:"queue_specialist_research",confirm:true}){
   const headers={"content-type":"application/json",Origin:origin,...(identity?{Cookie:identity.cookie()}:{})};
-  const res=await fetch("http://127.0.0.1:3000/api/agi/runtime/memory/review",{method:"POST",headers,body:JSON.stringify({project_id:"hocker-one",action:"queue_specialist_research",confirm:true}),redirect:"manual",signal:AbortSignal.timeout(90000)});
+  const res=await fetch("http://127.0.0.1:3000/api/agi/runtime/memory/review",{method:"POST",headers,body:JSON.stringify(body),redirect:"manual",signal:AbortSignal.timeout(90000)});
   assert.equal(res.status,expected,"specialist intake authorization");
   return res.json();
 }
@@ -220,6 +220,8 @@ try {
   const sourceStatus=await get(researchPath,owner,200,"Owner read-only specialist evidence");
   assert.equal(sourceStatus.specialist_research.ok,true);
   assert.equal(sourceStatus.specialist_advisory.status,"not_started");
+  assert.equal(sourceStatus.specialist_advisory_second_trial.status,"disabled");
+  assert.equal(sourceStatus.specialist_advisory_second_trial.can_start,false);
   assert.equal(sourceStatus.specialist_research.specialists.length,16);
   assert.equal(sourceStatus.specialist_research.counts.pending,1);
   assert.equal(sourceStatus.specialist_research.counts.current,0);
@@ -237,6 +239,10 @@ try {
   assert.equal(sourceStatus.specialist_research.specialists.find(x=>x.agi_id==="nova").sources.find(x=>x.source_id==="sre-monitoring").state,"missing");
   await queueResearch(owner,403);
   await queueResearch(viewer,403);
+  const secondBody={project_id:"hocker-one",action:"run_specialist_advisory_v2",confirm:true};
+  await queueResearch(null,401,undefined,secondBody);
+  await queueResearch(owner,403,undefined,secondBody);
+  await queueResearch(viewer,403,undefined,secondBody);
   console.log("PASS local real PostgREST source status, project isolation and AAL1/nonowner intake denial");
 
   // Enroll only the disposable laboratory identity. No real Owner account or factor is touched.
@@ -258,6 +264,15 @@ try {
   assert.equal(wrongOrigin.reason,"origin_not_allowed");
   const disabled=await queueResearch(owner,409);
   assert.equal(disabled.reason,"intake_disabled");
+  assert.equal((await queueResearch(owner,403,"https://foreign.example",secondBody)).reason,"origin_not_allowed");
+  assert.equal((await queueResearch(owner,400,undefined,{...secondBody,confirm:false})).reason,"confirmation_required");
+  assert.equal((await queueResearch(owner,400,undefined,{...secondBody,source_url:"https://foreign.example"})).reason,"second_pilot_fixed_scope_required");
+  const secondDisabled=await queueResearch(owner,409,undefined,secondBody);
+  assert.equal(secondDisabled.status,"disabled");
+  assert.equal(secondDisabled.published,false);
+  assert.equal(secondDisabled.approved,false);
+  assert.equal(checked(await admin.from("agi_tasks").select("id").eq("idempotency_key","syntia-specialist-sre-advisory-v2:owner-once"),"no v2 task in lab").length,0);
+  console.log("PASS second SYNTIA trial AAL2, strict body, origin, disabled outside production; no task or model call");
   // Actual internal-gate credential generated exclusively for this local stack:
   // caller-supplied proof may not impersonate an actual recorded reviewer run.
   const fakeProof=await fetch("http://127.0.0.1:3000/api/agi/learning/review",{method:"POST",headers:{"content-type":"application/json","x-hocker-internal-key":fixtureInternalToken},body:JSON.stringify({project_id:"hocker-one",learning_event_id:fixtureResearch.id,decision:"approved",publish_to_memory:false,policy_notes:{specialist_advisory_run_id:randomUUID(),specialist_advisory_result_hash:"a".repeat(64)}}),redirect:"manual",signal:AbortSignal.timeout(90000)});
