@@ -15,11 +15,11 @@ type Unavailable={ok:false;reason:"unavailable"|"unsupported_project";authorizes
 const unavailable=(reason:Unavailable["reason"]):Unavailable=>({ok:false,reason,authorizes_actions:false,certifies_expertise:false});
 
 /** Same project-scoped existing records, never a second memory store. No partial snapshot is called current. */
-async function readSpecialistRows():Promise<ResearchRows|null>{
+export async function readSpecialistRows():Promise<ResearchRows|null>{
   try{
     const db=createAdminSupabase();
     const {data:events,error,count}=await db.from("agi_learning_events")
-      .select("id,project_id,source_agi_id,source_type,source_url,official_source,source_hash,canonical_memory_key,risk_level,action_scope,requires_owner_approval,valid_from,learning_title,submitted_by,applies_to_agi_ids,status,created_at,reviewed_at,expires_at,evidence,learning_summary,learning_category",{count:"exact"})
+      .select("id,project_id,source_agi_id,source_agi_name,source_module,source_type,source_name,source_url,official_source,source_hash,semantic_hash,canonical_memory_key,risk_level,action_scope,requires_owner_approval,valid_from,learning_title,submitted_by,applies_to_agi_ids,suggested_targets,contains_sensitive_data,status,created_at,reviewed_at,reviewed_by,expires_at,evidence,learning_summary,learning_category,update_type,confidence_score,freshness_score,prevents_error,retention_tier,source_platform,client_id,brand_id,campaign_id,content_id,profile_id,error_pattern,recommended_action,sensitive_data_note,applies_to_modules",{count:"exact"})
       .eq("project_id",SPECIALIST_PROJECT).eq("official_source",true).limit(EVENT_CAP+1);
     if(error||!events||count!==events.length||events.length>EVENT_CAP)return null;
     const ids=events.map(row=>row.id);
@@ -30,7 +30,7 @@ async function readSpecialistRows():Promise<ResearchRows|null>{
       const [r,m]=await Promise.all([
         db.from("agi_learning_reviews").select("id,project_id,learning_event_id,reviewer_agi_id,reviewer_role,decision,created_at,policy_notes",{count:"exact"})
           .eq("project_id",SPECIALIST_PROJECT).in("learning_event_id",group).limit(RELATED_CAP+1),
-        db.from("agi_memory_mirror").select("id,project_id,learning_event_id,source_url,source_hash,summary,target_agi_ids,active,safety_status,approved_by_nova,approved_by_syntia,valid_from,expires_at,memory_payload",{count:"exact"})
+        db.from("agi_memory_mirror").select("id,project_id,learning_event_id,source_url,source_hash,canonical_memory_key,summary,target_agi_ids,active,safety_status,approved_by_nova,approved_by_syntia,valid_from,expires_at,memory_payload",{count:"exact"})
           .eq("project_id",SPECIALIST_PROJECT).in("learning_event_id",group).limit(RELATED_CAP+1),
       ]);
       if(r.error||m.error||!r.data||!m.data||r.count!==r.data.length||m.count!==m.data.length||r.data.length>RELATED_CAP||m.data.length>RELATED_CAP)return null;

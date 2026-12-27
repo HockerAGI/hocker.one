@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import { json, parseBody, parseQuery, requireProjectRole, toApiError } from "@/app/api/_lib";
 import { readSpecialistResearchStatus, queueCuratedSpecialistResearch, queueSreSpecialistRenewal } from "@/lib/syntia-specialist-research";
-import { readSyntiaReviewPilot, readSyntiaSecondReviewPilot, runOwnerSyntiaSecondReviewPilot } from "@/lib/syntia-review-pilot";
+import { readSyntiaReviewPilot, readSyntiaSecondReviewPilot, runOwnerSyntiaSecondReviewPilot, readSreRenewalReview, runOwnerSreRenewalReview } from "@/lib/syntia-review-pilot";
 import { requireOwnerAal2Api } from "@/lib/owner-session-gate";
 import {
   decideSyntiaMemoryReview,
@@ -18,11 +18,12 @@ export async function GET(req: Request) {
     const query = parseQuery(req);
     const projectId = query.get("project_id") || "hocker-one";
     const ctx = await requireProjectRole(projectId, ["owner", "admin", "operator", "viewer"]);
-    const [snapshot, specialistResearch, specialistAdvisory, secondTrial] = await Promise.all([
+    const [snapshot, specialistResearch, specialistAdvisory, secondTrial, renewalReview] = await Promise.all([
       listSyntiaMemoryReviewQueue(ctx.project_id, Number(query.get("limit") || 50)),
       readSpecialistResearchStatus(ctx.project_id),
       ctx.project_id==="hocker-one"?readSyntiaReviewPilot():Promise.resolve(null),
       ctx.project_id==="hocker-one"?readSyntiaSecondReviewPilot():Promise.resolve(null),
+      ctx.project_id==="hocker-one"?readSreRenewalReview():Promise.resolve(null),
     ]);
 
     return json({
@@ -30,6 +31,7 @@ export async function GET(req: Request) {
       specialist_research: specialistResearch,
       specialist_advisory: specialistAdvisory,
       specialist_advisory_second_trial: secondTrial,
+      specialist_renewal_review: renewalReview,
       role: ctx.role,
       message: "Memory Review Gate 12.7H leído con seguridad. GET no publica memoria.",
     });
@@ -54,7 +56,7 @@ export async function POST(req: Request) {
       return json(await listSyntiaMemoryReviewQueue(projectId));
     }
 
-    if (action === "queue_specialist_research" || action === "run_specialist_advisory_v2" || action === "queue_sre_specialist_renewal") {
+    if (action === "queue_specialist_research" || action === "run_specialist_advisory_v2" || action === "queue_sre_specialist_renewal" || action === "run_sre_renewal_review") {
       // Same verified Owner AAL2 boundary. The server chooses the fixed curated inputs.
       const origin=req.headers.get("origin"),host=req.headers.get("host");
       let sameOrigin=false;
@@ -80,6 +82,14 @@ export async function POST(req: Request) {
         const renewal=await queueSreSpecialistRenewal(projectId);
         return json(renewal,renewal.ok?200:409);
       }
+      if(action==="run_sre_renewal_review"){
+        // The renewed proposal, review method and inputs are selected exclusively by the server.
+        if(projectId!=="hocker-one"||input.project_id!=="hocker-one"||input.action!==action||
+          Object.keys(input).sort().join(",")!=="action,confirm,project_id")
+          return json({ok:false,reason:"renewal_review_fixed_scope_required"},400);
+        const review=await runOwnerSreRenewalReview(ownerGate.userId);
+        return json({ok:review.status==="verified_renewal_review",...review},review.status==="verified_renewal_review"?200:409);
+      }
       const result = await queueCuratedSpecialistResearch(projectId);
       return json(result, result.ok ? 200 : 409);
     }
@@ -90,7 +100,7 @@ export async function POST(req: Request) {
           ok: false,
           trace_id: traceId,
           reason: "unsupported_memory_review_action",
-          allowed_actions: ["list", "decision", "queue_specialist_research", "run_specialist_advisory_v2", "queue_sre_specialist_renewal"],
+          allowed_actions: ["list", "decision", "queue_specialist_research", "run_specialist_advisory_v2", "queue_sre_specialist_renewal", "run_sre_renewal_review"],
           public_context: getSyntiaMemoryReviewGatePublicContext(),
         },
         400,

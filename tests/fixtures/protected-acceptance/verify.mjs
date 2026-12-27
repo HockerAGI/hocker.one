@@ -62,9 +62,9 @@ const sql = [
   "grant select, insert on public.agi_action_queue to service_role;",
   "create policy fixture_queue_deny on public.agi_action_queue for all to public using (false) with check (false);",
   // Minimal read-only research evidence fixture; no production data or schema migration.
-  "create table public.agi_learning_events (id uuid primary key, project_id text, source_agi_id text, source_agi_name text, source_module text, learning_title text, learning_summary text, learning_category text, evidence jsonb, suggested_targets text[], applies_to_agi_ids text[], risk_level text, status text, update_type text, source_type text, source_name text, source_url text, source_platform text, source_hash text, semantic_hash text, canonical_memory_key text, client_id text, brand_id text, campaign_id text, content_id text, profile_id text, confidence_score integer, freshness_score integer, valid_from timestamptz, expires_at timestamptz, prevents_error boolean, error_pattern text, recommended_action text, requires_owner_approval boolean, retention_tier text, action_scope text, submitted_by text, times_seen integer default 1, created_at timestamptz default now(), updated_at timestamptz default now(), reviewed_at timestamptz, official_source boolean);",
+  "create table public.agi_learning_events (id uuid primary key, project_id text, source_agi_id text, source_agi_name text, source_module text, learning_title text, learning_summary text, learning_category text, evidence jsonb, suggested_targets text[], applies_to_agi_ids text[], risk_level text, status text, update_type text, source_type text, source_name text, source_url text, source_platform text, source_hash text, semantic_hash text, canonical_memory_key text, client_id text, brand_id text, campaign_id text, content_id text, profile_id text, confidence_score integer, freshness_score integer, valid_from timestamptz, expires_at timestamptz, prevents_error boolean, error_pattern text, recommended_action text, requires_owner_approval boolean, retention_tier text, action_scope text, submitted_by text, times_seen integer default 1, created_at timestamptz default now(), updated_at timestamptz default now(), reviewed_at timestamptz, reviewed_by text, contains_sensitive_data boolean, sensitive_data_note text, applies_to_modules text[], official_source boolean);",
   "create table public.agi_learning_reviews (id uuid primary key,project_id text,learning_event_id uuid,reviewer_agi_id text,reviewer_role text,decision text,created_at timestamptz,policy_notes jsonb);",
-  "create table public.agi_memory_mirror (id uuid primary key,project_id text,learning_event_id uuid,source_url text,source_hash text,summary text,target_agi_ids text[],active boolean,safety_status text,approved_by_nova boolean,approved_by_syntia boolean,valid_from timestamptz,expires_at timestamptz,memory_payload jsonb);",
+  "create table public.agi_memory_mirror (id uuid primary key,project_id text,learning_event_id uuid,source_url text,source_hash text,summary text,target_agi_ids text[],active boolean,safety_status text,approved_by_nova boolean,approved_by_syntia boolean,valid_from timestamptz,expires_at timestamptz,memory_payload jsonb,canonical_memory_key text);",
   "alter table public.agi_learning_events enable row level security; alter table public.agi_learning_reviews enable row level security; alter table public.agi_memory_mirror enable row level security;",
   "revoke all on public.agi_learning_events, public.agi_learning_reviews, public.agi_memory_mirror from public, anon, authenticated;",
   "grant select, insert on public.agi_learning_events, public.agi_learning_reviews, public.agi_memory_mirror to service_role;",
@@ -223,6 +223,10 @@ try {
   assert.equal(sourceStatus.specialist_advisory.status,"not_started");
   assert.equal(sourceStatus.specialist_advisory_second_trial.status,"disabled");
   assert.equal(sourceStatus.specialist_advisory_second_trial.can_start,false);
+  assert.equal(sourceStatus.specialist_renewal_review.status,"disabled");
+  assert.equal(sourceStatus.specialist_renewal_review.can_start,false);
+  assert.equal(sourceStatus.specialist_renewal_review.approved,false);
+  assert.equal(sourceStatus.specialist_renewal_review.published,false);
   assert.equal(sourceStatus.specialist_research.specialists.length,16);
   assert.equal(sourceStatus.specialist_research.counts.pending,1);
   assert.equal(sourceStatus.specialist_research.counts.current,0);
@@ -248,6 +252,11 @@ try {
   await queueResearch(null,401,undefined,renewalBody);
   await queueResearch(owner,403,undefined,renewalBody);
   await queueResearch(viewer,403,undefined,renewalBody);
+  const renewalReviewBody={project_id:"hocker-one",action:"run_sre_renewal_review",confirm:true};
+  await queueResearch(null,401,undefined,renewalReviewBody);
+  await queueResearch(owner,403,undefined,renewalReviewBody);
+  await queueResearch(viewer,403,undefined,renewalReviewBody);
+  await queueResearch(outsider,403,undefined,renewalReviewBody);
   console.log("PASS local real PostgREST source status, project isolation and AAL1/nonowner intake denial");
 
   // Enroll only the disposable laboratory identity. No real Owner account or factor is touched.
@@ -287,6 +296,21 @@ try {
   assert.equal(renewalDisabled.published,0);
   assert.equal(renewalDisabled.model_calls,0);
   console.log("PASS renewal AAL2, strict fixed body, origin, disabled outside production; no source observation or draft");
+  assert.equal((await queueResearch(owner,403,"https://foreign.example",renewalReviewBody)).reason,"origin_not_allowed");
+  assert.equal((await queueResearch(owner,403,"",renewalReviewBody)).reason,"origin_not_allowed");
+  assert.equal((await queueResearch(owner,400,undefined,{...renewalReviewBody,confirm:false})).reason,"confirmation_required");
+  for(const extra of [{learning_event_id:fixtureResearch.id},{provider:"fixture"},{source_url:"https://foreign.example"},{publish_to_memory:true},{decision:"approved"},{policy_notes:{specialist_advisory_run_id:randomUUID()}}]){
+    assert.equal((await queueResearch(owner,400,undefined,{...renewalReviewBody,...extra})).reason,"renewal_review_fixed_scope_required");
+  }
+  const renewalReviewDisabled=await queueResearch(owner,409,undefined,renewalReviewBody);
+  assert.equal(renewalReviewDisabled.status,"disabled");
+  assert.equal(renewalReviewDisabled.can_start,false);
+  assert.equal(renewalReviewDisabled.approved,false);
+  assert.equal(renewalReviewDisabled.published,false);
+  assert.equal(checked(await admin.from("agi_tasks").select("id"),"no independent review task in lab").length,0);
+  assert.equal(checked(await admin.from("agi_learning_reviews").select("id"),"no independent review approval in lab").length,0);
+  assert.equal(checked(await admin.from("agi_memory_mirror").select("id"),"no independent review publication in lab").length,0);
+  console.log("PASS separate renewal review AAL2, strict fixed body, same origin, disabled outside production; no task, approval or publication");
   // Actual internal-gate credential generated exclusively for this local stack:
   // caller-supplied proof may not impersonate an actual recorded reviewer run.
   const fakeProof=await fetch("http://127.0.0.1:3000/api/agi/learning/review",{method:"POST",headers:{"content-type":"application/json","x-hocker-internal-key":fixtureInternalToken},body:JSON.stringify({project_id:"hocker-one",learning_event_id:fixtureResearch.id,decision:"approved",publish_to_memory:false,policy_notes:{specialist_advisory_run_id:randomUUID(),specialist_advisory_result_hash:"a".repeat(64)}}),redirect:"manual",signal:AbortSignal.timeout(90000)});
@@ -429,6 +453,21 @@ try {
   assert.equal(storedReserved.times_seen,1);
   assert.equal(storedReserved.canonical_memory_key,reservedKey);
   console.log("PASS generic and legacy writes cannot forge or mutate reserved renewal receipts");
+  // Even a reserved successor with a tampered category cannot turn an
+  // independent advisory or caller-supplied evidence into publication authority.
+  const renewalFixtureId="c5a04fea-ea01-54ae-8a4a-21c261f69fc7";
+  checked(await admin.from("agi_learning_events").insert({id:renewalFixtureId,project_id:"hocker-one",status:"pending_review",
+    learning_category:"general",learning_title:"Reserved successor fixture",learning_summary:"Disposable local fixture",official_source:false}),"seed reserved ID for denied approval");
+  const renewalDecision={project_id:"hocker-one",learning_event_id:renewalFixtureId,decision:"approved",policy_notes:{specialist_advisory_run_id:randomUUID(),specialist_advisory_result_hash:"a".repeat(64)}};
+  const legacyRenewalDecision=await fetch("http://127.0.0.1:3000/api/agi/learning/review",{method:"POST",headers:{"content-type":"application/json","x-hocker-internal-key":fixtureInternalToken},body:JSON.stringify({...renewalDecision,publish_to_memory:false}),redirect:"manual",signal:AbortSignal.timeout(90000)});
+  assert.equal(legacyRenewalDecision.status,409);
+  assert.equal((await legacyRenewalDecision.json()).reason,"renewal_review_not_publication_authority");
+  const ownerRenewalDecision=await fetch("http://127.0.0.1:3000/api/agi/runtime/memory/review",{method:"POST",headers:{"content-type":"application/json",Cookie:owner.cookie()},body:JSON.stringify({...renewalDecision,action:"decision",publish_to_memory:true}),redirect:"manual",signal:AbortSignal.timeout(90000)});
+  assert.equal(ownerRenewalDecision.status,409);
+  assert.equal((await ownerRenewalDecision.json()).reason,"renewal_review_not_publication_authority");
+  assert.equal(checked(await admin.from("agi_learning_reviews").select("id"),"renewal blocking no review").length,0);
+  assert.equal(checked(await admin.from("agi_memory_mirror").select("id"),"renewal blocking no mirror").length,0);
+  console.log("PASS reserved successor advisory cannot authorize internal approval or Owner publication even with tampered category");
   console.log("ACCEPTANCE_SCOPE=local_actual_auth_postgrest_http_reads_and_authenticated_mobile_ui_with_fixture_schema; PRODUCTION=not_tested");
 } finally {
   child.kill("SIGTERM");

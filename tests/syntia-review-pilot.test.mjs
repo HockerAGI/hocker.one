@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SRE_URL, SRE_PILOT_KEY, SRE_SECOND_PILOT_KEY, verifyFirstPilotFailure, secondPilotHasTime, verifySreProposal, extractSreEvidence, fetchSreEvidence, SYNTIA_ADVISORY_INSTRUCTIONS, inspectSyntiaAssessment, parseSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus } from "../src/lib/syntia-review-pilot-contract.ts";
-import { buildCuratedProposals } from "../src/lib/syntia-specialist-evidence.ts";
+import { createHash } from "node:crypto";
+import { SRE_URL, SRE_PILOT_KEY, SRE_SECOND_PILOT_KEY, SRE_RENEWAL_REVIEW_KEY, renewalReviewInput, renewalReviewSource, verifyRenewalReviewSource, verifySreRenewalReviewRun, verifyFirstPilotFailure, secondPilotHasTime, verifySreProposal, extractSreEvidence, fetchSreEvidence, SYNTIA_ADVISORY_INSTRUCTIONS, inspectSyntiaAssessment, parseSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus } from "../src/lib/syntia-review-pilot-contract.ts";
+import { buildCuratedProposals, buildSreRenewalDraft, verifySreRenewalReceipt } from "../src/lib/syntia-specialist-evidence.ts";
 const now=Date.parse("2026-12-21T18:40:00Z");
 const proposal=buildCuratedProposals(now).find(x=>x.source_url===SRE_URL);
 const event={...proposal,id:proposal.proposal_id,created_at:"2026-12-21T08:48:46.110Z",status:"pending_review"};
@@ -142,4 +143,111 @@ test("second trial proof is separate, bound to the verified first failure, and c
  assert.equal(verifySyntiaPilotRun(event,{...task,created_by:null},run,now,predecessor),null);
  assert.equal(verifySyntiaPilotRun(event,{...task,idempotency_key:SRE_PILOT_KEY},run,now,predecessor),null);
  assert.equal(verifySyntiaPilotRun(event,task,run,Date.parse("2026-12-29"),predecessor)?.current_for_review,false);
+});
+
+const renewalObservedAt="2026-12-27T22:21:55.613Z";
+const renewalCreatedAt="2026-12-27T22:21:56.673Z";
+const reviewObservedAt="2026-12-27T22:22:01.000Z";
+const renewalNow=Date.parse("2026-12-27T22:22:03Z");
+// Exact digests from the independently reviewed revision; no official raw paragraphs
+// are embedded in this fixture or in the durable renewal advisory.
+const receiptObservation={url:SRE_URL,observed_at:renewalObservedAt,http_status:200,
+  document_sha256:"59b5a725916658fd26a0e7feff813f4854be46e878e0bf19ec7f040a71314143",
+  passages:[
+    {id:"dependencies",sha256:"d77697bd38342c38e0b99be9b86569fce5dd61c368288b1847ae5fd5b5c84be1"},
+    {id:"resources",sha256:"1f742991a9384b482c438503252826bec9ffb5c4861abafc55bd50d3ef83f3a6"},
+  ]};
+function persistedRenewalRow(draft,created_at){
+  const semantic_hash=createHash("sha256").update([draft.learning_title,draft.learning_summary,draft.update_type,draft.applies_to_agi_ids]
+    .map(x=>typeof x==="string"?x.trim().toLowerCase():JSON.stringify(x??null)).join("|")).digest("hex");
+  return {...draft,id:draft.proposal_id,status:"pending_review",created_at,source_agi_name:"SYNTIA",source_module:"syntia-memory-write-gate",
+    contains_sensitive_data:false,reviewed_at:null,reviewed_by:null,source_platform:null,client_id:null,brand_id:null,campaign_id:null,
+    content_id:null,profile_id:null,error_pattern:null,recommended_action:null,sensitive_data_note:null,applies_to_modules:[],semantic_hash};
+}
+function renewalFixture(){
+  const predecessor=persistedRenewalRow(proposal,"2026-12-21T08:48:46.110Z");
+  const predecessorRows={events:[predecessor],reviews:[],memories:[]};
+  const draft=buildSreRenewalDraft(predecessorRows,receiptObservation,Date.parse(renewalCreatedAt));
+  assert.ok(draft);
+  const renewed=persistedRenewalRow(draft,renewalCreatedAt);
+  const rows={...predecessorRows,events:[predecessor,renewed]};
+  const candidate=verifySreRenewalReceipt(rows,renewalNow);
+  assert.ok(candidate);
+  const observation={...receiptObservation,observed_at:reviewObservedAt};
+  return {predecessor,renewed,rows,candidate,observation};
+}
+
+test("independent renewal source stores only hashes; it must be a later exact observation",()=>{
+ const source={url:SRE_URL,observed_at:new Date(renewalNow).toISOString(),http_status:200,document_sha256:"a".repeat(64),
+   excerpts:[{id:"dependencies",text:"Fixture: dependency metrics"},{id:"resources",text:"Fixture: resource usage"}]};
+ const hashed=renewalReviewSource(source);
+ assert.deepEqual(Object.keys(hashed).sort(),["document_sha256","http_status","observed_at","passages","url"]);
+ assert.deepEqual(hashed.passages,source.excerpts.map(p=>({id:p.id,sha256:createHash("sha256").update(p.text).digest("hex")})));
+ assert.ok(!JSON.stringify(hashed).includes("Fixture:"));
+ const {candidate,renewed,observation}=renewalFixture();
+ assert.equal(verifyRenewalReviewSource(candidate,observation,renewalNow),true);
+ for(const altered of [
+   {document_sha256:"b".repeat(64)},
+   {passages:[observation.passages[0],{...observation.passages[1],sha256:"c".repeat(64)}]},
+   {passages:[...observation.passages].reverse()},{passages:[observation.passages[0],observation.passages[0]]},
+   {url:"https://example.invalid/"},{http_status:302},{observed_at:renewalObservedAt},{observed_at:renewalCreatedAt},
+   {observed_at:new Date(renewalNow+1).toISOString()},{observed_at:"invalid"},{excerpts:[]},
+   {passages:[observation.passages[0],{...observation.passages[1],text:"do not persist"}]},
+ ])assert.equal(verifyRenewalReviewSource(candidate,{...observation,...altered},renewalNow),false);
+ assert.equal(verifyRenewalReviewSource(candidate,observation,Date.parse(renewed.expires_at)),false);
+});
+
+test("verified independent renewal proof is scoped, one-shot and does not establish publication authority",()=>{
+ const {candidate,rows,renewed,observation}=renewalFixture();
+ const input=renewalReviewInput(candidate);
+ assert.deepEqual(input,{proposal_id:renewed.id,proposal_digest:candidate.digest,source_url:SRE_URL,free_only:true,no_model_tools:true,
+   pilot_stage:"owner_renewal_review_v1",owner_authorized:true,receipt_hash:candidate.receipt_hash,predecessor_id:candidate.predecessor_id,
+   predecessor_digest:candidate.predecessor_digest});
+ assert.notEqual(SRE_RENEWAL_REVIEW_KEY,SRE_PILOT_KEY);
+ assert.notEqual(SRE_RENEWAL_REVIEW_KEY,SRE_SECOND_PILOT_KEY);
+ const worker_id="hocker-one-unified:test:00000000-0000-4000-8000-000000000000";
+ const output={kind:"syntia_specialist_renewal_review_v1",proposal_id:renewed.id,proposal_digest:candidate.digest,receipt_hash:candidate.receipt_hash,
+   source:observation,assessment,provider:"cloudflare-workers-ai",model:"@cf/zai-org/glm-4.7-flash",no_paid_fallback:true,model_tools_executed:0,
+   external_writes_executed:false,published:false,approved:false,model_input_sha256:reviewHash(input),model_response_sha256:reviewHash(JSON.stringify(assessment)),
+   usage:{tokens_in:100,tokens_out:70,total_tokens:170}};
+ function pair(out=output,taskInput=input){
+   const result_hash=reviewHash(out);
+   const evidence=[{kind:"verified_syntia_specialist_renewal_review_v1",task_id:"renewal-task",run_id:"renewal-run",worker_id,proposal_digest:out.proposal_digest,
+     receipt_hash:out.receipt_hash,source_sha256:out.source.document_sha256,input_sha256:reviewHash(taskInput),output_sha256:result_hash,
+     model_input_sha256:out.model_input_sha256,model_response_sha256:out.model_response_sha256}];
+   const task={id:"renewal-task",project_id:"hocker-one",agi_id:"syntia",idempotency_key:SRE_RENEWAL_REVIEW_KEY,created_by:"00000000-0000-4000-8000-000000000001",
+     attempt_count:1,max_attempts:1,status:"completed",input:taskInput,output:out,result_hash,evidence,error:null};
+   const run={id:"renewal-run",task_id:task.id,project_id:"hocker-one",agi_id:"syntia",worker_id,status:"completed",provider:out.provider,model:out.model,attempt:1,
+     input:taskInput,output:out,result_hash,evidence,error:null};
+   return {task,run};
+ }
+ const {task,run}=pair();
+ const result=verifySreRenewalReviewRun(rows,task,run,renewalNow);
+ assert.equal(result?.status,"verified_renewal_review");
+ assert.equal(result?.current_for_review,true);
+ assert.equal(result?.approved,false);assert.equal(result?.published,false);
+ assert.equal(verifySyntiaPilotRun(renewed,task,run,renewalNow),null);
+ assert.equal(verifySyntiaPilotRun(renewed,task,run,renewalNow,{first_task_id:"first",first_run_id:"run",first_failure_sha256:"a".repeat(64)}),null);
+ assert.equal(verifySreRenewalReviewRun(rows,task,run,Date.parse(renewed.expires_at)),null);
+ for(const altered of [{idempotency_key:SRE_PILOT_KEY},{idempotency_key:SRE_SECOND_PILOT_KEY},{created_by:null},{created_by:"owner"},{attempt_count:2},
+   {max_attempts:2},{status:"failed"},{project_id:"other"},{error:"contradiction"},{result_hash:"b".repeat(64)},{evidence:[]}])
+   assert.equal(verifySreRenewalReviewRun(rows,{...task,...altered},run,renewalNow),null);
+ for(const altered of [{attempt:2},{task_id:"other"},{worker_id:"other"},{status:"failed"},{model:"paid"},{provider:"other"},{project_id:"other"},
+   {evidence:[{...run.evidence[0],receipt_hash:"a".repeat(64)}]}])
+   assert.equal(verifySreRenewalReviewRun(rows,task,{...run,...altered},renewalNow),null);
+ for(const altered of [{kind:"syntia_specialist_advisory_v2"},{proposal_id:"wrong"},{receipt_hash:"a".repeat(64)},{approved:true},{published:true},
+   {model_tools_executed:1},{external_writes_executed:true},{no_paid_fallback:false},{provider:"other"},{model:"paid"},
+   {usage:{tokens_in:100,tokens_out:70,total_tokens:171}},{model_input_sha256:"invalid"},
+   {source:{...observation,document_sha256:"a".repeat(64)}},{source:{...observation,excerpts:[]}},{assessment:{...assessment,approval:true}},{approval_authority:true}]){
+   const invalid=pair({...output,...altered});
+   assert.equal(verifySreRenewalReviewRun(rows,invalid.task,invalid.run,renewalNow),null);
+ }
+ for(const altered of [{receipt_hash:"a".repeat(64)},{predecessor_id:"wrong"},{owner_authorized:false},{free_only:false},{no_model_tools:false},{extra:true}]){
+   const invalid=pair(output,{...input,...altered});
+   assert.equal(verifySreRenewalReviewRun(rows,invalid.task,invalid.run,renewalNow),null);
+ }
+ const tampered=structuredClone(rows);
+ tampered.events[1].evidence.specialist_research.renewal.scope="changed";
+ assert.equal(verifySreRenewalReviewRun(tampered,task,run,renewalNow),null);
+ assert.equal(verifySreRenewalReviewRun({...rows,reviews:[{project_id:"hocker-one",learning_event_id:renewed.id}]},task,run,renewalNow),null);
 });

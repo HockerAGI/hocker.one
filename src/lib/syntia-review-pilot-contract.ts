@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { parse, defaultTreeAdapter as tree, type DefaultTreeAdapterTypes as Html } from "parse5";
-import { buildCuratedProposals, specialistProposalDigest, SPECIALIST_PROJECT } from "./syntia-specialist-evidence.ts";
+import { buildCuratedProposals, specialistProposalDigest, verifySreRenewalReceipt, SPECIALIST_PROJECT } from "./syntia-specialist-evidence.ts";
 import { CF_FREE_MODEL } from "./cloudflare-zero-credit-policy.ts";
 
 export const SRE_URL="https://sre.google/workbook/monitoring/";
@@ -209,4 +209,67 @@ export function verifySyntiaPilotRun(event:Row,task:Row,run:Row,now=Date.now(),p
     proof.model_input_sha256!==out.model_input_sha256||proof.model_response_sha256!==out.model_response_sha256||proof.proposal_digest!==digest||proof.source_sha256!==source.document_sha256||proof.input_sha256!==reviewHash(input)||proof.output_sha256!==run.result_hash)return null;
   return {status:"verified_advisory" as const,proposal_id:event.id,run_id:run.id,result_hash:run.result_hash,
     source_url:SRE_URL,observed_at:String(source.observed_at),assessment,current_for_review:verifySreProposal(event,now)===digest,approved:false as const,published:false as const};
+}
+
+/** A separate, Owner-authorized advisory for the already persisted renewal. Its
+ * evidence is neither a SYNTIA learning review nor publication authority. */
+export const SRE_RENEWAL_REVIEW_KEY="syntia-specialist-sre-renewal-review-v1:owner-once";
+type RenewalCandidate=NonNullable<ReturnType<typeof verifySreRenewalReceipt>>;
+type RenewalRows=Parameters<typeof verifySreRenewalReceipt>[0];
+const exact=(value:Row,keys:string)=>Object.keys(value).sort().join(",")===keys.split(",").sort().join(",");
+
+export function renewalReviewInput(candidate:RenewalCandidate){
+  return {proposal_id:String(candidate.event.id),proposal_digest:candidate.digest,source_url:SRE_URL,free_only:true as const,no_model_tools:true as const,
+    pilot_stage:"owner_renewal_review_v1" as const,owner_authorized:true as const,receipt_hash:candidate.receipt_hash,
+    predecessor_id:candidate.predecessor_id,predecessor_digest:candidate.predecessor_digest};
+}
+
+/** Preserve only the observed document and paragraph hashes in the durable proof;
+ * extracted paragraph text is transient input to the bounded advisory. */
+export function renewalReviewSource(source:Awaited<ReturnType<typeof fetchSreEvidence>>){
+  return {url:source.url,observed_at:source.observed_at,http_status:source.http_status,document_sha256:source.document_sha256,
+    passages:source.excerpts.map(p=>({id:p.id,sha256:createHash("sha256").update(p.text).digest("hex")}))};
+}
+export function verifyRenewalReviewSource(candidate:RenewalCandidate,observation:unknown,now=Date.now()){
+  const source=row(observation);
+  const observed=at(source.observed_at);
+  if(!Number.isFinite(now)||!Number.isFinite(observed)||!exact(source,"url,observed_at,http_status,document_sha256,passages")||
+    source.url!==SRE_URL||source.http_status!==200||!hash(source.document_sha256)||source.document_sha256!==candidate.document_sha256||
+    !(observed>at(candidate.event.created_at)&&observed>at(candidate.observed_at)&&observed<=now&&now<at(candidate.event.expires_at))||
+    source.observed_at!==new Date(observed).toISOString()||!Array.isArray(source.passages)||source.passages.length!==candidate.passages.length)return false;
+  return source.passages.every((value,i)=>{
+    const p=row(value),expected=candidate.passages[i];
+    return Boolean(expected)&&exact(p,"id,sha256")&&p.id===expected?.id&&hash(p.sha256)&&p.sha256===expected?.sha256;
+  });
+}
+
+/** Verify only this current renewal and its independent one-shot task/run pair.
+ * A v1/v2 run must never qualify here and this proof must never qualify there. */
+export function verifySreRenewalReviewRun(rows:RenewalRows,task:Row,run:Row,now=Date.now()){
+  const candidate=verifySreRenewalReceipt(rows,now);
+  if(!candidate)return null;
+  const input=renewalReviewInput(candidate),out=row(run.output),source=row(out.source),usage=row(out.usage);
+  const proof=Array.isArray(run.evidence)&&run.evidence.length===1?row(run.evidence[0]):{};
+  const assessment=parseSyntiaAssessment(JSON.stringify(out.assessment??null));
+  if(!assessment||!exact(out,"kind,proposal_id,proposal_digest,receipt_hash,source,assessment,provider,model,usage,model_input_sha256,model_response_sha256,no_paid_fallback,model_tools_executed,external_writes_executed,published,approved")||
+    !exact(usage,"tokens_in,tokens_out,total_tokens")||!exact(proof,"kind,task_id,run_id,worker_id,proposal_digest,receipt_hash,source_sha256,input_sha256,output_sha256,model_input_sha256,model_response_sha256")||
+    task.project_id!==SPECIALIST_PROJECT||run.project_id!==SPECIALIST_PROJECT||task.agi_id!=="syntia"||run.agi_id!=="syntia"||
+    task.idempotency_key!==SRE_RENEWAL_REVIEW_KEY||typeof task.created_by!=="string"||!UUID.test(task.created_by)||
+    task.status!=="completed"||run.status!=="completed"||task.attempt_count!==1||task.max_attempts!==1||run.attempt!==1||
+    task.error!=null||run.error!=null||typeof task.id!=="string"||!task.id||typeof run.id!=="string"||!run.id||run.task_id!==task.id||
+    typeof run.worker_id!=="string"||!run.worker_id.startsWith("hocker-one-unified:")||run.provider!==SRE_PROVIDER||run.model!==CF_FREE_MODEL||
+    reviewHash(task.input)!==reviewHash(input)||reviewHash(run.input)!==reviewHash(input)||
+    out.kind!=="syntia_specialist_renewal_review_v1"||out.proposal_id!==input.proposal_id||out.proposal_digest!==candidate.digest||out.receipt_hash!==candidate.receipt_hash||
+    out.provider!==SRE_PROVIDER||out.model!==CF_FREE_MODEL||out.no_paid_fallback!==true||out.model_tools_executed!==0||out.external_writes_executed!==false||
+    out.published!==false||out.approved!==false||!hash(out.model_response_sha256)||!hash(out.model_input_sha256)||!verifyRenewalReviewSource(candidate,source,now)||
+    ![usage.tokens_in,usage.tokens_out,usage.total_tokens].every(n=>typeof n==="number"&&Number.isSafeInteger(n)&&n>0)||
+    Number(usage.tokens_out)>384||Number(usage.tokens_in)+Number(usage.tokens_out)!==Number(usage.total_tokens)||
+    !hash(run.result_hash)||run.result_hash!==task.result_hash||reviewHash(out)!==run.result_hash||reviewHash(task.output)!==run.result_hash||
+    reviewHash(task.evidence)!==reviewHash(run.evidence)||
+    proof.kind!=="verified_syntia_specialist_renewal_review_v1"||proof.task_id!==task.id||proof.run_id!==run.id||proof.worker_id!==run.worker_id||
+    proof.proposal_digest!==candidate.digest||proof.receipt_hash!==candidate.receipt_hash||proof.source_sha256!==source.document_sha256||
+    proof.model_input_sha256!==out.model_input_sha256||proof.model_response_sha256!==out.model_response_sha256||proof.input_sha256!==reviewHash(input)||
+    proof.output_sha256!==run.result_hash)return null;
+  return {status:"verified_renewal_review" as const,proposal_id:input.proposal_id,run_id:run.id,result_hash:run.result_hash,
+    source_url:SRE_URL,observed_at:String(source.observed_at),assessment,current_for_review:true as const,approved:false as const,published:false as const};
 }

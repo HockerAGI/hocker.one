@@ -6,6 +6,7 @@ type Props = {
   learningEventId: string;
   projectId?: string;
   disabled?: boolean;
+  approvalDisabled?: boolean;
 };
 
 type ApiResult = {
@@ -18,11 +19,13 @@ export default function MemoryReviewDecisionButtons({
   learningEventId,
   projectId = "hocker-one",
   disabled = false,
+  approvalDisabled = false,
 }: Props) {
   const [isPending, startTransition] = useTransition();
   const [result, setResult] = useState<string>("");
 
   function decide(decision: "approved" | "rejected" | "blocked", publishToMemory: boolean) {
+    if (disabled || isPending || (decision === "approved" && approvalDisabled)) return;
     setResult("");
 
     startTransition(async () => {
@@ -69,7 +72,7 @@ export default function MemoryReviewDecisionButtons({
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          disabled={disabled || isPending}
+          disabled={disabled || approvalDisabled || isPending}
           onClick={() => decide("approved", true)}
           className="rounded-2xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-[10px] font-black uppercase tracking-widest text-emerald-200 disabled:cursor-not-allowed disabled:opacity-40"
         >

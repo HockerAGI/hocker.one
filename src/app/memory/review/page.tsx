@@ -5,7 +5,8 @@ import MemoryReviewDecisionButtons from "@/components/MemoryReviewDecisionButton
 import PageShell from "@/components/PageShell";
 import SpecialistResearchIntakeButton from "@/components/SpecialistResearchIntakeButton";
 import { requirePrivateSession } from "@/lib/require-private-session";
-import { readSyntiaReviewPilot, readSyntiaSecondReviewPilot } from "@/lib/syntia-review-pilot";
+import { SRE_RENEWAL_PROPOSAL_ID } from "@/lib/syntia-specialist-evidence";
+import { readSyntiaReviewPilot, readSyntiaSecondReviewPilot, readSreRenewalReview } from "@/lib/syntia-review-pilot";
 import { readSpecialistResearchStatus } from "@/lib/syntia-specialist-research";
 import { createAdminSupabase } from "@/lib/supabase-admin";
 import { getSyntiaMemoryReviewGatePublicContext } from "@/lib/syntia-memory-review-gate";
@@ -73,7 +74,7 @@ async function loadQueue(): Promise<LearningRow[]> {
 
 export default async function MemoryReviewPage() {
   await requirePrivateSession();
-  const [rows, research, advisory, secondTrial] = await Promise.all([loadQueue(), readSpecialistResearchStatus(), readSyntiaReviewPilot(), readSyntiaSecondReviewPilot()]);
+  const [rows, research, advisory, secondTrial, renewalReview] = await Promise.all([loadQueue(), readSpecialistResearchStatus(), readSyntiaReviewPilot(), readSyntiaSecondReviewPilot(), readSreRenewalReview()]);
   const gate = getSyntiaMemoryReviewGatePublicContext();
 
   const pending = rows.filter((row) => row.status === "pending_review").length;
@@ -164,7 +165,17 @@ export default async function MemoryReviewPage() {
                 {!secondTrial.current_for_review?<p className="text-amber-200">Evidencia histórica; fuente vencida.</p>:null}
               </div> : <p className="mt-2 text-sm text-amber-200">{secondTrial.can_start?"Disponible para una sola confirmación.":secondTrial.status==="failed"?"Prueba fallida; no se repetirá.":secondTrial.status==="proposal_not_eligible"?"La fuente ya no es elegible para esta prueba.":secondTrial.status==="disabled"?"Prueba deshabilitada.":"No hay una ejecución completa confirmada."}</p>}
             </div>
-            <div className="mt-4"><SpecialistResearchIntakeButton secondReady={secondTrial.can_start} renewalReady={research.ok&&research.sre_renewal_ready} /></div>
+            <div className="mt-4 rounded-xl border border-white/10 p-3">
+              <h3 className="font-semibold text-white">Revisión independiente · propuesta renovada</h3>
+              {renewalReview.status==="verified_renewal_review" ? <div className="mt-2 space-y-2 text-sm text-slate-300">
+                <p className="text-emerald-200">Evidencia de revisión verificada; no equivale a aprobación ni publicación.</p>
+                <p>{({supported:"Respaldada por los pasajes",partial:"Respaldo parcial",unsupported:"Sin respaldo",insufficient:"Evidencia insuficiente"})[renewalReview.assessment.assessment]}</p>
+                <p>{renewalReview.assessment.reason}</p><p>{renewalReview.assessment.limitations}</p>
+                <p><a href={renewalReview.source_url} target="_blank" rel="noreferrer" className="text-sky-200 underline">Fuente consultada</a> · {safeDate(renewalReview.observed_at)}</p>
+                {!renewalReview.current_for_review?<p className="text-amber-200">Evidencia histórica; no autoriza decisiones posteriores.</p>:null}
+              </div> : <p className="mt-2 text-sm text-amber-200">{renewalReview.can_start?"Disponible para una sola confirmación.":renewalReview.status==="failed"?"Revisión fallida; no se repetirá.":renewalReview.status==="proposal_not_eligible"?"La propuesta no es elegible para esta revisión.":renewalReview.status==="disabled"?"Revisión deshabilitada.":"No hay una revisión completa confirmada."}</p>}
+            </div>
+            <div className="mt-4"><SpecialistResearchIntakeButton secondReady={secondTrial.can_start} renewalReady={research.ok&&research.sre_renewal_ready} renewalReviewReady={renewalReview.can_start} /></div>
           </div>
         </section>
 
@@ -199,6 +210,9 @@ export default async function MemoryReviewPage() {
           <div className="divide-y divide-white/5">
             {rows.map((row) => {
               const isPending = row.status === "pending_review";
+              // This slice cannot approve or publish the reserved successor, even after its review.
+              const isSreRenewal = row.id === SRE_RENEWAL_PROPOSAL_ID ||
+                row.canonical_memory_key?.startsWith("specialist.research.sre-monitoring.renewal.") === true;
 
               return (
                 <article key={row.id} className="p-5">
@@ -240,7 +254,9 @@ export default async function MemoryReviewPage() {
                         learningEventId={row.id}
                         projectId={row.project_id}
                         disabled={!isPending}
+                        approvalDisabled={isSreRenewal}
                       />
+                      {isPending&&isSreRenewal?<p className="mt-2 text-sm text-amber-200">La aprobación y publicación de esta renovación siguen bloqueadas.</p>:null}
                       {!isPending ? (
                         <p className="mt-2 text-[10px] font-bold uppercase tracking-widest text-slate-600">
                           Esta propuesta ya fue procesada.
