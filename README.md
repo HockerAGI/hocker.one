@@ -78,7 +78,9 @@ Orden recomendado para recuperar contexto:
 5. [`docs/00-governance/HOCKER_DEVELOPMENT_LEDGER.md`](docs/00-governance/HOCKER_DEVELOPMENT_LEDGER.md): historial cronológico que se complementa sin borrar los registros anteriores.
 6. Reconsultar GitHub, Vercel, Supabase y proveedores mutables necesarios antes de actuar.
 
-Último hito (27 dic 2026): [segunda prueba real de SYNTIA verificada](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8120714556), con un único intento y sin publicar conocimiento. Ambos pilotos quedan consumidos; no reejecutarlos. El siguiente paso es renovar las fuentes con evidencia real y revisar el conocimiento bajo los controles existentes, no activar acciones ni aprobarlo automáticamente. Actualizar los documentos existentes solo tras un hito realmente verificado.
+Hito anterior (27 dic 2026): [segunda prueba real de SYNTIA verificada](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8120714556), con un único intento y sin publicar conocimiento. Ambos pilotos quedan consumidos; no reejecutarlos. El siguiente paso es renovar las fuentes con evidencia real y revisar el conocimiento bajo los controles existentes, no activar acciones ni aprobarlo automáticamente. Actualizar los documentos existentes solo tras un hito realmente verificado.
+
+Último hito verificado (27 dic 2026): [#537, renovación gobernada inicial de SYNTIA](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8126680773), disponible en producción. No equivale a una renovación ya ejecutada ni a conocimiento aprobado. Cuando venza la propuesta Google SRE (10:36 Tijuana), el Owner autenticado con segundo factor podrá confirmar una sola vez desde [Memoria](https://hockerone.vercel.app/memory/review); no repetir si el resultado es incierto. Revisar las evidencias y el paso siguiente en la tarjeta vigente. Cada éxito en `main` exige complementar los documentos canónicos ya existentes, conservar su historia, comprobar su publicación y no crear archivos de continuidad redundantes.
 
 El corte del 1 de diciembre, el handoff de septiembre y los cierres de agosto son evidencia histórica, no punteros de producción actual.
 

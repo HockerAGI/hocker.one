@@ -46,6 +46,8 @@ At startup:
 
 At a material milestone, update one current source of detail and point other sources to it. Do not duplicate the same narrative across ledger/handoff/closure/alignment and never save raw chat transcripts.
 
+Owner continuity mandate (mandatory, no exceptions): after each successfully integrated functional change on `main` with applicable gates and production verified, reconcile the existing README, operations INDEX and active recovery card; append the verified milestone to the existing Development Ledger. Complement history rather than replace it; change stale mutable pointers and mark superseded guidance historical. Do not create new continuity files. Use the existing issue #306 for the exact final docs-only integration receipt (including its own SHA/checks and deployment) to avoid recursive document commits. Verify the documentation merge and production before declaring the milestone fully closed; remove the temporary branch once safely merged. Never record unverified work as completed.
+
 ## 5. Current architecture
 
 - Hocker One is the control plane and primary NOVA runtime path.
