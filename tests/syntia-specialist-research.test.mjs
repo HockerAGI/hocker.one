@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildSpecialistStatus, buildCuratedProposals, pickUnseenProposals, specialistProposalDigest, hasSpecialistSyntiaApproval } from "../src/lib/syntia-specialist-evidence.ts";
+import { buildSpecialistStatus, buildCuratedProposals, pickUnseenProposals, specialistProposalDigest, hasSpecialistSyntiaApproval, findSreRenewalCandidate, buildSreRenewalDraft, isReservedSreRenewalInput } from "../src/lib/syntia-specialist-evidence.ts";
+import { verifySreProposal } from "../src/lib/syntia-review-pilot-contract.ts";
 import { HOCKER_AGI_IDS } from "../src/lib/hocker-agi-canon.ts";
 const now=Date.parse("2026-12-21T18:40:00Z");
 const p=buildCuratedProposals(now).find(p=>p.evidence.specialist_research.source_id==="sre-monitoring");
@@ -136,4 +137,65 @@ test("renewal plan excludes a fresher assignment and does not preserve expired o
  assert.equal(grouped.renewal_plan.source_count,1);
  assert.deepEqual(grouped.renewal_plan.sources[0].assignments.map(x=>x.agi_id).sort(),p.applies_to_agi_ids.filter(x=>x!=="hostia").sort());
  assert.equal(state({events:[pending,newer],reviews:[syntia],memories:[]},cutoff+2000),"pending");
+});
+
+
+// Fixed first renewal: fixture timestamps/hashes model the boundary, not live evidence.
+const originalSre={...p,id:p.proposal_id,status:"pending_review",created_at:"2026-12-20T18:40:00Z"};
+const due=Date.parse(originalSre.expires_at);
+const renewalRows={events:[originalSre],reviews:[],memories:[]};
+const observation={url:p.source_url,http_status:200,observed_at:new Date(due+1000).toISOString(),
+ document_sha256:"59b5a725916658fd26a0e7feff813f4854be46e878e0bf19ec7f040a71314143",
+ passages:[{id:"dependencies",sha256:"d77697bd38342c38e0b99be9b86569fce5dd61c368288b1847ae5fd5b5c84be1"},{id:"resources",sha256:"1f742991a9384b482c438503252826bec9ffb5c4861abafc55bd50d3ef83f3a6"}]};
+test("fixed SRE renewal waits for expiry and preserves predecessor and both pilots",()=>{
+ const before=structuredClone(renewalRows);
+ assert.equal(findSreRenewalCandidate(renewalRows,due-1),null);
+ assert.equal(buildSreRenewalDraft(renewalRows,observation,due-1),null);
+ const candidate=findSreRenewalCandidate(renewalRows,due);
+ assert.ok(candidate);
+ const draft=buildSreRenewalDraft(renewalRows,observation,due+2000);
+ assert.ok(draft);
+ assert.equal(draft.proposal_id,candidate.proposal_id);
+ assert.notEqual(draft.proposal_id,originalSre.id);
+ assert.notEqual(draft.canonical_memory_key,originalSre.canonical_memory_key);
+ assert.notEqual(draft.source_hash,originalSre.source_hash);
+ assert.equal(draft.valid_from,observation.observed_at);
+ assert.ok(Date.parse(draft.expires_at)>due);
+ assert.equal(Date.parse(draft.expires_at)-Date.parse(draft.valid_from),Date.parse(p.expires_at)-Date.parse(p.valid_from));
+ assert.equal(draft.evidence.specialist_research.approved,false);
+ assert.equal(draft.requires_owner_approval,true);
+ assert.equal(draft.action_scope,"recommendation");
+ assert.ok(isReservedSreRenewalInput(draft));
+ assert.ok(isReservedSreRenewalInput({canonical_memory_key:"  "+draft.canonical_memory_key}));
+ assert.ok(isReservedSreRenewalInput({evidence:{specialist_research:{renewal:null}}}));
+ assert.equal(isReservedSreRenewalInput(originalSre),false);
+ assert.deepEqual(draft.applies_to_agi_ids,[...p.applies_to_agi_ids].sort());
+ assert.ok(specialistProposalDigest({...draft,id:draft.proposal_id,created_at:new Date(due+2000).toISOString()},due+2000));
+ assert.equal(hasSpecialistSyntiaApproval({...draft,id:draft.proposal_id,created_at:new Date(due+2000).toISOString()},[],due+2000),false);
+ assert.equal(verifySreProposal({...draft,id:draft.proposal_id,status:"pending_review",created_at:new Date(due+2000).toISOString()},due+2000),null);
+ assert.deepEqual(renewalRows,before);
+ assert.doesNotMatch(draft.learning_summary,/cuatro|tráfico|disponibilidad/i);
+ const changedObservation={...observation,observed_at:new Date(due+1500).toISOString()};
+ const another=buildSreRenewalDraft(renewalRows,changedObservation,due+2000);
+ assert.equal(another.proposal_id,draft.proposal_id);
+ assert.equal(another.canonical_memory_key,draft.canonical_memory_key);
+ assert.notEqual(another.source_hash,draft.source_hash);
+});
+test("renewal rejects consumed, altered, reviewed, mirrored or superseded predecessors",()=>{
+ const candidate=findSreRenewalCandidate(renewalRows,due+2000);
+ for(const overrides of [{id:"wrong"},{canonical_memory_key:"changed"},{source_hash:"b".repeat(64)},{learning_summary:"changed"},{status:"approved"},{status:"rejected"},{expires_at:new Date(due+5000).toISOString()},{risk_level:"low"},{action_scope:"autonomous"},{requires_owner_approval:false},{submitted_by:"changed"},{valid_from:new Date(due-5000).toISOString()},{applies_to_agi_ids:[]}]){
+   assert.equal(findSreRenewalCandidate({...renewalRows,events:[{...originalSre,...overrides}]},due+2000),null);
+ }
+ assert.equal(findSreRenewalCandidate({...renewalRows,reviews:[{project_id:"hocker-one",learning_event_id:originalSre.id}]},due+2000),null);
+ assert.equal(findSreRenewalCandidate({...renewalRows,memories:[{project_id:"hocker-one",learning_event_id:originalSre.id}]},due+2000),null);
+ for(const status of ["pending_review","rejected","blocked"]){
+   assert.equal(findSreRenewalCandidate({...renewalRows,events:[originalSre,{...originalSre,id:candidate.proposal_id,status,created_at:new Date(due+1000).toISOString()}]},due+2000),null);
+ }
+ assert.equal(findSreRenewalCandidate({...renewalRows,events:[originalSre,{...originalSre,id:"newer",created_at:new Date(due+1000).toISOString()}]},due+2000),null);
+});
+test("renewal requires a new exact independently reviewed revision, never a changed source by keyword alone",()=>{
+ for(const change of [{url:"https://example.com/"},{http_status:302},{document_sha256:"c".repeat(64)},{observed_at:new Date(due-1).toISOString()},{observed_at:new Date(due+3000).toISOString()},{passages:[]},{passages:[observation.passages[0],observation.passages[0]]},{passages:[{...observation.passages[0],sha256:"d".repeat(64)},observation.passages[1]]}]){
+   assert.equal(buildSreRenewalDraft(renewalRows,{...observation,...change},due+2000),null);
+ }
+ assert.equal(buildSreRenewalDraft(renewalRows,observation,due+62000),null);
 });

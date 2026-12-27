@@ -1,3 +1,4 @@
+import { isReservedSreRenewalInput } from "@/lib/syntia-specialist-evidence";
 import {
   ACTION_SCOPES,
   HOCKER_MEMORY_MIRROR_API_VERSION,
@@ -281,9 +282,12 @@ export async function buildSyntiaMemoryProposalPreflight(input: MemoryGateInput)
   };
 }
 
-export async function submitSyntiaMemoryProposal(input: MemoryGateInput, traceId: string, serverOptions?: {fixedLearningEventId:string}) {
+export async function submitSyntiaMemoryProposal(input: MemoryGateInput, traceId: string, serverOptions?: {fixedLearningEventId:string;immutableFixedId?:boolean}) {
   // The optional ID is supplied only by an internal server caller, never by request data.
   if(serverOptions&&!/^[a-f0-9]{8}-[a-f0-9]{4}-5[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(serverOptions.fixedLearningEventId))throw Error("MEMORY_PROPOSAL_ID_INVALID");
+  // Reserve this receipt namespace for the fixed, server-observed renewal path.
+  const isRenewal=isReservedSreRenewalInput(input);
+  if(isRenewal!==Boolean(serverOptions?.immutableFixedId))throw Error("MEMORY_RENEWAL_SERVER_ONLY");
   const preflight = await buildSyntiaMemoryProposalPreflight(input);
 
   if (!preflight.can_submit) {
@@ -364,10 +368,10 @@ export async function submitSyntiaMemoryProposal(input: MemoryGateInput, traceId
     // Idempotencia real: si el índice único de propuestas vivas dispara una
     // colisión (envío concurrente con el mismo source_hash), no es un fallo.
     // Recuperamos la propuesta viva existente y registramos que se vio de nuevo.
-    if ((error as { code?: string }).code === "23505") {
+    if (!serverOptions?.immutableFixedId && (error as { code?: string }).code === "23505") {
       const { data: existing } = await db
         .from("agi_learning_events")
-        .select("id,status,source_hash,canonical_memory_key,times_seen")
+        .select("id,status,source_hash,canonical_memory_key,times_seen,submitted_by,evidence")
         .eq("project_id", draft.project_id)
         .eq("source_hash", draft.source_hash)
         .in("status", ["pending_review", "approved"])
@@ -375,7 +379,7 @@ export async function submitSyntiaMemoryProposal(input: MemoryGateInput, traceId
         .limit(1)
         .maybeSingle();
 
-      if (existing?.id) {
+      if (existing?.id && !isReservedSreRenewalInput(existing)) {
         await db
           .from("agi_learning_events")
           .update({

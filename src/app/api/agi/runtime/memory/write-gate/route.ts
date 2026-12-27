@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { isReservedSreRenewalInput } from "@/lib/syntia-specialist-evidence";
 import { requireOwnerOrInternal } from "@/lib/hocker-owner-api-gate";
 import {
   buildSyntiaCuratedMemoryHandoff,
@@ -47,6 +48,7 @@ export async function POST(req: NextRequest) {
 
   const input = (await req.json().catch(() => ({}))) as Record<string, unknown>;
   const action = str(input.action, "preflight");
+  if(isReservedSreRenewalInput(input))return NextResponse.json({ok:false,trace_id:traceId,reason:"renewal_server_only"},{status:403});
 
   if (action === "preflight") {
     return NextResponse.json(await buildSyntiaMemoryProposalPreflight(input));

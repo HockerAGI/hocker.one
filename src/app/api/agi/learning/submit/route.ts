@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { isReservedSreRenewalInput } from "@/lib/syntia-specialist-evidence";
 import { requireOwnerOrInternal } from "@/lib/hocker-owner-api-gate";
 import { ACTION_SCOPES, HOCKER_MEMORY_MIRROR_API_VERSION, RETENTION_TIERS, RISK_LEVELS, SOURCE_TYPES, UPDATE_TYPES, agiArray, agiName, auditEvent, bool, canonicalKey, hash, intRange, jsonObject, optText, pick, sb, stringArray, text, upsertErrorPattern } from "@/lib/hocker-memory-mirror";
 
@@ -13,6 +14,7 @@ export async function POST(req: NextRequest) {
   if (gate) return gate;
 
   const input = (await req.json().catch(() => ({}))) as SubmitInput;
+  if(isReservedSreRenewalInput(input))return NextResponse.json({ok:false,trace_id:traceId,reason:"renewal_server_only"},{status:403});
   const projectId = text(input.project_id, "hocker-one", 80);
   const sourceAgiId = agiArray(input.source_agi_id || input.agi_id)[0];
 
@@ -41,9 +43,10 @@ export async function POST(req: NextRequest) {
   const canonicalMemoryKey = optText(input.canonical_memory_key, 240) || canonicalKey({ agi: sourceAgiId, type: updateType, platform: sourcePlatform, client: clientId, title });
 
   const db = sb();
-  const { data: existing, error: existingError } = await db.from("agi_learning_events").select("id,times_seen,status").eq("project_id", projectId).eq("source_hash", sourceHash).maybeSingle();
+  const { data: existing, error: existingError } = await db.from("agi_learning_events").select("id,times_seen,status,canonical_memory_key,submitted_by,evidence").eq("project_id", projectId).eq("source_hash", sourceHash).maybeSingle();
   if (existingError) return NextResponse.json({ ok: false, trace_id: traceId, reason: "duplicate_check_failed", error: existingError.message }, { status: 500 });
   if (existing?.id) {
+    if(isReservedSreRenewalInput(existing))return NextResponse.json({ok:false,trace_id:traceId,reason:"renewal_server_only"},{status:403});
     const now = new Date().toISOString();
 
     await db

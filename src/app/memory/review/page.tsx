@@ -164,7 +164,7 @@ export default async function MemoryReviewPage() {
                 {!secondTrial.current_for_review?<p className="text-amber-200">Evidencia histórica; fuente vencida.</p>:null}
               </div> : <p className="mt-2 text-sm text-amber-200">{secondTrial.can_start?"Disponible para una sola confirmación.":secondTrial.status==="failed"?"Prueba fallida; no se repetirá.":secondTrial.status==="proposal_not_eligible"?"La fuente ya no es elegible para esta prueba.":secondTrial.status==="disabled"?"Prueba deshabilitada.":"No hay una ejecución completa confirmada."}</p>}
             </div>
-            <div className="mt-4"><SpecialistResearchIntakeButton secondReady={secondTrial.can_start} /></div>
+            <div className="mt-4"><SpecialistResearchIntakeButton secondReady={secondTrial.can_start} renewalReady={research.ok&&research.sre_renewal_ready} /></div>
           </div>
         </section>
 

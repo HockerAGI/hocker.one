@@ -62,7 +62,7 @@ const sql = [
   "grant select, insert on public.agi_action_queue to service_role;",
   "create policy fixture_queue_deny on public.agi_action_queue for all to public using (false) with check (false);",
   // Minimal read-only research evidence fixture; no production data or schema migration.
-  "create table public.agi_learning_events (id uuid primary key, project_id text, source_agi_id text, source_agi_name text, source_module text, learning_title text, learning_summary text, learning_category text, evidence jsonb, suggested_targets text[], applies_to_agi_ids text[], risk_level text, status text, update_type text, source_type text, source_name text, source_url text, source_platform text, source_hash text, semantic_hash text, canonical_memory_key text, client_id text, brand_id text, campaign_id text, content_id text, profile_id text, confidence_score integer, freshness_score integer, valid_from timestamptz, expires_at timestamptz, prevents_error boolean, error_pattern text, recommended_action text, requires_owner_approval boolean, retention_tier text, created_at timestamptz default now(), updated_at timestamptz default now(), reviewed_at timestamptz, official_source boolean);",
+  "create table public.agi_learning_events (id uuid primary key, project_id text, source_agi_id text, source_agi_name text, source_module text, learning_title text, learning_summary text, learning_category text, evidence jsonb, suggested_targets text[], applies_to_agi_ids text[], risk_level text, status text, update_type text, source_type text, source_name text, source_url text, source_platform text, source_hash text, semantic_hash text, canonical_memory_key text, client_id text, brand_id text, campaign_id text, content_id text, profile_id text, confidence_score integer, freshness_score integer, valid_from timestamptz, expires_at timestamptz, prevents_error boolean, error_pattern text, recommended_action text, requires_owner_approval boolean, retention_tier text, action_scope text, submitted_by text, times_seen integer default 1, created_at timestamptz default now(), updated_at timestamptz default now(), reviewed_at timestamptz, official_source boolean);",
   "create table public.agi_learning_reviews (id uuid primary key,project_id text,learning_event_id uuid,reviewer_agi_id text,reviewer_role text,decision text,created_at timestamptz,policy_notes jsonb);",
   "create table public.agi_memory_mirror (id uuid primary key,project_id text,learning_event_id uuid,source_url text,source_hash text,summary text,target_agi_ids text[],active boolean,safety_status text,approved_by_nova boolean,approved_by_syntia boolean,valid_from timestamptz,expires_at timestamptz,memory_payload jsonb);",
   "alter table public.agi_learning_events enable row level security; alter table public.agi_learning_reviews enable row level security; alter table public.agi_memory_mirror enable row level security;",
@@ -219,6 +219,7 @@ try {
   await get(researchPath,outsider,403,"nonmember research state");
   const sourceStatus=await get(researchPath,owner,200,"Owner read-only specialist evidence");
   assert.equal(sourceStatus.specialist_research.ok,true);
+  assert.equal(sourceStatus.specialist_research.sre_renewal_ready,false);
   assert.equal(sourceStatus.specialist_advisory.status,"not_started");
   assert.equal(sourceStatus.specialist_advisory_second_trial.status,"disabled");
   assert.equal(sourceStatus.specialist_advisory_second_trial.can_start,false);
@@ -243,6 +244,10 @@ try {
   await queueResearch(null,401,undefined,secondBody);
   await queueResearch(owner,403,undefined,secondBody);
   await queueResearch(viewer,403,undefined,secondBody);
+  const renewalBody={project_id:"hocker-one",action:"queue_sre_specialist_renewal",confirm:true};
+  await queueResearch(null,401,undefined,renewalBody);
+  await queueResearch(owner,403,undefined,renewalBody);
+  await queueResearch(viewer,403,undefined,renewalBody);
   console.log("PASS local real PostgREST source status, project isolation and AAL1/nonowner intake denial");
 
   // Enroll only the disposable laboratory identity. No real Owner account or factor is touched.
@@ -273,6 +278,15 @@ try {
   assert.equal(secondDisabled.approved,false);
   assert.equal(checked(await admin.from("agi_tasks").select("id").eq("idempotency_key","syntia-specialist-sre-advisory-v2:owner-once"),"no v2 task in lab").length,0);
   console.log("PASS second SYNTIA trial AAL2, strict body, origin, disabled outside production; no task or model call");
+  assert.equal((await queueResearch(owner,403,"https://foreign.example",renewalBody)).reason,"origin_not_allowed");
+  assert.equal((await queueResearch(owner,400,undefined,{...renewalBody,confirm:false})).reason,"confirmation_required");
+  assert.equal((await queueResearch(owner,400,undefined,{...renewalBody,source_url:"https://foreign.example"})).reason,"renewal_fixed_scope_required");
+  const renewalDisabled=await queueResearch(owner,409,undefined,renewalBody);
+  assert.equal(renewalDisabled.reason,"renewal_disabled");
+  assert.equal(renewalDisabled.proposed,0);
+  assert.equal(renewalDisabled.published,0);
+  assert.equal(renewalDisabled.model_calls,0);
+  console.log("PASS renewal AAL2, strict fixed body, origin, disabled outside production; no source observation or draft");
   // Actual internal-gate credential generated exclusively for this local stack:
   // caller-supplied proof may not impersonate an actual recorded reviewer run.
   const fakeProof=await fetch("http://127.0.0.1:3000/api/agi/learning/review",{method:"POST",headers:{"content-type":"application/json","x-hocker-internal-key":fixtureInternalToken},body:JSON.stringify({project_id:"hocker-one",learning_event_id:fixtureResearch.id,decision:"approved",publish_to_memory:false,policy_notes:{specialist_advisory_run_id:randomUUID(),specialist_advisory_result_hash:"a".repeat(64)}}),redirect:"manual",signal:AbortSignal.timeout(90000)});
@@ -391,6 +405,26 @@ try {
   checked(await admin.from("agi_sessions").update({consent_state:"revoked"}).eq("id",publicHealth.session_id),"revoke disposable publicHealth session");
   await assert.rejects(delegationSource.assertChatSource(publicHealth,owner.id),/FREE_DELEGATION_CHAT_SOURCE_INVALID/);
   console.log("PASS real PostgREST chat delegation source: exact session/trace, owner isolation, revoked consent; no model calls");
+  // Disposable fixture only: both submission paths reject forged reserved receipts,
+  // including duplicate attempts using only the stored source hash.
+  const reservedKey="specialist.research.sre-monitoring.renewal."+"c".repeat(64);
+  const legacySubmit="http://127.0.0.1:3000/api/agi/learning/submit";
+  const genericWrite="http://127.0.0.1:3000/api/agi/runtime/memory/write-gate";
+  const submitFixture=async(url,body,code)=>{
+    const res=await fetch(url,{method:"POST",headers:{"content-type":"application/json","x-hocker-internal-key":fixtureInternalToken},body:JSON.stringify(body),redirect:"manual",signal:AbortSignal.timeout(90000)});
+    assert.equal(res.status,code);assert.equal((await res.json()).reason,"renewal_server_only");
+  };
+  const reservedInput={project_id:"hocker-one",source_agi_id:"syntia",learning_title:"Local reserved proof",learning_summary:"Local fixture",canonical_memory_key:reservedKey,source_hash:"c".repeat(64)};
+  await submitFixture(legacySubmit,reservedInput,403);
+  await submitFixture(genericWrite,{...reservedInput,action:"submit_proposal"},403);
+  const reservedId=randomUUID();
+  checked(await admin.from("agi_learning_events").insert({...reservedInput,id:reservedId,status:"pending_review",times_seen:1,official_source:false}),"seed nonofficial reserved fixture");
+  const {canonical_memory_key:ignoredReservedKey,...hashOnly}=reservedInput;
+  await submitFixture(legacySubmit,hashOnly,403);
+  const storedReserved=checked(await admin.from("agi_learning_events").select("id,times_seen,canonical_memory_key").eq("id",reservedId).single(),"verify reserved receipt unchanged");
+  assert.equal(storedReserved.times_seen,1);
+  assert.equal(storedReserved.canonical_memory_key,reservedKey);
+  console.log("PASS generic and legacy writes cannot forge or mutate reserved renewal receipts");
   console.log("ACCEPTANCE_SCOPE=local_actual_auth_postgrest_http_reads_and_authenticated_mobile_ui_with_fixture_schema; PRODUCTION=not_tested");
 } finally {
   child.kill("SIGTERM");
