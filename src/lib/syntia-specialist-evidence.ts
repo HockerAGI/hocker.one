@@ -7,6 +7,9 @@ const DAY = 86_400_000;
 const catalog = new Map([...AGI_RESEARCH_GATE_SOURCES, ...AGI_SPECIALIST_SOURCES].map(source => [source.id, source]));
 type Row = Record<string, unknown>;
 type SourceState = "current" | "stale" | "missing" | "pending" | "rejected" | "unverified";
+type RenewalReason = "expired_pending_review" | "expired_approved_memory";
+type SourceStatus = {state:SourceState;consulted_at:string|null;due_at:string|null;ready_for_owner:boolean;renewal_reason:RenewalReason|null};
+type RenewalSource = {source_id:string;title:string;url:string;assignments:{agi_id:string;reason:RenewalReason;consulted_at:string;due_at:string}[]};
 type EvidenceRows = { events: Row[]; reviews: Row[]; memories: Row[] };
 const asRow = (value: unknown): Row => value && typeof value === "object" && !Array.isArray(value) ? value as Row : {};
 const text = (value: unknown) => typeof value === "string" ? value.trim() : "";
@@ -56,10 +59,10 @@ export function hasSpecialistSyntiaApproval(event:Row,reviews:Row[],now=Date.now
   return validApproval(syntia,time(event.created_at),now,"internal",digest);
 }
 
-function sourceState(agiId: string, sourceId: string, url: string, rows: EvidenceRows, now: number): {state:SourceState;consulted_at:string|null;due_at:string|null;ready_for_owner:boolean} {
-  const result = (state:SourceState, consulted:number|null=null, due:number|null=null,ready_for_owner=false) => ({
+function sourceState(agiId: string, sourceId: string, url: string, rows: EvidenceRows, now: number):SourceStatus {
+  const result = (state:SourceState, consulted:number|null=null, due:number|null=null,ready_for_owner=false,renewal_reason:RenewalReason|null=null):SourceStatus => ({
     state, consulted_at:consulted===null?null:new Date(consulted).toISOString(),
-    due_at:due===null?null:new Date(due).toISOString(),ready_for_owner,
+    due_at:due===null?null:new Date(due).toISOString(),ready_for_owner,renewal_reason,
   });
   // Match the canonical URL, project and target assignment. A newer event must not be hidden by an older approval.
   const events = rows.events.filter(row => scope(row) && row.official_source === true && row.source_type === "official_source" &&
@@ -72,7 +75,17 @@ function sourceState(agiId: string, sourceId: string, url: string, rows: Evidenc
   const eventAt = time(event.created_at);
   const plan = AGI_SPECIALIST_REVIEW_PLAN[agiId];
   if (!plan) return result("unverified");
-  if (event.status === "pending_review") return result("pending",null,null,hasSpecialistSyntiaApproval(event,rows.reviews,now));
+  if (event.status === "pending_review") {
+    // A queued proposal is not approved knowledge. Invalid or contradictory
+    // evidence needs reconciliation, not automatic renewal or resubmission.
+    if(!text(event.id)||!specialistProposalDigest(event,now))return result("unverified");
+    const reviews=rows.reviews.filter(row=>scope(row)&&row.learning_event_id===event.id);
+    if(reviews.some(row=>["rejected","blocked","needs_changes"].includes(text(row.decision))||
+      (row.reviewer_role==="owner"&&row.decision==="approved")))return result("unverified",consulted);
+    const due=time(event.expires_at);
+    if(now>=due)return result("stale",consulted,due,false,"expired_pending_review");
+    return result("pending",consulted,due,hasSpecialistSyntiaApproval(event,rows.reviews,now));
+  }
   if (event.status === "rejected" || event.status === "blocked") return result("rejected");
   if (event.status !== "approved" || !text(event.id) || !text(event.source_hash) ||
       evidence.version !== SPECIALIST_EVIDENCE_VERSION || evidence.source_id !== sourceId ||
@@ -109,7 +122,8 @@ function sourceState(agiId: string, sourceId: string, url: string, rows: Evidenc
     revision:text(evidence.revision),source_summary:text(event.learning_summary),
     risk_note:text(evidence.risk_note),review_reference:text(owner.id),decision:"approved",
   }],now).sources.find(source=>source.source_id===sourceId);
-  return result(now>=due || evaluated?.state==="stale"?"stale":evaluated?.state==="current"?"current":"unverified",consulted,due);
+  if(now>=due||evaluated?.state==="stale")return result("stale",consulted,due,false,"expired_approved_memory");
+  return result(evaluated?.state==="current"?"current":"unverified",consulted,due);
 }
 export function buildSpecialistStatus(rows: EvidenceRows, now=Date.now()) {
   if (!Number.isFinite(now)) throw Error("SPECIALIST_TIME_INVALID");
@@ -124,8 +138,21 @@ export function buildSpecialistStatus(rows: EvidenceRows, now=Date.now()) {
     });
     return {agi_id,focus:plan.focus,maximum_age_days:plan.maximum_age_days,sources,review_complete:sources.every(source=>source.state==="current")};
   });
+  // Plan only: one source observation may serve multiple expired assignments.
+  // Do not queue, publish, refresh dates, or recycle earlier proposal identities.
+  const bySource=new Map<string,RenewalSource>();
+  for(const specialist of specialists)for(const source of specialist.sources){
+    if(source.state!=="stale"||!source.renewal_reason||!source.consulted_at||!source.due_at)continue;
+    const group:RenewalSource=bySource.get(source.source_id)??{source_id:source.source_id,title:source.title,url:source.url,assignments:[]};
+    group.assignments.push({agi_id:specialist.agi_id,reason:source.renewal_reason,consulted_at:source.consulted_at,due_at:source.due_at});
+    bySource.set(source.source_id,group);
+  }
+  const renewalSources=[...bySource.values()];
+  const renewal_plan={version:"specialist-renewal-plan-v1",sources:renewalSources,
+    source_count:renewalSources.length,assignment_count:renewalSources.reduce((sum,source)=>sum+source.assignments.length,0),
+    requires_new_observation:true as const,authorizes_submission:false as const,authorizes_publication:false as const};
   return {ok:true as const,project_id:SPECIALIST_PROJECT,version:AGI_SPECIALIST_REVIEW_VERSION,checked_at:new Date(now).toISOString(),
-    counts,specialists,complete_specialists:specialists.filter(x=>x.review_complete).length,
+    counts,specialists,renewal_plan,complete_specialists:specialists.filter(x=>x.review_complete).length,
     attention_required:specialists.some(x=>!x.review_complete),authorizes_actions:false as const,certifies_expertise:false as const};
 }
 

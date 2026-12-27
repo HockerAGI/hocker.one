@@ -60,7 +60,7 @@
     "typescript": "^5.9.0"
   },
   "overrides": {
-    "axios": "1.20.0",
+    "axios": "1.22.0",
     "cross-spawn": "7.1.2",
     "brace-expansion": "1.1.21",
     "fast-uri": "3.1.4",
@@ -73,7 +73,7 @@
     "@xmldom/xmldom": "0.9.12",
     "uuid": "11.1.1",
     "follow-redirects": "1.16.3",
-    "postcss-selector-parser": "6.1.5",
+    "postcss-selector-parser": "6.1.6",
     "source-map-js": "1.2.2",
     "glob": "14.0.6",
     "minimatch": {

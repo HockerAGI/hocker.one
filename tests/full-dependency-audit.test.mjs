@@ -163,3 +163,33 @@ test("tar is pinned beyond GHSA-25mm-r35j-6hgm and usable from Capacitor CLI", a
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("Axios and the CSS selector parser use the exact patched releases", async () => {
+  const manifest = await readJson("package.json");
+  const lockfile = await readJson("package-lock.json");
+  for (const [name, version] of [["axios", "1.22.0"], ["postcss-selector-parser", "6.1.6"]]) {
+    assert.equal(manifest.overrides?.[name], version);
+    const entries = Object.entries(lockfile.packages ?? {}).filter(([path, metadata]) =>
+      path.endsWith("node_modules/" + name) || metadata?.name === name);
+    assert.ok(entries.length > 0, name + " must be present in the lockfile");
+    for (const [path, metadata] of entries) assert.equal(metadata.version, version, path);
+  }
+});
+
+test("patched Axios and selector parser remain usable by their existing callers", async () => {
+  const { createRequire } = await import("node:module");
+  const require = createRequire(import.meta.url);
+  const langfuseRequire = createRequire(require.resolve("langfuse-node"));
+  const axios = langfuseRequire("axios");
+  assert.equal(axios.VERSION, "1.22.0");
+  // Normal request construction only; no remote request, credentials or model invocation.
+  const client = axios.create({ baseURL: "https://example.invalid/api", allowAbsoluteUrls: false });
+  assert.equal(client.getUri({ url: "/health", params: { page: 1 } }),
+    "https://example.invalid/api/health?page=1");
+  const selector = 'article > .card:hover, #hero[role="main"]';
+  for (const parent of ["tailwindcss", "postcss-nested"]) {
+    const parentRequire = createRequire(require.resolve(parent));
+    const parser = parentRequire("postcss-selector-parser");
+    assert.equal(parser().astSync(selector).toString(), selector, parent);
+  }
+});

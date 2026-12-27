@@ -123,6 +123,7 @@ export default async function MemoryReviewPage() {
             <>
               <p className="mt-3 text-sm font-semibold text-white">{research.complete_specialists} de {research.specialists.length} especialistas con todas sus fuentes vigentes.</p>
               {research.attention_required ? <p className="mt-2 text-sm text-amber-200">Hay fuentes que necesitan revisión.</p> : null}
+              {research.renewal_plan.source_count>0 ? <p className="mt-2 text-sm text-amber-200">{research.renewal_plan.source_count} fuentes vencidas requieren una nueva consulta ({research.renewal_plan.assignment_count} asignaciones). No se enviarán ni aprobarán automáticamente.</p> : null}
               <div className="mt-4 space-y-3">
                 {research.specialists.map((specialist) => (
                   <details key={specialist.agi_id} className="rounded-xl border border-white/10 p-3">
@@ -134,7 +135,7 @@ export default async function MemoryReviewPage() {
                       {specialist.sources.map(source=>(
                         <li key={source.source_id} className="flex flex-wrap justify-between gap-2">
                           <a className="break-words text-sky-200 underline" href={source.url} target="_blank" rel="noreferrer">{source.title}</a>
-                          <span className={source.state==="current"?"text-emerald-200":"text-amber-200"}>{({current:"Vigente",stale:"Vencida",missing:"Sin evidencia",pending:"Pendiente",rejected:"Rechazada",unverified:"Sin verificar"})[source.state]}{source.ready_for_owner?" · lista para decisión del propietario":""}{source.due_at ? " · vence "+source.due_at.slice(0,10)+" UTC":""}</span>
+                          <span className={source.state==="current"?"text-emerald-200":"text-amber-200"}>{({current:"Vigente",stale:"Vencida",missing:"Sin evidencia",pending:"Pendiente",rejected:"Rechazada",unverified:"Sin verificar"})[source.state]}{source.ready_for_owner?" · lista para decisión del propietario":""}{source.due_at ? (source.state==="stale"?" · venció ":" · vence ")+source.due_at.slice(0,10)+" UTC":""}</span>
                         </li>
                       ))}
                     </ul>

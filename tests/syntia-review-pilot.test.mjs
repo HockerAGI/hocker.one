@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SRE_URL, SRE_PILOT_KEY, verifySreProposal, extractSreEvidence, fetchSreEvidence, parseSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus } from "../src/lib/syntia-review-pilot-contract.ts";
+import { SRE_URL, SRE_PILOT_KEY, verifySreProposal, extractSreEvidence, fetchSreEvidence, SYNTIA_ADVISORY_INSTRUCTIONS, inspectSyntiaAssessment, parseSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus } from "../src/lib/syntia-review-pilot-contract.ts";
 import { buildCuratedProposals } from "../src/lib/syntia-specialist-evidence.ts";
 const now=Date.parse("2026-12-21T18:40:00Z");
 const proposal=buildCuratedProposals(now).find(x=>x.source_url===SRE_URL);
@@ -55,6 +55,33 @@ test("only bounded structured advisory output; no invented reference or approval
  assert.equal(parseSyntiaAssessment(JSON.stringify({...assessment,publish:true})),null);
  assert.equal(parseSyntiaAssessment(JSON.stringify({...assessment,reason:"x".repeat(400)})),null);
  assert.equal(parseSyntiaAssessment("not json"),null);
+});
+test("advisory validation rejects coercion and gives fixed privacy-preserving failure codes",()=>{
+ const cases=[
+  ["", "SYNTIA_PILOT_ADVISORY_LENGTH"],
+  ["\u0060\u0060\u0060json\n"+JSON.stringify(assessment)+"\n\u0060\u0060\u0060","SYNTIA_PILOT_ADVISORY_JSON"],
+  [JSON.stringify({...assessment,publish:true}),"SYNTIA_PILOT_ADVISORY_FIELDS"],
+  [JSON.stringify({...assessment,assessment:["partial"]}),"SYNTIA_PILOT_ADVISORY_ASSESSMENT"],
+  [JSON.stringify({...assessment,assessment:["supported"],references:["dependencies"]}),"SYNTIA_PILOT_ADVISORY_ASSESSMENT"],
+  [JSON.stringify({...assessment,assessment:{value:"partial"}}),"SYNTIA_PILOT_ADVISORY_ASSESSMENT"],
+  [JSON.stringify({...assessment,reason:"private-marker\n"}),"SYNTIA_PILOT_ADVISORY_TEXT"],
+  [JSON.stringify({...assessment,assessment:"supported",references:["dependencies"]}),"SYNTIA_PILOT_ADVISORY_REFERENCES"],
+  [JSON.stringify({...assessment,references:["dependencies","dependencies"]}),"SYNTIA_PILOT_ADVISORY_REFERENCES"],
+  [JSON.stringify({...assessment,references:["secret-unknown"]}),"SYNTIA_PILOT_ADVISORY_REFERENCES"],
+  [JSON.stringify({...assessment,references:[]}),"SYNTIA_PILOT_ADVISORY_REFERENCES"],
+ ];
+ for(const [raw,code] of cases){
+  assert.deepEqual(inspectSyntiaAssessment(raw),{ok:false,code});
+  assert.equal(parseSyntiaAssessment(raw),null);
+ }
+ const supported={...assessment,assessment:"supported"};
+ assert.deepEqual(inspectSyntiaAssessment(JSON.stringify(supported)),{ok:true,assessment:supported});
+ const insufficient={...assessment,assessment:"insufficient",references:[]};
+ assert.deepEqual(parseSyntiaAssessment(JSON.stringify(insufficient)),insufficient);
+ const example=SYNTIA_ADVISORY_INSTRUCTIONS.slice(SYNTIA_ADVISORY_INSTRUCTIONS.indexOf('{"assessment"'));
+ assert.equal(parseSyntiaAssessment(example)?.assessment,"insufficient");
+ assert.match(SYNTIA_ADVISORY_INSTRUCTIONS,/ambos IDs son obligatorios/);
+ assert.match(SYNTIA_ADVISORY_INSTRUCTIONS,/sin duplicados/);
 });
 test("verified execution binds exact task, run, proposal, source and result hashes; no approval",async()=>{
  const digest=verifySreProposal(event,now);
