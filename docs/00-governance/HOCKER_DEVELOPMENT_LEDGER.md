@@ -4,7 +4,7 @@ status: ACTIVE
 owner: Hocker One / Owner
 classification: INTERNAL
 created_at: 2026-08-16
-last_verified_at: 2026-09-03T20:23:00-07:00
+last_verified_at: 2026-12-27T12:50:15Z
 truth_order: production/configuration > main/migrations > executable contracts/tests > approved ADR/policies > canonical docs > vision/history
 update_policy: append-only milestones; mutable pointers must be re-queried before action
 ---
@@ -19,7 +19,7 @@ Durable continuity record for the HOCKER ecosystem. It records evidence and expl
 
 Detailed recovery semantics are governed by `docs/operations/LAST_KNOWN_STATE.md` and `DOC_ALIGNMENT_2026-08-17-R1.md`.
 
-**Current operational recovery pointer (2026-12-18 UTC):** `docs/operations/LAST_KNOWN_STATE.md` and issue #306. All dated pointers below remain historical; do not use them as live state.
+**Current operational recovery pointer (2026-12-27 UTC):** `docs/operations/LAST_KNOWN_STATE.md` and issue #306. All dated pointers below remain historical; do not use them as live state.
 
 ## Current pointers at this evidence cut
 
@@ -601,3 +601,7 @@ PR #365 merged at `2ab17d56468ba47ca980f138b3679bcc99367f30` after exact-head Pr
 ## 2026-12-18 UTC — NOVA inference recovery and scoped conversation activation
 
 Owner-triggered pilot succeeded; exact task/run and evidence, rollout boundary, rollback and next action recorded in `docs/operations/LAST_KNOWN_STATE.md` and [issue #306 checkpoint](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-7830579672). No repeat certification, global action permission, paid subscription or broad autonomy claim. This entry points to the current source rather than duplicating its mutable narrative.
+
+## 2026-12-27 UTC / Tijuana — SYNTIA second controlled advisory succeeded and continuity reconciled
+
+Functional baseline #535 merged at `a1d52e88c7e379b04999c40c2daff60348863293` (exact accepted tree `47ed78905793ba858a3617c60e08fdc1804bd107`), Vercel `dpl_68mQJbMetLtaAvroD2H4MUdMpBya` READY. Previous #533/#534 and Dependabot versions consolidated to main; historical #520–#522 private continuity, #525–#527 HOSTIA acceptances and #528/#532 specialist proposal path retained without replay. The original failed SYNTIA 1/1 task/run remains intact. The separate authenticated Owner trial completed 1/1, verified by exact contract and persisted task/run result hashes: task `fd3dc9f2-2461-44d8-b979-22398b3e94d8`, run `11166d69-bc3e-403a-9ee4-c57ed5d9d2ec`, result `2bdf73c420dc4caab8a25e3835bf9b81a24b12d0c20a3d7696cd25eb7829ea27`. Source Google SRE HTTP 200, 1168 tokens, advisory only; no approved/published knowledge or permission changes. Detailed evidence and next step: [#306 successful trial receipt](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8120714556) and [current recovery card](../operations/LAST_KNOWN_STATE.md). **Do not replay either one-time pilot.** Next: actual source renewal and independently governed review; maintain Owner Gate, zero general AGI actions, no paid fallback and no broad launch claim. Existing continuity documents updated only after this verified success; historical entries remain intact.

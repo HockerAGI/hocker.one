@@ -73,11 +73,14 @@ Orden recomendado para recuperar contexto:
 
 1. `AGENTS.md`
 2. `docs/operations/INDEX.md`
-3. [Issue #306](https://github.com/HockerAGI/hocker.one/issues/306) para el estado E2E actual.
-4. `docs/operations/LIVE_RECONCILIATION_2026-12-01.md` y `docs/operations/LAST_KNOWN_STATE.md` como cortes fechados.
-5. reconsultar GitHub, Vercel, Supabase y proveedores mutables antes de actuar.
+3. [`docs/operations/LAST_KNOWN_STATE.md`](docs/operations/LAST_KNOWN_STATE.md): estado operativo vigente, evidencias, hitos que no se deben repetir y siguiente paso.
+4. [Issue #306](https://github.com/HockerAGI/hocker.one/issues/306): registro de evidencias, no una orden para reabrir o repetir.
+5. [`docs/00-governance/HOCKER_DEVELOPMENT_LEDGER.md`](docs/00-governance/HOCKER_DEVELOPMENT_LEDGER.md): historial cronológico que se complementa sin borrar los registros anteriores.
+6. Reconsultar GitHub, Vercel, Supabase y proveedores mutables necesarios antes de actuar.
 
-El handoff de septiembre y los cierres de agosto son evidencia histórica, no punteros de producción actual.
+Último hito (27 dic 2026): [segunda prueba real de SYNTIA verificada](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8120714556), con un único intento y sin publicar conocimiento. Ambos pilotos quedan consumidos; no reejecutarlos. El siguiente paso es renovar las fuentes con evidencia real y revisar el conocimiento bajo los controles existentes, no activar acciones ni aprobarlo automáticamente. Actualizar los documentos existentes solo tras un hito realmente verificado.
+
+El corte del 1 de diciembre, el handoff de septiembre y los cierres de agosto son evidencia histórica, no punteros de producción actual.
 
 La jerarquía de verdad es: **producción/configuración y evidencia conectada > `main`/migraciones > contratos ejecutables > documentación canónica > visión/historia**.
 
