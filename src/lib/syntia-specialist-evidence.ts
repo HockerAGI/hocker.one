@@ -195,3 +195,82 @@ export function pickUnseenProposals(proposals:ReturnType<typeof buildCuratedProp
   return proposals.filter(x=>!seen.has(x.source_hash)&&time(x.expires_at)>now).slice(0,Math.max(0,Math.min(limit,3)));
 }
 
+
+
+// Narrow first renewal of the original Google SRE draft. A changed document
+// requires fresh independent review of the note, not a keyword-based assertion.
+export const SRE_RENEWAL_VERSION="specialist-sre-renewal-v1";
+export function isReservedSreRenewalInput(input:Row){
+  // Match the legacy and generic persistence coercion, including JSON arrays;
+  // an uncoercible value must fail closed rather than bypass namespace checks.
+  try{
+    return String(input.canonical_memory_key??"").trim().startsWith("specialist.research.sre-monitoring.renewal.")||
+      String(input.submitted_by??"").trim()===SRE_RENEWAL_VERSION||
+      Object.prototype.hasOwnProperty.call(asRow(asRow(input.evidence).specialist_research),"renewal");
+  }catch{return true;}
+}
+const SRE_REVIEWED_DOCUMENT="59b5a725916658fd26a0e7feff813f4854be46e878e0bf19ec7f040a71314143";
+const SRE_REVIEWED_PASSAGES=[
+  {id:"dependencies",sha256:"d77697bd38342c38e0b99be9b86569fce5dd61c368288b1847ae5fd5b5c84be1"},
+  {id:"resources",sha256:"1f742991a9384b482c438503252826bec9ffb5c4861abafc55bd50d3ef83f3a6"},
+] as const;
+const fingerprint=(value:unknown)=>createHash("sha256").update(JSON.stringify(value)).digest("hex");
+function fixedId(hash:string){
+  return `${hash.slice(0,8)}-${hash.slice(8,12)}-5${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
+}
+export function findSreRenewalCandidate(rows:EvidenceRows,now=Date.now()){
+  if(!Number.isFinite(now))return null;
+  const original=buildCuratedProposals(now).find(p=>p.evidence.specialist_research.source_id==="sre-monitoring");
+  if(!original)return null;
+  const matches=rows.events.filter(p=>p.id===original.proposal_id&&scope(p));
+  const event=matches[0];
+  if(matches.length!==1||!event||event.status!=="pending_review"||
+    event.canonical_memory_key!==original.canonical_memory_key||event.risk_level!==original.risk_level||
+    event.source_agi_id!==original.source_agi_id||event.action_scope!==original.action_scope||event.requires_owner_approval!==true||
+    event.learning_title!==original.learning_title||event.submitted_by!==original.submitted_by||time(event.valid_from)!==time(original.valid_from)||
+    time(event.created_at)>=time(event.expires_at)||time(event.expires_at)>now)return null;
+  const digest=specialistProposalDigest(event,now);
+  if(!digest||digest!==specialistProposalDigest({...original,created_at:event.created_at},now))return null;
+  if(rows.reviews.some(r=>scope(r)&&r.learning_event_id===event.id)||
+    rows.memories.some(r=>scope(r)&&r.learning_event_id===event.id))return null;
+  const targets=[...original.applies_to_agi_ids].sort();
+  if(targets.some(agi=>latest(rows.events.filter(e=>scope(e)&&e.source_url===original.source_url&&e.official_source===true&&includes(e.applies_to_agi_ids,agi)),now)?.id!==event.id))return null;
+  const identity=fingerprint([SRE_RENEWAL_VERSION,original.proposal_id,digest,targets]);
+  const proposal_id=fixedId(identity),canonical_memory_key="specialist.research.sre-monitoring.renewal."+identity;
+  if(rows.events.some(e=>scope(e)&&(e.id===proposal_id||e.canonical_memory_key===canonical_memory_key)))return null;
+  const due=buildSpecialistStatus(rows,now).renewal_plan.sources.find(s=>s.source_id==="sre-monitoring");
+  // Do not overwrite a review, newer assignment, or rejected/uncertain source.
+  if(!due||due.assignments.length!==targets.length||
+    JSON.stringify(due.assignments.map(s=>s.agi_id).sort())!==JSON.stringify(targets)||
+    due.assignments.some(s=>s.reason!=="expired_pending_review"||
+      time(s.due_at)!==time(original.expires_at)||time(s.consulted_at)!==time(original.valid_from)))return null;
+  return {original,digest,targets,proposal_id,canonical_memory_key};
+}
+export function buildSreRenewalDraft(rows:EvidenceRows,observation:Row,now=Date.now()){
+  const candidate=findSreRenewalCandidate(rows,now);
+  if(!candidate)return null;
+  const {original,digest,targets,proposal_id,canonical_memory_key}=candidate;
+  const observed=time(observation.observed_at);
+  if(observation.url!==original.source_url||observation.http_status!==200||
+    observation.document_sha256!==SRE_REVIEWED_DOCUMENT||
+    !saneTime(observed,now)||observed<time(original.expires_at)||now-observed>60_000||
+    !Array.isArray(observation.passages)||observation.passages.length!==SRE_REVIEWED_PASSAGES.length||
+    SRE_REVIEWED_PASSAGES.some((p,i)=>asRow((observation.passages as unknown[])[i]).id!==p.id||
+      asRow((observation.passages as unknown[])[i]).sha256!==p.sha256))return null;
+  const consulted_at=new Date(observed).toISOString();
+  const expires_at=new Date(observed+Math.min(...targets.map(agi=>AGI_SPECIALIST_REVIEW_PLAN[agi]!.maximum_age_days))*DAY).toISOString();
+  const renewal={version:SRE_RENEWAL_VERSION,predecessor_id:original.proposal_id,predecessor_digest:digest,
+    observed_at:consulted_at,document_sha256:SRE_REVIEWED_DOCUMENT,http_status:200,
+    passages:SRE_REVIEWED_PASSAGES.map(p=>({...p})),scope:"reviewed_revision_only",approved:false,published:false};
+  const learning_title="Renovación para revisión: Monitoring systems";
+  const learning_summary="Medir tamaño de solicitudes y respuestas, latencia y códigos de respuesta de cada dependencia. Supervisar el uso de los recursos de los que depende el servicio.";
+  const risk_note="Consulta puntual, no demuestra salud histórica ni los cuatro indicadores completos. No ampliar permisos, ejecutar acciones ni publicar sin revisión independiente.";
+  const revision="The Site Reliability Workbook, capítulo 4 (Monitoring), revisión de documento identificada por SHA-256";
+  const provenance="bounded_primary_source_observation_reviewed_revision";
+  const source_hash=fingerprint([SRE_RENEWAL_VERSION,canonical_memory_key,original.source_url,renewal,learning_title,learning_summary,risk_note,revision,provenance,targets,expires_at]);
+  return {...original,proposal_id,canonical_memory_key,source_hash,learning_title,learning_summary,
+    valid_from:consulted_at,expires_at,applies_to_agi_ids:targets,suggested_targets:targets,
+    submitted_by:SRE_RENEWAL_VERSION,
+    evidence:{specialist_research:{version:SPECIALIST_EVIDENCE_VERSION,source_id:"sre-monitoring",consulted_at,
+      revision,risk_note,provenance,approved:false,renewal}}};
+}

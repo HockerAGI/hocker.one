@@ -1,6 +1,6 @@
 import { randomUUID } from "crypto";
 import { json, parseBody, parseQuery, requireProjectRole, toApiError } from "@/app/api/_lib";
-import { readSpecialistResearchStatus, queueCuratedSpecialistResearch } from "@/lib/syntia-specialist-research";
+import { readSpecialistResearchStatus, queueCuratedSpecialistResearch, queueSreSpecialistRenewal } from "@/lib/syntia-specialist-research";
 import { readSyntiaReviewPilot, readSyntiaSecondReviewPilot, runOwnerSyntiaSecondReviewPilot } from "@/lib/syntia-review-pilot";
 import { requireOwnerAal2Api } from "@/lib/owner-session-gate";
 import {
@@ -54,7 +54,7 @@ export async function POST(req: Request) {
       return json(await listSyntiaMemoryReviewQueue(projectId));
     }
 
-    if (action === "queue_specialist_research" || action === "run_specialist_advisory_v2") {
+    if (action === "queue_specialist_research" || action === "run_specialist_advisory_v2" || action === "queue_sre_specialist_renewal") {
       // Same verified Owner AAL2 boundary. The server chooses the fixed curated inputs.
       const origin=req.headers.get("origin"),host=req.headers.get("host");
       let sameOrigin=false;
@@ -73,6 +73,13 @@ export async function POST(req: Request) {
         const advisory=await runOwnerSyntiaSecondReviewPilot(ownerGate.userId);
         return json({ok:advisory.status==="verified_advisory",...advisory},advisory.status==="verified_advisory"?200:409);
       }
+      if(action==="queue_sre_specialist_renewal"){
+        if(projectId!=="hocker-one"||input.project_id!=="hocker-one"||input.action!==action||
+          Object.keys(input).sort().join(",")!=="action,confirm,project_id")
+          return json({ok:false,reason:"renewal_fixed_scope_required"},400);
+        const renewal=await queueSreSpecialistRenewal(projectId);
+        return json(renewal,renewal.ok?200:409);
+      }
       const result = await queueCuratedSpecialistResearch(projectId);
       return json(result, result.ok ? 200 : 409);
     }
@@ -83,7 +90,7 @@ export async function POST(req: Request) {
           ok: false,
           trace_id: traceId,
           reason: "unsupported_memory_review_action",
-          allowed_actions: ["list", "decision", "queue_specialist_research", "run_specialist_advisory_v2"],
+          allowed_actions: ["list", "decision", "queue_specialist_research", "run_specialist_advisory_v2", "queue_sre_specialist_renewal"],
           public_context: getSyntiaMemoryReviewGatePublicContext(),
         },
         400,
