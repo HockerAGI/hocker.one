@@ -3,6 +3,8 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'package.json'
+      - 'package-lock.json'
       - 'tests/fixtures/protected-acceptance/**'
       - '.github/workflows/protected-nova-read-acceptance.yml'
       - 'src/app/api/nova/history/route.ts'
