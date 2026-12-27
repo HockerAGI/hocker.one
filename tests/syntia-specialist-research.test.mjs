@@ -82,6 +82,8 @@ test("missing, malformed, rejected, blocked and inconsistent review never become
  const invalids=[
   {...event,status:"pending_review",evidence:{}},
   {...event,status:"pending_review",expires_at:"bad"},
+  {...event,status:"pending_review",created_at:null},
+  {...event,status:"pending_review",created_at:new Date(cutoff+1).toISOString()},
   {...event,status:"pending_review",source_hash:"invalid"},
   {...event,status:"pending_review",applies_to_agi_ids:["hostia","unknown"]},
   {...event,status:"rejected"},

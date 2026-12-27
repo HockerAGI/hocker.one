@@ -136,11 +136,21 @@ const action={id:randomUUID(),project_id:"hocker-one",agi_id:"nova",tool_key:"gi
 checked(await admin.from("agi_action_queue").insert(action),"seed local action");
 const snapshot=async()=>checked(await admin.from("agi_action_queue").select("status,updated_at,approved_at,executed_at").eq("id",action.id).single(),"action state");
 const before=await snapshot();
-const fixtureResearch={id:randomUUID(),project_id:"hocker-one",source_type:"official_source",official_source:true,source_url:"https://sre.google/workbook/monitoring/",applies_to_agi_ids:["hostia"],status:"pending_review",source_agi_id:"syntia",learning_category:"specialist_research",source_hash:"a".repeat(64),expires_at:new Date(Date.now()+5*86400000).toISOString(),learning_title:"Local fixture only",learning_summary:"Local source fixture",evidence:{specialist_research:{version:"specialist-source-evidence-v1",source_id:"sre-monitoring",consulted_at:new Date(Date.now()-60000).toISOString(),revision:"Local fixture",risk_note:"Local fixture only",provenance:"local_test"}}};
+const fixtureClock=Date.now();
+const fixtureResearch={id:randomUUID(),project_id:"hocker-one",source_type:"official_source",official_source:true,source_url:"https://sre.google/workbook/monitoring/",applies_to_agi_ids:["hostia"],status:"pending_review",source_agi_id:"syntia",learning_category:"specialist_research",source_hash:"a".repeat(64),created_at:new Date(fixtureClock-30_000).toISOString(),expires_at:new Date(fixtureClock+5*86400000).toISOString(),learning_title:"Local fixture only",learning_summary:"Local source fixture",evidence:{specialist_research:{version:"specialist-source-evidence-v1",source_id:"sre-monitoring",consulted_at:new Date(fixtureClock-60_000).toISOString(),revision:"Local fixture",risk_note:"Local fixture only",provenance:"local_test"}}};
 const expiredResearch={...fixtureResearch,id:randomUUID(),source_url:"https://developers.cloudflare.com/workers/observability/logs/workers-logs/",source_hash:"b".repeat(64),
-  created_at:new Date(Date.now()-6*86400000+60000).toISOString(),expires_at:new Date(Date.now()-86400000).toISOString(),
-  evidence:{specialist_research:{...fixtureResearch.evidence.specialist_research,source_id:"cloudflare-observability",consulted_at:new Date(Date.now()-6*86400000).toISOString()}}};
-checked(await admin.from("agi_learning_events").insert([fixtureResearch,expiredResearch,{...fixtureResearch,id:randomUUID(),project_id:"fixture-other",applies_to_agi_ids:["nova"]}]),"seed local pending, expired and foreign source scope");
+  created_at:new Date(fixtureClock-6*86400000+60_000).toISOString(),expires_at:new Date(fixtureClock-86400000).toISOString(),
+  evidence:{specialist_research:{...fixtureResearch.evidence.specialist_research,source_id:"cloudflare-observability",consulted_at:new Date(fixtureClock-6*86400000).toISOString()}}};
+// Explicit dates on every bulk row: PostgREST otherwise treats omitted columns as null.
+const fixtureRows=[fixtureResearch,expiredResearch,{...fixtureResearch,id:randomUUID(),project_id:"fixture-other",applies_to_agi_ids:["nova"]}];
+const seededResearch=checked(await admin.from("agi_learning_events").insert(fixtureRows).select("id,created_at,expires_at"),"seed local pending, expired and foreign source scope");
+assert.equal(seededResearch.length,fixtureRows.length);
+for(const expected of fixtureRows){
+  const persisted=seededResearch.find(row=>row.id===expected.id);
+  assert.ok(persisted,"Seeded local research row missing");
+  assert.equal(Date.parse(persisted.created_at),Date.parse(expected.created_at),"Local research created_at roundtrip");
+  assert.equal(Date.parse(persisted.expires_at),Date.parse(expected.expires_at),"Local research expires_at roundtrip");
+}
 
 for(const tableName of ["agi_sessions","agi_messages","agi_action_queue"]) {
   const result=await owner.client.from(tableName).select("id").limit(1);
