@@ -200,6 +200,7 @@ export function pickUnseenProposals(proposals:ReturnType<typeof buildCuratedProp
 // Narrow first renewal of the original Google SRE draft. A changed document
 // requires fresh independent review of the note, not a keyword-based assertion.
 export const SRE_RENEWAL_VERSION="specialist-sre-renewal-v1";
+export const SRE_RENEWAL_PROPOSAL_ID="c5a04fea-ea01-54ae-8a4a-21c261f69fc7";
 export function isReservedSreRenewalInput(input:Row){
   // Match the legacy and generic persistence coercion, including JSON arrays;
   // an uncoercible value must fail closed rather than bypass namespace checks.
@@ -273,4 +274,55 @@ export function buildSreRenewalDraft(rows:EvidenceRows,observation:Row,now=Date.
     submitted_by:SRE_RENEWAL_VERSION,
     evidence:{specialist_research:{version:SPECIALIST_EVIDENCE_VERSION,source_id:"sre-monitoring",consulted_at,
       revision,risk_note,provenance,approved:false,renewal}}};
+}
+
+// Reconcile only the immutable first SRE successor using the same proposal builder;
+// a generic specialist digest omits the nested renewal receipt and scope metadata.
+function canonicalRenewalJson(value:unknown):unknown{
+  if(Array.isArray(value))return value.map(canonicalRenewalJson);
+  if(value&&typeof value==="object")return Object.fromEntries(Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>[k,canonicalRenewalJson(v)]));
+  return value;
+}
+const sameRenewalJson=(a:unknown,b:unknown)=>JSON.stringify(canonicalRenewalJson(a))===JSON.stringify(canonicalRenewalJson(b));
+// Match the existing memory write gate's semantic hash normalization.
+const renewalSemanticHash=(parts:unknown[])=>createHash("sha256").update(parts.map(x=>typeof x==="string"?x.trim().toLowerCase():JSON.stringify(x??null)).join("|")).digest("hex");
+function matchesPersistedSreDraft(event:Row,draft:Row){
+  return event.id===draft.proposal_id&&
+    event.status==="pending_review"&&event.reviewed_at===null&&event.reviewed_by===null&&event.contains_sensitive_data===false&&
+    event.source_agi_name==="SYNTIA"&&event.source_module==="syntia-memory-write-gate"&&
+    ["source_platform","client_id","brand_id","campaign_id","content_id","profile_id","error_pattern","recommended_action","sensitive_data_note"].every(key=>event[key]===null)&&
+    sameRenewalJson(event.applies_to_modules,[])&&
+    event.semantic_hash===renewalSemanticHash([draft.learning_title,draft.learning_summary,draft.update_type,draft.applies_to_agi_ids])&&
+    time(event.valid_from)===time(draft.valid_from)&&time(event.expires_at)===time(draft.expires_at)&&
+    Object.keys(draft).every(key=>key==="proposal_id"||key==="valid_from"||key==="expires_at"||sameRenewalJson(event[key],draft[key]));
+}
+export function verifySreRenewalReceipt(rows:EvidenceRows,now=Date.now()){
+  if(!Number.isFinite(now))return null;
+  const candidates=rows.events.filter(e=>scope(e)&&isReservedSreRenewalInput(e));
+  const event=candidates[0];
+  if(candidates.length!==1||!event||event.id!==SRE_RENEWAL_PROPOSAL_ID)return null;
+  const receipt=asRow(asRow(asRow(event.evidence).specialist_research).renewal);
+  const observed=time(receipt.observed_at),created=time(event.created_at),expires=time(event.expires_at);
+  if(!saneTime(observed,now)||!saneTime(created,now)||created<observed||created-observed>60_000||
+    !Number.isFinite(expires)||expires<=now||!text(event.id))return null;
+  // Reconstruct at creation, not today: the initial observation is already stored
+  // and must remain unchanged. Do not strip another reserved/copied successor.
+  const draft=buildSreRenewalDraft({...rows,events:rows.events.filter(e=>e!==event)},
+    {url:event.source_url,http_status:receipt.http_status,observed_at:receipt.observed_at,document_sha256:receipt.document_sha256,passages:receipt.passages},created);
+  if(!draft||draft.proposal_id!==SRE_RENEWAL_PROPOSAL_ID||!matchesPersistedSreDraft(event,draft))return null;
+  const expectedReceipt=draft.evidence.specialist_research.renewal;
+  const original=buildCuratedProposals(created).find(p=>p.proposal_id===expectedReceipt.predecessor_id);
+  const predecessors=rows.events.filter(e=>scope(e)&&e.id===expectedReceipt.predecessor_id);
+  if(!original||predecessors.length!==1||!matchesPersistedSreDraft(predecessors[0]!,original))return null;
+  if(rows.events.some(e=>scope(e)&&e!==event&&(e.id===event.id||e.canonical_memory_key===event.canonical_memory_key||e.source_hash===event.source_hash)))return null;
+  if(draft.applies_to_agi_ids.some(agi=>latest(rows.events.filter(e=>scope(e)&&e.source_url===draft.source_url&&e.official_source===true&&includes(e.applies_to_agi_ids,agi)),now)?.id!==event.id))return null;
+  // A separate review path may claim this receipt only before any prior review
+  // or publication; this verifier writes and approves nothing.
+  const isRelated=(r:Row)=>scope(r)&&(r.learning_event_id===event.id||r.learning_event_id===expectedReceipt.predecessor_id);
+  if(rows.reviews.some(isRelated)||rows.memories.some(r=>isRelated(r)||(scope(r)&&(r.source_hash===event.source_hash||r.canonical_memory_key===event.canonical_memory_key))))return null;
+  const digest=specialistProposalDigest(event,now);
+  if(!digest)return null;
+  return {event,digest,receipt_hash:fingerprint(canonicalRenewalJson(expectedReceipt)),
+    predecessor_id:expectedReceipt.predecessor_id,predecessor_digest:expectedReceipt.predecessor_digest,
+    document_sha256:expectedReceipt.document_sha256,passages:expectedReceipt.passages.map(p=>({...p})),observed_at:expectedReceipt.observed_at};
 }

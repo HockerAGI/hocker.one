@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { buildSpecialistStatus, buildCuratedProposals, pickUnseenProposals, specialistProposalDigest, hasSpecialistSyntiaApproval, findSreRenewalCandidate, buildSreRenewalDraft, isReservedSreRenewalInput } from "../src/lib/syntia-specialist-evidence.ts";
+import { createHash } from "node:crypto";
+import { buildSpecialistStatus, buildCuratedProposals, pickUnseenProposals, specialistProposalDigest, hasSpecialistSyntiaApproval, findSreRenewalCandidate, buildSreRenewalDraft, isReservedSreRenewalInput, verifySreRenewalReceipt, SRE_RENEWAL_PROPOSAL_ID } from "../src/lib/syntia-specialist-evidence.ts";
 import { verifySreProposal } from "../src/lib/syntia-review-pilot-contract.ts";
 import { HOCKER_AGI_IDS } from "../src/lib/hocker-agi-canon.ts";
 const now=Date.parse("2026-12-21T18:40:00Z");
@@ -203,4 +204,54 @@ test("renewal requires a new exact independently reviewed revision, never a chan
    assert.equal(buildSreRenewalDraft(renewalRows,{...observation,...change},due+2000),null);
  }
  assert.equal(buildSreRenewalDraft(renewalRows,observation,due+62000),null);
+});
+
+const persistForRenewalReview=(draft,created_at)=>({...draft,id:draft.proposal_id,status:"pending_review",created_at,
+ reviewed_at:null,reviewed_by:null,contains_sensitive_data:false,source_agi_name:"SYNTIA",source_module:"syntia-memory-write-gate",
+ source_platform:null,client_id:null,brand_id:null,campaign_id:null,content_id:null,profile_id:null,error_pattern:null,recommended_action:null,sensitive_data_note:null,applies_to_modules:[],
+ semantic_hash:createHash("sha256").update([draft.learning_title,draft.learning_summary,draft.update_type,draft.applies_to_agi_ids].map(x=>typeof x==="string"?x.trim().toLowerCase():JSON.stringify(x??null)).join("|")).digest("hex")});
+const reviewPredecessor=persistForRenewalReview(p,"2026-12-21T08:48:46.110Z");
+const reviewDraft=buildSreRenewalDraft({events:[reviewPredecessor],reviews:[],memories:[]},observation,due+2000);
+const reviewSuccessor=persistForRenewalReview(reviewDraft,new Date(due+2000).toISOString());
+const reviewRows={events:[reviewPredecessor,reviewSuccessor],reviews:[],memories:[]};
+const reviewNow=due+36*60_000;
+test("reconstructs only the exact unreviewed renewal at its creation, not a new observation",()=>{
+ const before=structuredClone(reviewRows),receipt=verifySreRenewalReceipt(reviewRows,reviewNow);
+ assert.ok(receipt);assert.equal(receipt.event.id,reviewSuccessor.id);assert.equal(receipt.event.id,SRE_RENEWAL_PROPOSAL_ID);
+ assert.equal(receipt.digest,specialistProposalDigest(reviewSuccessor,reviewNow));
+ assert.equal(receipt.predecessor_id,reviewPredecessor.id);
+ assert.equal(receipt.predecessor_digest,specialistProposalDigest(reviewPredecessor,reviewNow));
+ assert.equal(receipt.document_sha256,observation.document_sha256);
+ assert.deepEqual(receipt.passages,observation.passages);assert.equal(receipt.observed_at,observation.observed_at);
+ assert.match(receipt.receipt_hash,/^[a-f0-9]{64}$/);
+ const reordered=JSON.parse(JSON.stringify(reviewRows,(_k,value)=>value&&typeof value==="object"&&!Array.isArray(value)?Object.fromEntries(Object.entries(value).sort(([a],[b])=>b.localeCompare(a))):value));
+ assert.equal(verifySreRenewalReceipt(reordered,reviewNow).receipt_hash,receipt.receipt_hash);
+ assert.deepEqual(reviewRows,before);assert.equal(verifySreProposal(reviewSuccessor,reviewNow),null);
+ assert.equal(verifySreRenewalReceipt(reviewRows,Date.parse(reviewSuccessor.expires_at)),null);
+ assert.equal(verifySreRenewalReceipt(reviewRows,due+999),null);
+});
+test("rejects a mutated receipt, predecessor, scope metadata or later/conflicting evidence",()=>{
+ const mutate=f=>{const changed=structuredClone(reviewRows);f(changed.events[1],changed);assert.equal(verifySreRenewalReceipt(changed,reviewNow),null);};
+ for(const key of ["learning_title","learning_summary","source_hash","semantic_hash","canonical_memory_key","source_agi_id","source_agi_name","source_module","source_type","source_name","source_url","learning_category","submitted_by","risk_level","action_scope","valid_from","expires_at","update_type","retention_tier","created_at","project_id","source_platform","client_id","brand_id","campaign_id","content_id","profile_id","error_pattern","recommended_action","sensitive_data_note"])
+   mutate(e=>e[key]="tampered");
+ for(const key of ["official_source","requires_owner_approval"])mutate(e=>e[key]=false);
+ for(const key of ["contains_sensitive_data","prevents_error"])mutate(e=>e[key]=true);
+ mutate(e=>e.status="approved");mutate(e=>e.reviewed_at=new Date(reviewNow).toISOString());mutate(e=>e.reviewed_by="reviewer");
+ mutate(e=>e.applies_to_agi_ids=["hostia"]);mutate(e=>e.suggested_targets=["nova"]);mutate(e=>e.applies_to_modules=["unrelated"]);
+ mutate(e=>e.confidence_score=5);mutate(e=>e.freshness_score=1);mutate(e=>e.expires_at=new Date(Date.parse(e.expires_at)+1).toISOString());
+ mutate(e=>e.created_at=new Date(due+62_000).toISOString());mutate(e=>e.created_at=new Date(due+998).toISOString());
+ for(const key of ["predecessor_digest","predecessor_id","scope","version","document_sha256","observed_at"])
+   mutate(e=>e.evidence.specialist_research.renewal[key]="tampered");
+ for(const key of ["approved","published"])mutate(e=>e.evidence.specialist_research.renewal[key]=true);
+ mutate(e=>e.evidence.specialist_research.renewal.http_status=201);mutate(e=>e.evidence.specialist_research.renewal.passages.reverse());
+ mutate(e=>e.evidence.specialist_research.renewal.passages[0].sha256="a".repeat(64));mutate(e=>e.evidence.specialist_research.renewal.extra="tampered");
+ mutate(e=>e.evidence.specialist_research.approved=true);mutate(e=>delete e.evidence.specialist_research.renewal);
+ mutate((e,x)=>x.events.push({...e}));mutate((e,x)=>x.events.push({...reviewPredecessor,id:"different",created_at:new Date(reviewNow-1).toISOString()}));
+ mutate((e,x)=>x.events[0].learning_summary="tampered predecessor");mutate((e,x)=>x.events[0].evidence.specialist_research.approved=true);
+ mutate((e,x)=>x.events[0].suggested_targets=["nova"]);mutate((e,x)=>x.events[0].reviewed_by="reviewer");
+ mutate((e,x)=>x.reviews.push({project_id:"hocker-one",learning_event_id:x.events[0].id}));
+ mutate((e,x)=>x.memories.push({project_id:"hocker-one",learning_event_id:x.events[0].id}));
+ mutate((e,x)=>x.reviews.push({project_id:"hocker-one",learning_event_id:e.id}));
+ mutate((e,x)=>x.memories.push({project_id:"hocker-one",learning_event_id:e.id}));
+ mutate((e,x)=>x.memories.push({project_id:"hocker-one",learning_event_id:"unrelated",source_hash:e.source_hash}));
 });

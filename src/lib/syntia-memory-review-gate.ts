@@ -19,7 +19,7 @@ import {
 } from "@/lib/hocker-memory-mirror";
 
 import { readSyntiaReviewPilot } from "@/lib/syntia-review-pilot";
-import { specialistProposalDigest, hasSpecialistSyntiaApproval } from "@/lib/syntia-specialist-evidence";
+import { specialistProposalDigest, hasSpecialistSyntiaApproval, isReservedSreRenewalInput, SRE_RENEWAL_PROPOSAL_ID } from "@/lib/syntia-specialist-evidence";
 
 export const SYNTIA_MEMORY_REVIEW_GATE_VERSION = "12.7H-1";
 
@@ -176,7 +176,7 @@ export async function decideSyntiaMemoryReview(
 
   const { data: learning, error: learningError } = await db
     .from("agi_learning_events")
-    .select(`${learningSelect},official_source,reviewed_at` as const)
+    .select(`${learningSelect},official_source,reviewed_at,submitted_by` as const)
     .eq("project_id", projectId)
     .eq("id", learningEventId)
     .maybeSingle();
@@ -192,6 +192,12 @@ export async function decideSyntiaMemoryReview(
       published: false,
     };
   }
+
+  // The renewed observation is a distinct advisory-only stage. Even a tampered
+  // category or caller-supplied proof cannot grant publication or approval.
+  if((decision==="approved"||publishToMemory)&&
+    (learning.id===SRE_RENEWAL_PROPOSAL_ID||isReservedSreRenewalInput(learning)))
+    return {ok:false,http_status:409,trace_id:traceId,reason:"renewal_review_not_publication_authority",published:false};
 
   // The specialist path deliberately keeps a separate, durable SYNTIA review
   // before Owner AAL2 publication; owner publication alone cannot impersonate it.
