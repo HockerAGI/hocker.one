@@ -14,6 +14,11 @@ on:
       - 'src/lib/agi-session-store.ts'
       - 'src/lib/supabase-server.ts'
       - 'src/lib/nova-environment.ts'
+      - 'src/app/api/agi/runtime/memory/review/route.ts'
+      - 'src/lib/syntia-review-pilot.ts'
+      - 'src/lib/syntia-review-pilot-contract.ts'
+      - 'src/app/memory/review/page.tsx'
+      - 'src/components/SpecialistResearchIntakeButton.tsx'
 permissions:
   contents: read
 concurrency:

@@ -7,15 +7,15 @@ import { CF_FREE_MODEL, CF_MAX_INPUT_CHARS, cloudflareFreePilotConfigured } from
 import { cloudflareWorkersAiProvider } from "@/lib/agi-model-providers/cloudflare-workers-ai";
 import { buildCanonicalProfilePrompt, requireCanonicalAgi } from "@/lib/hocker-agi-operational";
 import { buildCuratedProposals, SPECIALIST_PROJECT } from "@/lib/syntia-specialist-evidence";
-import { SRE_URL, SRE_PILOT_KEY, SRE_PROVIDER, verifySreProposal, fetchSreEvidence, SYNTIA_ADVISORY_INSTRUCTIONS, inspectSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus } from "@/lib/syntia-review-pilot-contract";
+import { SRE_URL, SRE_PILOT_KEY, SRE_SECOND_PILOT_KEY, SRE_PROVIDER, verifyFirstPilotFailure, secondPilotHasTime, verifySreProposal, fetchSreEvidence, SYNTIA_ADVISORY_INSTRUCTIONS, inspectSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus } from "@/lib/syntia-review-pilot-contract";
 
 const PROJECT=SPECIALIST_PROJECT;
 type Row=Record<string,unknown>;
 type RpcDb={rpc<T>(name:string,args:Row):PromiseLike<{data:T|null;error:{message:string}|null}>};
 const scope={approved:false as const,published:false as const,external_writes:false as const};
 const eventProjection="id,project_id,source_type,source_url,official_source,source_hash,applies_to_agi_ids,status,created_at,expires_at,evidence,learning_summary,learning_category" as const;
-const taskProjection="id,project_id,agi_id,status,idempotency_key,attempt_count,max_attempts,input,output,result_hash" as const;
-const runProjection="id,task_id,project_id,agi_id,status,worker_id,provider,model,attempt,input,output,result_hash,evidence" as const;
+const taskProjection="id,project_id,agi_id,status,idempotency_key,attempt_count,max_attempts,input,output,result_hash,error,evidence,created_by" as const;
+const runProjection="id,task_id,project_id,agi_id,status,worker_id,provider,model,attempt,input,output,result_hash,evidence,error" as const;
 
 async function currentProposal(){
   const curated=buildCuratedProposals().find(p=>p.source_url===SRE_URL);
@@ -26,9 +26,9 @@ async function currentProposal(){
   return data;
 }
 
-async function readExistingTask(){
+async function readExistingTask(key:typeof SRE_PILOT_KEY|typeof SRE_SECOND_PILOT_KEY=SRE_PILOT_KEY){
   const {data,error}=await createAdminSupabase().from("agi_tasks").select(taskProjection)
-    .eq("project_id",PROJECT).eq("idempotency_key",SRE_PILOT_KEY).maybeSingle();
+    .eq("project_id",PROJECT).eq("idempotency_key",key).maybeSingle();
   if(error)throw Error("SYNTIA_PILOT_TASK_UNAVAILABLE");
   return data;
 }
@@ -49,20 +49,70 @@ export async function readSyntiaReviewPilot(event?:Row){
   }catch{return {status:"unavailable" as const,...scope};}
 }
 
+async function readFirstFailure(proposalId:string,digest:string){
+  const first=await readExistingTask();
+  if(!first)return null;
+  const {data,error,count}=await createAdminSupabase().from("agi_runs").select(runProjection,{count:"exact"})
+    .eq("project_id",PROJECT).eq("task_id",first.id).limit(2);
+  if(error||count!==1||data?.length!==1||!data[0])return null;
+  return verifyFirstPilotFailure(first,data[0],proposalId,digest);
+}
+
+/** Separate read-only advisory; never used by the existing v1 publication gate. */
+export async function readSyntiaSecondReviewPilot(){
+  const stopped=(status:"disabled"|"proposal_not_eligible"|"predecessor_unconfirmed"|"unavailable"|"unconfirmed"|"failed")=>({status,can_start:false as const,...scope});
+  try{
+    const task=await readExistingTask(SRE_SECOND_PILOT_KEY);
+    const proposal=await currentProposal();
+    if(!task){
+      if(!configured())return stopped("disabled");
+      const digest=proposal&&verifySreProposal(proposal);
+      if(!proposal||!digest||!secondPilotHasTime(proposal))return stopped("proposal_not_eligible");
+      const predecessor=await readFirstFailure(proposal.id,digest);
+      return predecessor?{status:"not_started" as const,can_start:true as const,expires_at:proposal.expires_at,...scope}:stopped("predecessor_unconfirmed");
+    }
+    const {data:runs,error,count}=await createAdminSupabase().from("agi_runs").select(runProjection,{count:"exact"})
+      .eq("project_id",PROJECT).eq("task_id",task.id).limit(2);
+    if(error||count!==1||runs?.length!==1||!runs[0])return stopped("unconfirmed");
+    const run=runs[0];
+    if(task.status==="failed")return stopped(run.status==="failed"&&run.agi_id==="syntia"&&task.agi_id==="syntia"&&task.attempt_count===1&&task.max_attempts===1&&run.attempt===1?"failed":"unconfirmed");
+    if(task.status!=="completed"||!proposal)return stopped("unconfirmed");
+    const input=task.input as Row|null;
+    const digest=input?.proposal_digest;
+    if(typeof digest!=="string")return stopped("unconfirmed");
+    const predecessor=await readFirstFailure(proposal.id,digest);
+    if(!predecessor)return stopped("predecessor_unconfirmed");
+    const verified=verifySyntiaPilotRun(proposal,task,run,Date.now(),predecessor);
+    return verified?{...verified,can_start:false as const}:stopped("unconfirmed");
+  }catch{return stopped("unavailable");}
+}
+
 function configured(){
   return process.env.VERCEL_ENV==="production"&&process.env.SYNTIA_SRE_REVIEW_PILOT_ENABLED==="true"&&cloudflareFreePilotConfigured();
 }
 
 /** Called only from the existing authenticated continuity cron. One fixed, draft-only
  * reservation, one public document and at most one free provider call; never reviews/publishes. */
-export async function runScheduledSyntiaReviewPilot(){
+export async function runScheduledSyntiaReviewPilot(){return runSyntiaReviewPilot();}
+
+/** Caller must be the existing authenticated Owner AAL2 route; not reachable from cron. */
+export async function runOwnerSyntiaSecondReviewPilot(ownerId:string){
+  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ownerId))return {status:"owner_required" as const,...scope};
+  return runSyntiaReviewPilot(ownerId);
+}
+
+async function runSyntiaReviewPilot(ownerId?:string){
+  const second=ownerId!==undefined;
+  const key=second?SRE_SECOND_PILOT_KEY:SRE_PILOT_KEY;
   if(!configured())return {status:"disabled" as const,...scope};
   const sb=createAdminSupabase(),rpc=sb as unknown as RpcDb;
-  const existing=await readExistingTask();
+  const existing=await readExistingTask(key);
   if(existing)return {status:"already_reserved" as const,...scope};
   const proposal=await currentProposal();
   const digest=proposal&&verifySreProposal(proposal);
-  if(!proposal||!digest)return {status:"proposal_not_eligible" as const,...scope};
+  if(!proposal||!digest||second&&!secondPilotHasTime(proposal))return {status:"proposal_not_eligible" as const,...scope};
+  const predecessor=second?await readFirstFailure(proposal.id,digest):undefined;
+  if(second&&!predecessor)return {status:"predecessor_unconfirmed" as const,...scope};
   await assertAgiBacklogReviewed(PROJECT);
   const [agents,queue,actions,reviews]=await Promise.all([
     sb.from("agi_agents").select("agi_id,allow_actions",{count:"exact"}).eq("project_id",PROJECT).limit(17),
@@ -74,17 +124,19 @@ export async function runScheduledSyntiaReviewPilot(){
     agents.data.some(a=>a.allow_actions!==false)||!agents.data.some(a=>a.agi_id==="syntia")||
     queue.count!==0||actions.count!==0||reviews.count!==0)return {status:"preflight_blocked" as const,...scope};
   const workerId="hocker-one-unified:"+(process.env.VERCEL_REGION||"unknown")+":"+randomUUID();
-  const input={proposal_id:proposal.id,proposal_digest:digest,source_url:SRE_URL,free_only:true,no_model_tools:true};
+  const input={proposal_id:proposal.id,proposal_digest:digest,source_url:SRE_URL,free_only:true,no_model_tools:true,
+    ...(predecessor?{pilot_stage:"owner_second_v2",owner_authorized:true,...predecessor}:{})};
   const now=new Date().toISOString();
-  // No owner impersonation: this is a scheduled system task. Unique project+key
-  // reservation consumes the attempt even on timeout or partial/uncertain completion.
+  // The original scheduled system task has no Owner actor; the second records the actual
+  // authenticated Owner. Distinct unique project+key consumes each one-shot attempt.
+  if(second&&!secondPilotHasTime(proposal))return {status:"proposal_not_eligible" as const,...scope};
   const {data:task,error:reserveError}=await sb.from("agi_tasks").insert({
     project_id:PROJECT,agi_id:"syntia",assigned_to:"syntia",
-    title:"SYNTIA · contraste de fuente oficial Google SRE",details:"Evaluación orientativa de una propuesta fija contra pasajes públicos; sin aprobar ni publicar.",
+    title:second?"SYNTIA · segunda prueba controlada Google SRE":"SYNTIA · contraste de fuente oficial Google SRE",details:"Evaluación orientativa de una propuesta fija contra pasajes públicos; sin aprobar ni publicar.",
     task_type:"analysis",priority:"normal",status:"working",input,
-    payload:{source:"syntia-specialist-advisory-v1",trigger:"existing_continuity_cron",no_auto_dispatch:true,no_external_actions:true},
-    output:{},evidence:[],created_by:null,requires_approval:false,write_policy:"draft_only",
-    attempt_count:1,max_attempts:1,idempotency_key:SRE_PILOT_KEY,locked_at:now,lock_owner:workerId,started_at:now,last_heartbeat_at:now,
+    payload:{source:second?"syntia-specialist-advisory-v2":"syntia-specialist-advisory-v1",trigger:second?"owner_aal2_second_pilot":"existing_continuity_cron",no_auto_dispatch:true,no_external_actions:true},
+    output:{},evidence:[],created_by:ownerId??null,requires_approval:false,write_policy:"draft_only",
+    attempt_count:1,max_attempts:1,idempotency_key:key,locked_at:now,lock_owner:workerId,started_at:now,last_heartbeat_at:now,
   }).select("id").single();
   if(reserveError||!task)return {status:reserveError?.code==="23505"?"already_reserved" as const:"reservation_unconfirmed" as const,...scope};
   let runId:string|null=null;
@@ -100,7 +152,7 @@ export async function runScheduledSyntiaReviewPilot(){
     phase="running";
     source=await fetchSreEvidence();
     const latest=await currentProposal();
-    if(!latest||verifySreProposal(latest)!==digest||!configured())throw Error("SYNTIA_PILOT_PROPOSAL_CHANGED");
+    if(!latest||verifySreProposal(latest)!==digest||!configured()||second&&!secondPilotHasTime(latest))throw Error("SYNTIA_PILOT_PROPOSAL_CHANGED");
     const system=buildCanonicalProfilePrompt(requireCanonicalAgi("syntia"))+SYNTIA_ADVISORY_INSTRUCTIONS;
     const modelInput=JSON.stringify({proposal:latest.learning_summary,excerpts:source.excerpts});
     if(system.length+modelInput.length>CF_MAX_INPUT_CHARS)throw Error("SYNTIA_PILOT_INPUT_TOO_LARGE");
@@ -111,18 +163,20 @@ export async function runScheduledSyntiaReviewPilot(){
     const inspected=inspectSyntiaAssessment(result.text);
     if(!inspected.ok)throw Error(inspected.code);
     const assessment=inspected.assessment;
-    const output={kind:"syntia_specialist_advisory_v1",proposal_id:proposal.id,proposal_digest:digest,
+    const output={kind:second?"syntia_specialist_advisory_v2":"syntia_specialist_advisory_v1",proposal_id:proposal.id,proposal_digest:digest,
       source,assessment,provider:result.provider,model:result.model,usage:result.usage,
       model_response_sha256:reviewHash(result.text),model_input_sha256:reviewHash(messages),
       no_paid_fallback:true,model_tools_executed:0,external_writes_executed:false,published:false,approved:false};
     const resultHash=reviewHash(output);
-    const evidence=[{kind:"verified_syntia_specialist_advisory_v1",task_id:task.id,run_id:runId,worker_id:workerId,
+    const evidence=[{kind:second?"verified_syntia_specialist_advisory_v2":"verified_syntia_specialist_advisory_v1",task_id:task.id,run_id:runId,worker_id:workerId,
       proposal_digest:digest,source_sha256:source.document_sha256,input_sha256:reviewHash(input),output_sha256:resultHash,
       model_input_sha256:output.model_input_sha256,model_response_sha256:output.model_response_sha256}];
     // Verify the full proof and usage contract before handing it to the atomic existing finalizer.
-    if(!verifySyntiaPilotRun(latest,{id:task.id,project_id:PROJECT,agi_id:"syntia",status:"completed",idempotency_key:SRE_PILOT_KEY,
+    const finalProposal=second?await currentProposal():latest;
+    if(!finalProposal||second&&(!configured()||verifySreProposal(finalProposal)!==digest||!predecessor||reviewHash(await readFirstFailure(finalProposal.id,digest))!==reviewHash(predecessor)))throw Error("SYNTIA_PILOT_PROPOSAL_CHANGED");
+    if(!verifySyntiaPilotRun(finalProposal,{id:task.id,project_id:PROJECT,agi_id:"syntia",status:"completed",idempotency_key:key,created_by:ownerId??null,
       attempt_count:1,max_attempts:1,input,output,result_hash:resultHash},{id:runId,task_id:task.id,project_id:PROJECT,agi_id:"syntia",status:"completed",
-      worker_id:workerId,provider:SRE_PROVIDER,model:CF_FREE_MODEL,attempt:1,input,output,result_hash:resultHash,evidence}))
+      worker_id:workerId,provider:SRE_PROVIDER,model:CF_FREE_MODEL,attempt:1,input,output,result_hash:resultHash,evidence},Date.now(),predecessor??undefined))
       throw Error("SYNTIA_PILOT_EVIDENCE_INVALID");
     // An uncertain finalizer is NOT retried and must not be overwritten by a failure.
     phase="completing";
@@ -132,14 +186,14 @@ export async function runScheduledSyntiaReviewPilot(){
     const completed=ended.data?.[0];
     if(ended.error||!completed||completed.run_id!==runId||completed.result_hash!==resultHash)
       return {status:"completion_unconfirmed" as const,...scope};
-    const persisted=await readSyntiaReviewPilot();
+    const persisted=second?await readSyntiaSecondReviewPilot():await readSyntiaReviewPilot();
     return {status:persisted.status,...scope};
   }catch(error){
     const uncertain=pilotUncertainStatus(phase);
     if(uncertain)return {status:uncertain,...scope};
     const reason=error instanceof Error&&/^SYNTIA_[A-Z_]+$/.test(error.message)?error.message:"SYNTIA_PILOT_FAILED";
     try{
-      const failureProof=[{kind:"syntia_specialist_advisory_failure",task_id:task.id,run_id:runId,worker_id:workerId,
+      const failureProof=[{kind:second?"syntia_specialist_advisory_v2_failure":"syntia_specialist_advisory_failure",task_id:task.id,run_id:runId,worker_id:workerId,
         proposal_digest:digest,source_sha256:source?.document_sha256??null}];
       const failed=await rpc.rpc("fail_agi_task",{p_task_id:task.id,p_worker_id:workerId,p_error:reason,p_evidence:failureProof});
       if(failed.error)return {status:"failure_unconfirmed" as const,...scope};
@@ -148,7 +202,7 @@ export async function runScheduledSyntiaReviewPilot(){
           result_hash:null,finished_at:new Date().toISOString()}).eq("id",runId).eq("status","running").eq("worker_id",workerId);
         if(runError)return {status:"failure_unconfirmed" as const,...scope};
       }
-      const recordedTask=await readExistingTask();
+      const recordedTask=await readExistingTask(key);
       const recordedRun=runId?await sb.from("agi_runs").select("id,status,worker_id").eq("project_id",PROJECT).eq("id",runId).maybeSingle():null;
       if(!recordedTask||recordedTask.id!==task.id||recordedTask.status!=="failed"||!recordedRun||recordedRun.error||!recordedRun.data||recordedRun.data.status!=="failed"||
         recordedRun.data.worker_id!==workerId)return {status:"failure_unconfirmed" as const,...scope};

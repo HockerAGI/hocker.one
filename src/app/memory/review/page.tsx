@@ -5,7 +5,7 @@ import MemoryReviewDecisionButtons from "@/components/MemoryReviewDecisionButton
 import PageShell from "@/components/PageShell";
 import SpecialistResearchIntakeButton from "@/components/SpecialistResearchIntakeButton";
 import { requirePrivateSession } from "@/lib/require-private-session";
-import { readSyntiaReviewPilot } from "@/lib/syntia-review-pilot";
+import { readSyntiaReviewPilot, readSyntiaSecondReviewPilot } from "@/lib/syntia-review-pilot";
 import { readSpecialistResearchStatus } from "@/lib/syntia-specialist-research";
 import { createAdminSupabase } from "@/lib/supabase-admin";
 import { getSyntiaMemoryReviewGatePublicContext } from "@/lib/syntia-memory-review-gate";
@@ -73,7 +73,7 @@ async function loadQueue(): Promise<LearningRow[]> {
 
 export default async function MemoryReviewPage() {
   await requirePrivateSession();
-  const [rows, research, advisory] = await Promise.all([loadQueue(), readSpecialistResearchStatus(), readSyntiaReviewPilot()]);
+  const [rows, research, advisory, secondTrial] = await Promise.all([loadQueue(), readSpecialistResearchStatus(), readSyntiaReviewPilot(), readSyntiaSecondReviewPilot()]);
   const gate = getSyntiaMemoryReviewGatePublicContext();
 
   const pending = rows.filter((row) => row.status === "pending_review").length;
@@ -155,7 +155,16 @@ export default async function MemoryReviewPage() {
                 <p className="text-xs text-amber-200">{advisory.current_for_review?"Evaluación orientativa; no aprueba ni publica conocimiento.":"Evaluación histórica; no autoriza una nueva revisión."}</p>
               </div>
             ) : <p className="mt-2 text-sm text-amber-200">{advisory.status==="not_started"?"Sin ejecución comprobada.":advisory.status==="failed"?"Evaluación fallida; no se repetirá automáticamente.":"No se pudo confirmar una evaluación completa."}</p>}
-            <div className="mt-4"><SpecialistResearchIntakeButton /></div>
+            <div className="mt-4 rounded-xl border border-white/10 p-3">
+              <p className="font-semibold text-white">Segunda prueba controlada</p>
+              {secondTrial.status==="verified_advisory" ? <div className="mt-2 space-y-2 text-sm text-slate-300">
+                <p className="text-emerald-200">Evaluación orientativa verificada; no publica conocimiento.</p>
+                <p>{secondTrial.assessment.reason}</p><p>{secondTrial.assessment.limitations}</p>
+                <p><a href={secondTrial.source_url} target="_blank" rel="noreferrer" className="text-sky-200 underline">Fuente consultada</a> · {safeDate(secondTrial.observed_at)}</p>
+                {!secondTrial.current_for_review?<p className="text-amber-200">Evidencia histórica; fuente vencida.</p>:null}
+              </div> : <p className="mt-2 text-sm text-amber-200">{secondTrial.can_start?"Disponible para una sola confirmación.":secondTrial.status==="failed"?"Prueba fallida; no se repetirá.":secondTrial.status==="proposal_not_eligible"?"La fuente ya no es elegible para esta prueba.":secondTrial.status==="disabled"?"Prueba deshabilitada.":"No hay una ejecución completa confirmada."}</p>}
+            </div>
+            <div className="mt-4"><SpecialistResearchIntakeButton secondReady={secondTrial.can_start} /></div>
           </div>
         </section>
 

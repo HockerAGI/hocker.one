@@ -5,6 +5,9 @@ import { CF_FREE_MODEL } from "./cloudflare-zero-credit-policy.ts";
 
 export const SRE_URL="https://sre.google/workbook/monitoring/";
 export const SRE_PILOT_KEY="syntia-specialist-sre-advisory-v1:one-time";
+export const SRE_SECOND_PILOT_KEY="syntia-specialist-sre-advisory-v2:owner-once";
+export type FirstPilotFailure={first_task_id:string;first_run_id:string;first_failure_sha256:string};
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const SRE_PROVIDER="cloudflare-workers-ai";
 const MAX_BODY=1_000_000;
 const MAX_EXCERPT=450;
@@ -28,6 +31,28 @@ export function verifySreProposal(event:Row,now=Date.now()):string|null{
   const digest=specialistProposalDigest(event,now);
   const expected=specialistProposalDigest({...curated,created_at:event.created_at},now);
   return digest&&digest===expected?digest:null;
+}
+
+/** The additional trial is explicitly Owner-triggered, never a reset or cron retry. */
+export function secondPilotHasTime(event:Row,now=Date.now()){
+  return Boolean(verifySreProposal(event,now)&&at(event.expires_at)>now+60_000);
+}
+
+/** Bind the new trial to the uniquely failed, original one-shot execution. */
+export function verifyFirstPilotFailure(task:Row,run:Row,proposalId:string,digest:string):FirstPilotFailure|null{
+  const input=row(task.input);
+  const proof=Array.isArray(task.evidence)&&task.evidence.length===1?row(task.evidence[0]):{};
+  if(!hash(digest)||task.project_id!==SPECIALIST_PROJECT||run.project_id!==SPECIALIST_PROJECT||
+    task.agi_id!=="syntia"||run.agi_id!=="syntia"||task.idempotency_key!==SRE_PILOT_KEY||
+    task.status!=="failed"||run.status!=="failed"||task.attempt_count!==1||task.max_attempts!==1||run.attempt!==1||
+    task.error!=="SYNTIA_PILOT_ADVISORY_INVALID"||run.error!==task.error||task.result_hash!==null||run.result_hash!==null||
+    typeof task.id!=="string"||!task.id||typeof run.id!=="string"||!run.id||run.task_id!==task.id||
+    typeof run.worker_id!=="string"||!run.worker_id.startsWith("hocker-one-unified:")||run.provider!==SRE_PROVIDER||run.model!==CF_FREE_MODEL||
+    input.proposal_id!==proposalId||input.proposal_digest!==digest||input.source_url!==SRE_URL||
+    input.free_only!==true||input.no_model_tools!==true||reviewHash(run.input)!==reviewHash(input)||
+    proof.kind!=="syntia_specialist_advisory_failure"||proof.task_id!==task.id||proof.run_id!==run.id||
+    proof.worker_id!==run.worker_id||proof.proposal_digest!==digest||!hash(proof.source_sha256))return null;
+  return {first_task_id:task.id,first_run_id:run.id,first_failure_sha256:reviewHash(proof)};
 }
 
 type Excerpt={id:"dependencies"|"resources";text:string};
@@ -148,7 +173,7 @@ export function pilotUncertainStatus(phase:"starting"|"running"|"completing"){
   return phase==="starting"?"start_unconfirmed" as const:phase==="completing"?"completion_unconfirmed" as const:null;
 }
 
-export function verifySyntiaPilotRun(event:Row,task:Row,run:Row,now=Date.now()){
+export function verifySyntiaPilotRun(event:Row,task:Row,run:Row,now=Date.now(),predecessor?:FirstPilotFailure){
   const input=row(task.input),out=row(run.output),source=row(out.source),usage=row(out.usage);
   // Historical verification is tied to the actual observation time, not today's
   // proposal state. Eligibility for a new approval is checked separately.
@@ -157,13 +182,19 @@ export function verifySyntiaPilotRun(event:Row,task:Row,run:Row,now=Date.now()){
     ?verifySreProposal({...event,status:"pending_review"},observed):null;
   const proof=Array.isArray(run.evidence)&&run.evidence.length===1?row(run.evidence[0]):{};
   const assessment=parseSyntiaAssessment(JSON.stringify(out.assessment??null));
+  const second=predecessor!==undefined;
+  if(second&&(typeof task.created_by!=="string"||!UUID.test(task.created_by)||
+    input.pilot_stage!=="owner_second_v2"||input.owner_authorized!==true||
+    input.first_task_id!==predecessor.first_task_id||input.first_run_id!==predecessor.first_run_id||
+    input.first_failure_sha256!==predecessor.first_failure_sha256||!hash(input.first_failure_sha256)||
+    task.id===predecessor.first_task_id||run.id===predecessor.first_run_id))return null;
   if(!digest||!assessment||task.project_id!==SPECIALIST_PROJECT||run.project_id!==SPECIALIST_PROJECT||
-    task.agi_id!=="syntia"||run.agi_id!=="syntia"||task.idempotency_key!==SRE_PILOT_KEY||
+    task.agi_id!=="syntia"||run.agi_id!=="syntia"||task.idempotency_key!==(second?SRE_SECOND_PILOT_KEY:SRE_PILOT_KEY)||
     task.status!=="completed"||run.status!=="completed"||task.attempt_count!==1||task.max_attempts!==1||run.attempt!==1||
     typeof task.id!=="string"||typeof run.id!=="string"||run.task_id!==task.id||
     typeof run.worker_id!=="string"||!run.worker_id.startsWith("hocker-one-unified:")||run.provider!==SRE_PROVIDER||run.model!==CF_FREE_MODEL||
     input.proposal_id!==event.id||input.proposal_digest!==digest||input.source_url!==SRE_URL||input.free_only!==true||input.no_model_tools!==true||
-    reviewHash(run.input)!==reviewHash(input)||out.kind!=="syntia_specialist_advisory_v1"||out.proposal_id!==event.id||
+    reviewHash(run.input)!==reviewHash(input)||out.kind!==(second?"syntia_specialist_advisory_v2":"syntia_specialist_advisory_v1")||out.proposal_id!==event.id||
     out.proposal_digest!==digest||out.provider!==SRE_PROVIDER||out.model!==CF_FREE_MODEL||
     out.no_paid_fallback!==true||out.model_tools_executed!==0||out.external_writes_executed!==false||out.published!==false||out.approved!==false||
     !hash(out.model_response_sha256)||!hash(out.model_input_sha256)||source.url!==SRE_URL||source.http_status!==200||!hash(source.document_sha256)||
@@ -174,7 +205,7 @@ export function verifySyntiaPilotRun(event:Row,task:Row,run:Row,now=Date.now()){
     ![usage.tokens_in,usage.tokens_out,usage.total_tokens].every(n=>typeof n==="number"&&Number.isSafeInteger(n)&&n>0)||
     Number(usage.tokens_out)>384||Number(usage.tokens_in)+Number(usage.tokens_out)!==Number(usage.total_tokens)||
     !hash(run.result_hash)||run.result_hash!==task.result_hash||reviewHash(out)!==run.result_hash||reviewHash(task.output)!==run.result_hash||
-    proof.kind!=="verified_syntia_specialist_advisory_v1"||proof.task_id!==task.id||proof.run_id!==run.id||proof.worker_id!==run.worker_id||
+    proof.kind!==(second?"verified_syntia_specialist_advisory_v2":"verified_syntia_specialist_advisory_v1")||proof.task_id!==task.id||proof.run_id!==run.id||proof.worker_id!==run.worker_id||
     proof.model_input_sha256!==out.model_input_sha256||proof.model_response_sha256!==out.model_response_sha256||proof.proposal_digest!==digest||proof.source_sha256!==source.document_sha256||proof.input_sha256!==reviewHash(input)||proof.output_sha256!==run.result_hash)return null;
   return {status:"verified_advisory" as const,proposal_id:event.id,run_id:run.id,result_hash:run.result_hash,
     source_url:SRE_URL,observed_at:String(source.observed_at),assessment,current_for_review:verifySreProposal(event,now)===digest,approved:false as const,published:false as const};
