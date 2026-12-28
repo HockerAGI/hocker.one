@@ -13,12 +13,12 @@ test("PDFKit remains a production dependency with matching declarations", async 
 
   assert.equal(manifest.dependencies?.pdfkit, "0.21.0");
   assert.equal(manifest.devDependencies?.pdfkit, undefined);
-  assert.equal(manifest.devDependencies?.["@types/pdfkit"], "0.17.6");
+  assert.equal(manifest.devDependencies?.["@types/pdfkit"], "0.17.7");
 
   assert.equal(root?.dependencies?.pdfkit, "0.21.0");
   assert.equal(lockfile.packages?.["node_modules/pdfkit"]?.version, "0.21.0");
   assert.equal(root?.devDependencies?.pdfkit, undefined);
-  assert.equal(root?.devDependencies?.["@types/pdfkit"], "0.17.6");
+  assert.equal(root?.devDependencies?.["@types/pdfkit"], "0.17.7");
 });
 
 test("deprecated jpeg-exif parser is absent from the lockfile", async () => {

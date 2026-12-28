@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import { json, parseBody, parseQuery, requireProjectRole, toApiError } from "@/app/api/_lib";
 import { readSpecialistResearchStatus, queueCuratedSpecialistResearch, queueSreSpecialistRenewal } from "@/lib/syntia-specialist-research";
 import { readSyntiaReviewPilot, readSyntiaSecondReviewPilot, runOwnerSyntiaSecondReviewPilot, readSreRenewalReview, runOwnerSreRenewalReview } from "@/lib/syntia-review-pilot";
+import { VERTX_REVIEW_PREPARATION } from "@/lib/syntia-review-pilot-contract";
 import { requireOwnerAal2Api } from "@/lib/owner-session-gate";
 import {
   decideSyntiaMemoryReview,
@@ -32,6 +33,7 @@ export async function GET(req: Request) {
       specialist_advisory: specialistAdvisory,
       specialist_advisory_second_trial: secondTrial,
       specialist_renewal_review: renewalReview,
+      specialist_vertx_preparation: ctx.project_id==="hocker-one"?VERTX_REVIEW_PREPARATION:null,
       role: ctx.role,
       message: "Memory Review Gate 12.7H leído con seguridad. GET no publica memoria.",
     });

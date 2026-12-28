@@ -53,6 +53,9 @@ function validApproval(row: Row | undefined, eventAt: number, now: number, actor
 }
 
 export function hasSpecialistSyntiaApproval(event:Row,reviews:Row[],now=Date.now()){
+  // The reserved successor requires a distinct reviewer identity, never a
+  // generic internal SYNTIA approval, even if a matching historical row exists.
+  if(isReservedSreRenewalProposal(event))return false;
   const digest=specialistProposalDigest(event,now);
   if(!digest || time(event.expires_at)<=now)return false;
   const syntia=latest(reviews.filter(row=>scope(row)&&row.learning_event_id===event.id&&row.reviewer_agi_id==="syntia"&&row.reviewer_role==="reviewer"),now);
@@ -75,11 +78,19 @@ function sourceState(agiId: string, sourceId: string, url: string, rows: Evidenc
   const eventAt = time(event.created_at);
   const plan = AGI_SPECIALIST_REVIEW_PLAN[agiId];
   if (!plan) return result("unverified");
+  const reserved=isReservedSreRenewalProposal(event);
   if (event.status === "pending_review") {
     // A queued proposal is not approved knowledge. Invalid or contradictory
     // evidence needs reconciliation, not automatic renewal or resubmission.
     if(!text(event.id)||!specialistProposalDigest(event,now))return result("unverified");
     const reviews=rows.reviews.filter(row=>scope(row)&&row.learning_event_id===event.id);
+    // No supported review or publication path exists for the reserved draft
+    // yet. Contradictory receipts must not advertise readiness or renewal.
+    if(reserved&&(reviews.length||event.reviewed_at!=null||event.reviewed_by!=null||
+      rows.memories.some(row=>scope(row)&&(row.learning_event_id===event.id||
+        (text(event.source_hash)&&row.source_hash===event.source_hash)||
+        (text(event.canonical_memory_key)&&row.canonical_memory_key===event.canonical_memory_key)))))
+      return result("unverified",consulted);
     if(reviews.some(row=>["rejected","blocked","needs_changes"].includes(text(row.decision))||
       (row.reviewer_role==="owner"&&row.decision==="approved")))return result("unverified",consulted);
     const due=time(event.expires_at);
@@ -87,6 +98,9 @@ function sourceState(agiId: string, sourceId: string, url: string, rows: Evidenc
     return result("pending",consulted,due,hasSpecialistSyntiaApproval(event,rows.reviews,now));
   }
   if (event.status === "rejected" || event.status === "blocked") return result("rejected");
+  // Preserve the authenticated Owner's ability to stop, but never infer an
+  // independent review or approved memory from legacy generic gate records.
+  if(reserved)return result("unverified");
   if (event.status !== "approved" || !text(event.id) || !text(event.source_hash) ||
       evidence.version !== SPECIALIST_EVIDENCE_VERSION || evidence.source_id !== sourceId ||
       !saneTime(consulted, now) || consulted > eventAt || !text(evidence.revision) ||
