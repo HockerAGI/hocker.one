@@ -214,6 +214,9 @@ export function pickUnseenProposals(proposals:ReturnType<typeof buildCuratedProp
 // Narrow first renewal of the original Google SRE draft. A changed document
 // requires fresh independent review of the note, not a keyword-based assertion.
 export const SRE_RENEWAL_VERSION="specialist-sre-renewal-v1";
+export const SYNTIA_SOURCE_REFRESH_VERSION="syntia-source-refresh-v1";
+const SYNTIA_REFRESH_KEY="specialist.research.syntia-refresh.v1.";
+const SYNTIA_REFRESH_PROPOSAL_IDS = new Set(["ef0e68f9-565c-54b6-80b2-b8997fb34357","9ffcb0b5-3608-535c-86c0-415d397bc6a7","290f262b-fbdd-5510-8788-cb87878d7c3c"]);
 export const SRE_RENEWAL_PROPOSAL_ID="c5a04fea-ea01-54ae-8a4a-21c261f69fc7";
 export function isReservedSreRenewalInput(input:Row){
   // Match the legacy and generic persistence coercion, including JSON arrays;
@@ -221,11 +224,14 @@ export function isReservedSreRenewalInput(input:Row){
   try{
     return String(input.canonical_memory_key??"").trim().startsWith("specialist.research.sre-monitoring.renewal.")||
       String(input.submitted_by??"").trim()===SRE_RENEWAL_VERSION||
+      String(input.canonical_memory_key??"").trim().startsWith(SYNTIA_REFRESH_KEY)||
+      String(input.submitted_by??"").trim()===SYNTIA_SOURCE_REFRESH_VERSION||
+      Object.prototype.hasOwnProperty.call(asRow(asRow(input.evidence).specialist_research),"syntia_refresh")||
       Object.prototype.hasOwnProperty.call(asRow(asRow(input.evidence).specialist_research),"renewal");
   }catch{return true;}
 }
 export function isReservedSreRenewalProposal(row:Row){
-  return row.id===SRE_RENEWAL_PROPOSAL_ID||isReservedSreRenewalInput(row);
+  return row.id===SRE_RENEWAL_PROPOSAL_ID||SYNTIA_REFRESH_PROPOSAL_IDS.has(text(row.id))||isReservedSreRenewalInput(row);
 }
 
 // Generic keys cannot prove a separate reviewer identity. An authenticated
@@ -351,4 +357,86 @@ export function verifySreRenewalReceipt(rows:EvidenceRows,now=Date.now()){
   return {event,digest,receipt_hash:fingerprint(canonicalRenewalJson(expectedReceipt)),
     predecessor_id:expectedReceipt.predecessor_id,predecessor_digest:expectedReceipt.predecessor_digest,
     document_sha256:expectedReceipt.document_sha256,passages:expectedReceipt.passages.map(p=>({...p})),observed_at:expectedReceipt.observed_at};
+}
+
+// Operator-assisted review of three primary sources on 2026-12-28.
+// A note fingerprint is not a downloaded document hash or independent review.
+// Never roll this timestamp forward, recreate an expired proposal, or use
+// this batch to authorize model execution, learning publication or actions.
+const SYNTIA_REFRESH_OBSERVED_AT="2026-12-28T21:06:33.000Z";
+const SYNTIA_REFRESH_NOTES=[
+  {source_id:"nist-ai-rmf-genai",predecessor:true,revision:"NIST AI 600-1 (July 2024), MS-2.3-002/003, MS-2.5-003, Appendix A.1.4",
+    reference_url:"https://nvlpubs.nist.gov/nistpubs/ai/NIST.AI.600-1.pdf",
+    summary:"Evaluar empíricamente las capacidades declaradas, compartir pruebas previas al despliegue con quienes autorizan la salida y comprobar las fuentes citadas antes y durante la operación. Los resultados de laboratorio no garantizan validez en otro contexto.",
+    risk_note:"No acredita competencia mundial, autonomía general ni permisos; conservar procedencia y resultados negativos."},
+  {source_id:"nist-privacy-framework",predecessor:true,revision:"NIST CSWP 40, Privacy Framework 1.1 (December 8, 2026), ID.IM-P1–P8",
+    reference_url:"https://nvlpubs.nist.gov/nistpubs/CSWP/NIST.CSWP.40.pdf",
+    summary:"Inventariar sistemas, personas, operadores, elementos y finalidades del tratamiento de datos. Mapear las interacciones y el entorno de procesamiento para identificar riesgos de privacidad a las personas.",
+    risk_note:"Marco voluntario; no concede permiso de vigilancia, extracción, difusión o tratamiento de datos. Aplicar consentimiento y las reglas vigentes."},
+  {source_id:"supabase-rls",predecessor:false,revision:"Supabase Row Level Security, revisión consultada 2026-12-28, Grants and policies / Bypassing Row Level Security",
+    reference_url:"https://supabase.com/docs/guides/database/postgres/row-level-security",
+    summary:"Separar los permisos de operación de la tabla y las políticas que limitan filas. Verificar ambos controles para cada tabla expuesta; una credencial administrativa puede omitir RLS y debe permanecer en el servidor.",
+    risk_note:"No ampliar permisos para que una prueba pase. Evaluar con identidades aisladas y negar acceso ajeno; ninguna fuente autoriza cambiar producción."},
+] as const;
+export function buildSyntiaSourceRefreshDrafts(rows:EvidenceRows,now=Date.now()){
+  if(!Number.isFinite(now)||time(SYNTIA_REFRESH_OBSERVED_AT)>now)return [];
+  return SYNTIA_REFRESH_NOTES.flatMap(note=>{
+    const source=catalog.get(note.source_id);
+    if(!source)return [];
+    const targets=Object.entries(AGI_SPECIALIST_REVIEW_PLAN).filter(([,plan])=>plan.sources.includes(note.source_id));
+    const applies_to_agi_ids=targets.map(([agi])=>agi);
+    if(!applies_to_agi_ids.includes("syntia"))return [];
+    const expires_at=new Date(time(SYNTIA_REFRESH_OBSERVED_AT)+Math.min(...targets.map(([,plan])=>plan.maximum_age_days))*DAY).toISOString();
+    if(time(expires_at)<=now)return [];
+    const events=rows.events.filter(e=>scope(e)&&e.source_url===source.url);
+    const conflicts=(id:string,hash:string,key:string)=>rows.memories.some(m=>scope(m)&&(m.learning_event_id===id||m.source_hash===hash||m.canonical_memory_key===key));
+    let predecessor_id:string|null=null,predecessor_digest:string|null=null;
+    if(note.predecessor){
+      const original=buildCuratedProposals(now).find(p=>p.evidence.specialist_research.source_id===note.source_id);
+      const event=events[0];
+      if(!original||events.length!==1||!event||event.id!==original.proposal_id||event.status!=="pending_review"||
+        event.reviewed_at!=null||event.reviewed_by!=null||event.source_agi_id!=="syntia"||event.canonical_memory_key!==original.canonical_memory_key||
+        event.submitted_by!==original.submitted_by||event.learning_title!==original.learning_title||event.action_scope!==original.action_scope||
+        event.risk_level!==original.risk_level||event.requires_owner_approval!==true||
+        asRow(asRow(event.evidence).specialist_research).approved!==false||
+        !Array.isArray(event.suggested_targets)||JSON.stringify([...event.suggested_targets].sort())!==JSON.stringify([...original.suggested_targets].sort())||
+        time(event.valid_from)!==time(original.valid_from)||time(event.expires_at)!==time(original.expires_at)||
+        time(event.created_at)>=time(event.expires_at)||time(event.expires_at)>time(SYNTIA_REFRESH_OBSERVED_AT)||
+        rows.reviews.some(r=>scope(r)&&r.learning_event_id===event.id)||conflicts(original.proposal_id,original.source_hash,original.canonical_memory_key))return [];
+      const digest=specialistProposalDigest(event,now);
+      if(!digest||digest!==specialistProposalDigest({...original,created_at:event.created_at},now))return [];
+      predecessor_id=original.proposal_id;predecessor_digest=digest;
+    }else if(events.length||rows.memories.some(m=>scope(m)&&m.source_url===source.url))return [];
+    const identity=fingerprint([SYNTIA_SOURCE_REFRESH_VERSION,note,source.url,SYNTIA_REFRESH_OBSERVED_AT,expires_at,applies_to_agi_ids,predecessor_id,predecessor_digest]);
+    const proposal_id=fixedId(identity),canonical_memory_key=SYNTIA_REFRESH_KEY+note.source_id+"."+identity;
+    if(!SYNTIA_REFRESH_PROPOSAL_IDS.has(proposal_id)||rows.events.some(e=>scope(e)&&(e.id===proposal_id||e.source_hash===identity||e.canonical_memory_key===canonical_memory_key))||
+      conflicts(proposal_id,identity,canonical_memory_key))return [];
+    return [{
+      project_id:SPECIALIST_PROJECT,source_agi_id:"syntia",learning_title:"Fuente oficial para revisión: "+source.title,
+      learning_summary:note.summary,learning_category:"specialist_research",update_type:"policy_update",
+      source_type:"official_source",source_name:source.authority,source_url:source.url,official_source:true,
+      proposal_id,source_hash:identity,canonical_memory_key,applies_to_agi_ids,suggested_targets:applies_to_agi_ids,
+      risk_level:"medium",action_scope:"recommendation",confidence_score:3,freshness_score:5,
+      valid_from:SYNTIA_REFRESH_OBSERVED_AT,expires_at,requires_owner_approval:true,prevents_error:false,
+      retention_tier:"warm",submitted_by:SYNTIA_SOURCE_REFRESH_VERSION,
+      evidence:{specialist_research:{version:SPECIALIST_EVIDENCE_VERSION,source_id:note.source_id,consulted_at:SYNTIA_REFRESH_OBSERVED_AT,
+        revision:note.revision,risk_note:note.risk_note,provenance:"operator_assisted_primary_source_review",approved:false,
+        syntia_refresh:{version:SYNTIA_SOURCE_REFRESH_VERSION,predecessor_id,predecessor_digest,reference_url:note.reference_url,
+          note_fingerprint:identity,authorizes_publication:false}}},
+    }];
+  });
+}
+
+/** Read-side candidates only. The note fingerprint is not independent evidence,
+ * and the existing publication pipeline cannot accept these reserved drafts. */
+export function describeSyntiaSourceRefresh(rows:EvidenceRows,now=Date.now()){
+  const drafts=buildSyntiaSourceRefreshDrafts(rows,now);
+  return {
+    note_count:drafts.length,assignment_count:drafts.reduce((total,draft)=>total+draft.applies_to_agi_ids.length,0),
+    notes:drafts.map(draft=>({source_id:draft.evidence.specialist_research.source_id,
+      title:draft.learning_title,url:draft.evidence.specialist_research.syntia_refresh.reference_url,
+      consulted_at:draft.valid_from,expires_at:draft.expires_at,summary:draft.learning_summary,
+      target_count:draft.applies_to_agi_ids.length})),
+    authorizes_submission:false as const,authorizes_publication:false as const,
+  };
 }

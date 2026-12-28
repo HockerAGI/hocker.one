@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { buildSpecialistStatus, buildCuratedProposals, pickUnseenProposals, specialistProposalDigest, hasSpecialistSyntiaApproval, findSreRenewalCandidate, buildSreRenewalDraft, isReservedSreRenewalInput, verifySreRenewalReceipt, SRE_RENEWAL_PROPOSAL_ID } from "../src/lib/syntia-specialist-evidence.ts";
+import { buildSpecialistStatus, buildSyntiaSourceRefreshDrafts, describeSyntiaSourceRefresh, isReservedSreRenewalProposal, reservedSreReviewDenial, buildCuratedProposals, pickUnseenProposals, specialistProposalDigest, hasSpecialistSyntiaApproval, findSreRenewalCandidate, buildSreRenewalDraft, isReservedSreRenewalInput, verifySreRenewalReceipt, SRE_RENEWAL_PROPOSAL_ID } from "../src/lib/syntia-specialist-evidence.ts";
 import { verifySreProposal } from "../src/lib/syntia-review-pilot-contract.ts";
 import { HOCKER_AGI_IDS } from "../src/lib/hocker-agi-canon.ts";
 const now=Date.parse("2026-12-21T18:40:00Z");
@@ -298,4 +298,63 @@ test("reserved SRE status cannot infer independent review, readiness or publicat
    assert.equal(source(stopped).state,"rejected");assert.equal(source(stopped).ready_for_owner,false);
    assert.equal(snapshot(stopped).renewal_plan.sources.some(x=>x.source_id==="sre-monitoring"),false);
  }
+});
+
+const refreshNow=Date.parse("2026-12-28T21:07:00Z");
+function refreshRows(){
+ const originals=buildCuratedProposals(refreshNow).filter(p=>["nist-ai-rmf-genai","nist-privacy-framework"].includes(p.evidence.specialist_research.source_id));
+ return {events:originals.map(p=>({...p,id:p.proposal_id,status:"pending_review",created_at:"2026-12-22T09:00:00Z",reviewed_at:null,reviewed_by:null})),reviews:[],memories:[]};
+}
+test("SYNTIA fresh source batch preserves expired predecessors and drafts only exact missing assignments",()=>{
+ const rows=refreshRows(),before=structuredClone(rows),drafts=buildSyntiaSourceRefreshDrafts(rows,refreshNow);
+ assert.deepEqual(drafts.map(d=>d.evidence.specialist_research.source_id),["nist-ai-rmf-genai","nist-privacy-framework","supabase-rls"]);
+ assert.deepEqual(drafts.map(d=>d.applies_to_agi_ids.length),[6,6,2]);
+ assert.equal(new Set(drafts.map(d=>d.proposal_id)).size,3);
+ for(const d of drafts){
+   assert.ok(d.applies_to_agi_ids.includes("syntia"));
+   assert.ok(d.requires_owner_approval);
+   assert.equal(d.action_scope,"recommendation");
+   assert.equal(d.evidence.specialist_research.approved,false);
+   assert.equal(d.evidence.specialist_research.syntia_refresh.authorizes_publication,false);
+   assert.equal(isReservedSreRenewalInput(d),true);
+   assert.equal(isReservedSreRenewalProposal({id:d.proposal_id}),true);
+   assert.equal(hasSpecialistSyntiaApproval({...d,id:d.proposal_id,status:"pending_review",created_at:new Date(refreshNow).toISOString()},[],refreshNow),false);
+   assert.ok(specialistProposalDigest({...d,created_at:new Date(refreshNow).toISOString()},refreshNow));
+   assert.equal(reservedSreReviewDenial({...d,id:d.proposal_id},"internal","approved",false),"renewal_review_not_publication_authority");
+   assert.equal(reservedSreReviewDenial({...d,id:d.proposal_id},"session_owner","blocked",false),null);
+ }
+ assert.deepEqual(rows,before);
+ const plan=describeSyntiaSourceRefresh(rows,refreshNow);
+ assert.equal(plan.note_count,3);assert.equal(plan.assignment_count,14);
+ assert.equal(plan.authorizes_submission,false);assert.equal(plan.authorizes_publication,false);
+ assert.ok(plan.notes.every(note=>note.url.startsWith("https://")));
+ assert.deepEqual(buildSyntiaSourceRefreshDrafts(rows,refreshNow),drafts);
+ const submitted={...drafts[0],id:drafts[0].proposal_id,status:"pending_review",created_at:new Date(refreshNow).toISOString()};
+ assert.equal(buildSyntiaSourceRefreshDrafts({...rows,events:[...rows.events,submitted]},refreshNow).length,2);
+ assert.equal(buildSyntiaSourceRefreshDrafts(rows,Date.parse("2026-12-28T21:00:00Z")).length,0);
+ assert.equal(buildSyntiaSourceRefreshDrafts(rows,Date.parse("2027-01-12T00:00:00Z")).length,0);
+ const all={...rows,events:[...rows.events,...drafts.map(d=>({...d,id:d.proposal_id,status:"pending_review",created_at:new Date(refreshNow).toISOString()}))]};
+ assert.equal(buildSyntiaSourceRefreshDrafts(all,refreshNow).length,0);
+ const sy=buildSpecialistStatus(all,refreshNow).specialists.find(s=>s.agi_id==="syntia");
+ assert.deepEqual(sy.sources.map(s=>s.state),["pending","pending","pending"]);
+ assert.ok(sy.sources.every(s=>!s.ready_for_owner));
+ assert.equal(sy.review_complete,false);
+});
+
+test("SYNTIA refresh fails closed on reviewed changed conflicting or superseded predecessor and reserved alias",()=>{
+ const rows=refreshRows(),[first,second]=rows.events;
+ const drafts=buildSyntiaSourceRefreshDrafts(rows,refreshNow);
+ const ids=data=>buildSyntiaSourceRefreshDrafts(data,refreshNow).map(d=>d.evidence.specialist_research.source_id);
+ const assertNoFirst=data=>assert.ok(!ids(data).includes("nist-ai-rmf-genai"));
+ for(const changed of [{status:"rejected"},{status:"approved"},{reviewed_at:"2026-12-25T00:00:00Z"},{reviewed_by:"syntia"},{learning_summary:"altered"},{source_hash:"a".repeat(64)},{expires_at:"2027-01-02T00:00:00Z"},{applies_to_agi_ids:["syntia"]},{suggested_targets:["syntia"]},{evidence:{specialist_research:{...first.evidence.specialist_research,approved:true}}}]){
+   assertNoFirst({...rows,events:[{...first,...changed},second]});
+ }
+ assertNoFirst({...rows,events:[first,second,{...first,id:"other"}]});
+ assertNoFirst({...rows,reviews:[{project_id:"hocker-one",learning_event_id:first.id}]});
+ assertNoFirst({...rows,memories:[{project_id:"hocker-one",source_hash:first.source_hash,learning_event_id:"other"}]});
+ assertNoFirst({...rows,memories:[{project_id:"hocker-one",canonical_memory_key:drafts[0].canonical_memory_key,learning_event_id:"other"}]});
+ assert.ok(!ids({...rows,events:[first,second,{...drafts[2],id:"other",created_at:new Date(refreshNow).toISOString()}]}).includes("supabase-rls"));
+ assert.ok(isReservedSreRenewalInput({submitted_by:["syntia-source-refresh-v1"]}));
+ assert.ok(isReservedSreRenewalInput({canonical_memory_key:[drafts[0].canonical_memory_key]}));
+ assert.ok(isReservedSreRenewalInput({evidence:{specialist_research:{syntia_refresh:{}}}}));
 });

@@ -4,12 +4,12 @@ import { createAdminSupabase } from "@/lib/supabase-admin";
 import { runScheduledSyntiaReviewPilot } from "@/lib/syntia-review-pilot";
 import { submitSyntiaMemoryProposal } from "@/lib/syntia-memory-write-gate";
 import { fetchSreEvidence, reviewHash } from "@/lib/syntia-review-pilot-contract";
-import { buildSpecialistStatus, buildCuratedProposals, pickUnseenProposals, findSreRenewalCandidate, buildSreRenewalDraft, SPECIALIST_PROJECT } from "@/lib/syntia-specialist-evidence";
+import { buildSpecialistStatus, buildCuratedProposals, pickUnseenProposals, findSreRenewalCandidate, buildSreRenewalDraft, describeSyntiaSourceRefresh, SPECIALIST_PROJECT } from "@/lib/syntia-specialist-evidence";
 
 const EVENT_CAP=200;
 const RELATED_CAP=400;
 type Row=Record<string,unknown>;
-type Snapshot=ReturnType<typeof buildSpecialistStatus>&{sre_renewal_ready:boolean};
+type Snapshot=ReturnType<typeof buildSpecialistStatus>&{sre_renewal_ready:boolean;source_refresh:ReturnType<typeof describeSyntiaSourceRefresh>};
 type ResearchRows=Parameters<typeof buildSpecialistStatus>[0];
 type Unavailable={ok:false;reason:"unavailable"|"unsupported_project";authorizes_actions:false;certifies_expertise:false};
 const unavailable=(reason:Unavailable["reason"]):Unavailable=>({ok:false,reason,authorizes_actions:false,certifies_expertise:false});
@@ -48,7 +48,7 @@ export async function readSpecialistResearchStatus(projectId= SPECIALIST_PROJECT
   if(!rows)return unavailable("unavailable");
   const now=Date.now();
   try{
-    return {...buildSpecialistStatus(rows,now),sre_renewal_ready:renewalEnabled()&&Boolean(findSreRenewalCandidate(rows,now))};
+    return {...buildSpecialistStatus(rows,now),source_refresh:describeSyntiaSourceRefresh(rows,now),sre_renewal_ready:renewalEnabled()&&Boolean(findSreRenewalCandidate(rows,now))};
   }catch{return unavailable("unavailable");}
 }
 

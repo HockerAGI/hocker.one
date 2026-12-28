@@ -535,3 +535,197 @@ export const VERTX_REVIEW_PREPARATION=Object.freeze({
   approved:false,
   published:false,
 } as const);
+
+/**
+ * Durable receipt PREPARATION for VERTX. All owner, worker and pin values are
+ * expected trusted server context, not caller-submitted proof. The future
+ * reader must obtain the entire matching task/run sets and current clock
+ * from the database. This pure module has no storage, RPC or execution path.
+ * Even exact completed readback cannot prove single-use atomic persistence:
+ * the existing general finalizer has no source/expiry/challenge guard.
+ */
+const VERTX_DURABLE_VERSION="vertx-sre-durable-receipt-v1" as const;
+const VERTX_DURABLE_GATE="dedicated_transaction_required" as const;
+const VERTX_DURABLE_CONTEXT_KEYS=["owner_id","worker_id","provider","model"];
+const VERTX_DURABLE_SNAPSHOT_KEYS=["tasks","runs","observed_at"];
+const VERTX_DURABLE_TASK_KEYS=["id","project_id","agi_id","assigned_to","created_by","task_type","status","idempotency_key",
+  "attempt_count","max_attempts","requires_approval","write_policy","payload","input","output","evidence","result_hash",
+  "error","lock_owner","created_at","locked_at","started_at","completed_at"];
+const VERTX_DURABLE_RUN_KEYS=["id","task_id","project_id","agi_id","status","worker_id","provider","model","attempt","input","output",
+  "evidence","result_hash","error","created_at","started_at","finished_at"];
+
+export type VertxDurableContext={owner_id:string;worker_id:string;provider:string;model:string};
+
+/** UTC database timestamp as integer microseconds. Reject non-UTC, normalized
+ * invalid dates and fractional precision beyond Postgres' microseconds.
+ * Preserve sub-ms ordering at the exclusive challenge deadline. */
+function vertxDbClock(value:unknown):number|null{
+  if(typeof value!=="string")return null;
+  const m=/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(?:Z|\+00:00)$/.exec(value);
+  if(!m)return null;
+  const fraction=(m[2]??"").padEnd(6,"0"),iso=m[1]+"."+fraction.slice(0,3)+"Z";
+  const ms=vertxIso(iso),micros=ms*1000+Number(fraction.slice(3));
+  return Number.isSafeInteger(micros)&&micros>=0?micros:null;
+}
+
+/** Compare exact JSON data against a bounded known expected shape without
+ * accepting inherited fields, getters, sparse arrays or unknown fields. */
+function equalVertxData(actual:unknown,expected:unknown):boolean{
+  if(expected===null||typeof expected!=="object")return actual===expected;
+  if(Array.isArray(expected)){
+    if(!Array.isArray(actual)||actual.length!==expected.length||Reflect.ownKeys(actual).length!==expected.length+1)return false;
+    return expected.every((item,index)=>{
+      const field=Object.getOwnPropertyDescriptor(actual,String(index));
+      return Boolean(field?.enumerable&&Object.prototype.hasOwnProperty.call(field,"value")&&equalVertxData(field.value,item));
+    });
+  }
+  const entries=Object.entries(expected),record=strictVertxRecord(actual,entries.map(([k])=>k));
+  return Boolean(record&&entries.every(([k,v])=>equalVertxData(record[k],v)));
+}
+
+function vertxDurableReservation(rows:RenewalRows,task:Row,run:Row,trust:unknown,challenge:unknown,context:unknown,now:number){
+  // A decision-neutral commitment to every signed binding. The final signed
+  // decision is verified separately, and cannot alter the reserved input.
+  const prepared=prepareVertxReviewTranscript(rows,task,run,trust,challenge,"supported_within_scope",now);
+  const actor=strictVertxRecord(context,VERTX_DURABLE_CONTEXT_KEYS);
+  if(!prepared||!actor||!vertxUuid(actor.owner_id)||actor.owner_id!==task.created_by||
+    typeof actor.worker_id!=="string"||!actor.worker_id.startsWith("vertx-independent:")||
+    !vertxUuid(actor.worker_id.slice("vertx-independent:".length))||actor.worker_id===run.worker_id||
+    typeof actor.provider!=="string"||!(/^[a-zA-Z0-9._:/@-]{1,100}$/).test(actor.provider)||
+    typeof actor.model!=="string"||!(/^[a-zA-Z0-9._:/@-]{1,180}$/).test(actor.model))return null;
+  const transcript=prepared.transcript;
+  const workerNonce=actor.worker_id.slice("vertx-independent:".length);
+  const identities=[transcript.challenge_id,transcript.reviewer_task_id,transcript.reviewer_run_id,transcript.syntia_task_id,
+    transcript.syntia_run_id,transcript.proposal_id,transcript.predecessor_id,actor.owner_id,workerNonce];
+  if(new Set(identities).size!==identities.length)return null;
+  const idempotency_key=VERTX_DURABLE_VERSION+":"+transcript.proposal_id+":one-time";
+  const input={
+    version:VERTX_DURABLE_VERSION,project_id:SPECIALIST_PROJECT,reviewer_agi_id:"vertx",
+    owner_id:actor.owner_id,worker_id:actor.worker_id,provider:actor.provider,model:actor.model,
+    idempotency_key,proposal_id:transcript.proposal_id,proposal_digest:transcript.proposal_digest,
+    challenge:{challenge_id:transcript.challenge_id,nonce:transcript.nonce,issued_at:transcript.issued_at,expires_at:transcript.expires_at,
+      reviewer_task_id:transcript.reviewer_task_id,reviewer_run_id:transcript.reviewer_run_id},
+    key_fingerprint:transcript.key_fingerprint,signer_revision:transcript.signer_revision,
+    subject_sha256:reviewHash({...transcript,decision:null}),
+    owner_aal2_required:true,no_auto_dispatch:true,no_external_actions:true,publication_authority:false,
+  } as const;
+  const payload={source:VERTX_DURABLE_VERSION,no_auto_dispatch:true,no_external_actions:true,transaction_gate:VERTX_DURABLE_GATE} as const;
+  return {idempotency_key,input,payload,reservation_sha256:reviewHash({input,payload})};
+}
+
+/** Describes the intended immutable input under the existing project/key
+ * uniqueness constraint, not an insert request or actual reservation.
+ * A later transaction must reserve ONE task + ONE run, then enforce clock,
+ * current source, trusted signer, exact lock and terminal CAS together. */
+export function buildVertxDurableReservation(rows:RenewalRows,task:Row,run:Row,trust:unknown,challenge:unknown,context:unknown,now:number){
+  try{
+    const reservation=vertxDurableReservation(rows,task,run,trust,challenge,context,now);
+    return reservation?{status:"vertx_reservation_contract_prepared" as const,...reservation,
+      transaction_gate:VERTX_DURABLE_GATE,database_reservation_created:false as const,challenge_consumed:false as const,
+      formal_learning_review:false as const,approved:false as const,published:false as const}:null;
+  }catch{return null;}
+}
+
+type VertxDurableReservation=NonNullable<ReturnType<typeof vertxDurableReservation>>;
+
+function vertxDurableRows(snapshot:unknown){
+  const snap=strictVertxRecord(snapshot,VERTX_DURABLE_SNAPSHOT_KEYS);
+  if(!snap||!Array.isArray(snap.tasks)||snap.tasks.length!==1||Reflect.ownKeys(snap.tasks).length!==2||
+    !Array.isArray(snap.runs)||snap.runs.length!==1||Reflect.ownKeys(snap.runs).length!==2)return null;
+  const taskField=Object.getOwnPropertyDescriptor(snap.tasks,"0"),runField=Object.getOwnPropertyDescriptor(snap.runs,"0");
+  if(!taskField?.enumerable||!Object.prototype.hasOwnProperty.call(taskField,"value")||
+    !runField?.enumerable||!Object.prototype.hasOwnProperty.call(runField,"value"))return null;
+  const task=strictVertxRecord(taskField.value,VERTX_DURABLE_TASK_KEYS),run=strictVertxRecord(runField.value,VERTX_DURABLE_RUN_KEYS);
+  const observed=vertxDbClock(snap.observed_at);
+  return task&&run&&observed!==null?{task,run,observed}:null;
+}
+
+function validateVertxDurableRows(persisted:NonNullable<ReturnType<typeof vertxDurableRows>>,reservation:VertxDurableReservation,terminal:boolean){
+  const {task,run,observed}=persisted,i=reservation.input,c=i.challenge;
+  if(task.id!==c.reviewer_task_id||task.project_id!==SPECIALIST_PROJECT||task.agi_id!=="vertx"||task.assigned_to!=="vertx"||
+    task.created_by!==i.owner_id||task.task_type!=="analysis"||task.status!==(terminal?"completed":"working")||
+    task.idempotency_key!==reservation.idempotency_key||task.attempt_count!==1||task.max_attempts!==1||
+    task.requires_approval!==false||task.write_policy!=="draft_only"||task.error!==null||task.lock_owner!==i.worker_id||
+    !equalVertxData(task.payload,reservation.payload)||!equalVertxData(task.input,i))return null;
+  if(run.id!==c.reviewer_run_id||run.task_id!==task.id||run.project_id!==SPECIALIST_PROJECT||run.agi_id!=="vertx"||
+    run.status!==(terminal?"completed":"running")||run.worker_id!==i.worker_id||run.provider!==i.provider||
+    run.model!==i.model||run.attempt!==1||run.error!==null||!equalVertxData(run.input,i))return null;
+  const issued=vertxDbClock(c.issued_at),expires=vertxDbClock(c.expires_at),created=vertxDbClock(task.created_at),
+    locked=vertxDbClock(task.locked_at),started=vertxDbClock(task.started_at),runCreated=vertxDbClock(run.created_at),runStarted=vertxDbClock(run.started_at);
+  if(issued===null||expires===null||created===null||locked===null||started===null||runCreated===null||runStarted===null||
+    !(issued<=created&&issued<=locked&&issued<=started&&created<=runCreated&&started<=runStarted&&locked<=runStarted&&
+      runCreated<=runStarted&&runStarted<=observed&&runStarted<expires))return null;
+  if(!terminal){
+    if(observed>=expires||task.completed_at!==null||run.finished_at!==null||task.result_hash!==null||run.result_hash!==null||
+      !equalVertxData(task.output,{})||!equalVertxData(run.output,{})||!equalVertxData(task.evidence,[])||!equalVertxData(run.evidence,[]))return null;
+    return {proofTime:Math.floor(observed/1000)};
+  }
+  // Future atomic completion must use the SAME trusted database clock sample
+  // taken after obtaining all required locks (not the transaction start),
+  // not a caller/model-supplied time or merely a plausible receipt.
+  const completed=vertxDbClock(task.completed_at),finished=vertxDbClock(run.finished_at);
+  if(completed===null||finished===null||completed!==finished||completed<runStarted||completed>=expires||completed>observed)return null;
+  return {proofTime:Math.floor(completed/1000)};
+}
+
+function vertxReceiptCandidate(rows:RenewalRows,task:Row,run:Row,trust:unknown,challenge:unknown,reservation:VertxDurableReservation,envelope:unknown,proofTime:number){
+  const verified=verifyVertxReviewSignature(rows,task,run,trust,challenge,envelope,proofTime);
+  const readEnvelope=strictVertxRecord(envelope,["transcript","signature"]);
+  if(!verified||!readEnvelope)return null;
+  const transcript=buildVertxReviewTranscript(rows,task,run,trust,challenge,verified.decision,proofTime);
+  if(!transcript||reservation.input.subject_sha256!==reviewHash({...transcript,decision:null})||typeof readEnvelope.signature!=="string")return null;
+  const receipt={kind:VERTX_DURABLE_VERSION,reservation_sha256:reservation.reservation_sha256,
+    transcript_sha256:verified.transcript_sha256,envelope:{transcript,signature:readEnvelope.signature},
+    transaction_gate:VERTX_DURABLE_GATE,formal_learning_review:false,owner_decision_required:true,
+    approved:false,published:false,publication_authority:false} as const;
+  return {receipt,receipt_sha256:reviewHash(receipt)};
+}
+
+/** Candidate only: require a trusted active-row snapshot with a database
+ * clock inside the challenge window, plus the exact independently signed
+ * proof. No executable RPC arguments, no write or success claim. */
+export function proposeVertxDurableReceipt(rows:RenewalRows,task:Row,run:Row,trust:unknown,challenge:unknown,context:unknown,snapshot:unknown,envelope:unknown){
+  try{
+    const persisted=vertxDurableRows(snapshot);
+    if(!persisted)return null;
+    const reservation=vertxDurableReservation(rows,task,run,trust,challenge,context,Math.floor(persisted.observed/1000));
+    const valid=reservation&&validateVertxDurableRows(persisted,reservation,false);
+    if(!reservation||!valid)return null;
+    const candidate=vertxReceiptCandidate(rows,task,run,trust,challenge,reservation,envelope,valid.proofTime);
+    return candidate?{status:"vertx_receipt_proposed" as const,...candidate,transaction_gate:VERTX_DURABLE_GATE,
+      persistence_verified:false as const,challenge_consumed:false as const,formal_learning_review:false as const,
+      approved:false as const,published:false as const}:null;
+  }catch{return null;}
+}
+
+/** Verify the content and chronology of a trusted terminal database readback,
+ * including the full persisted signature and exact duplicated receipt/hash.
+ * This function does NOT establish that the database used an atomic guarded
+ * transaction rather than two writes. A dedicated expiry/current-state/CAS
+ * gate is still required before any real challenge or reviewer can activate. */
+export function verifyVertxDurableReadback(rows:RenewalRows,task:Row,run:Row,trust:unknown,challenge:unknown,context:unknown,snapshot:unknown){
+  try{
+    const persisted=vertxDurableRows(snapshot);
+    if(!persisted)return null;
+    const completion=vertxDbClock(persisted.task.completed_at);
+    if(completion===null)return null;
+    const reservation=vertxDurableReservation(rows,task,run,trust,challenge,context,Math.floor(completion/1000));
+    const valid=reservation&&validateVertxDurableRows(persisted,reservation,true);
+    if(!reservation||!valid)return null;
+    const stored=strictVertxRecord(persisted.task.output,["kind","reservation_sha256","transcript_sha256","envelope",
+      "transaction_gate","formal_learning_review","owner_decision_required","approved","published","publication_authority"]);
+    const candidate=stored&&vertxReceiptCandidate(rows,task,run,trust,challenge,reservation,stored.envelope,valid.proofTime);
+    if(!candidate)return null;
+    const expectedEvidence=[{kind:"vertx-durable-receipt-link-v1",task_id:reservation.input.challenge.reviewer_task_id,
+      run_id:reservation.input.challenge.reviewer_run_id,reservation_sha256:reservation.reservation_sha256,
+      receipt_sha256:candidate.receipt_sha256}];
+    if(persisted.task.result_hash!==candidate.receipt_sha256||persisted.run.result_hash!==candidate.receipt_sha256||
+      !equalVertxData(persisted.task.output,candidate.receipt)||!equalVertxData(persisted.run.output,candidate.receipt)||
+      !equalVertxData(persisted.task.evidence,expectedEvidence)||!equalVertxData(persisted.run.evidence,expectedEvidence))return null;
+    return {status:"vertx_receipt_readback_content_verified" as const,receipt_sha256:candidate.receipt_sha256,
+      signature_verified:true as const,stored_content_verified:true as const,transaction_gate:VERTX_DURABLE_GATE,
+      atomic_persistence_verified:false as const,replay_protection_verified:false as const,challenge_consumed:false as const,
+      formal_learning_review:false as const,owner_decision_required:true as const,approved:false as const,published:false as const,
+      publication_authority:false as const};
+  }catch{return null;}
+}
