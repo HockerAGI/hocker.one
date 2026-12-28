@@ -83,7 +83,8 @@ test("apps and AGIs pages remain evidence-backed operational inventories with pr
   assert.match(agis, /getHockerOperationalSnapshot/);
   assert.match(agis, /getAgiCertificationSnapshot/);
   assert.match(agis, /<details/);
-  assert.match(agis, /El detalle técnico aparece sólo cuando lo abres/);
+  assert.match(agis, /<summary[\s\S]*?Fuentes: \{sourceCount\}[\s\S]*?<\/summary>[\s\S]*?Actividad:[\s\S]*?<\/details>/);
+  assert.match(agis, /Ninguna acredita por sí sola dominio completo ni ejecución autónoma/);
   assert.doesNotMatch(agis, /NovaCorePanel|Worker verificado|Un perfil documentado no equivale a un worker activo/);
 });
 

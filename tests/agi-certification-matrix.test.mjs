@@ -98,7 +98,9 @@ test("AGIs page keeps certification active while presenting one clean decision-f
   assert.match(page, /getAgiCertificationSnapshot/);
   assert.match(page, /AgiEvalBatchControl/);
   assert.match(page, /Pendiente:/);
-  assert.match(page, /Pruebas vigentes para su alcance actual/);
+  assert.match(page, /Pruebas aprobadas para su alcance actual; no acreditan autonomía ni especialización completa/);
+  assert.match(page, /readSpecialistResearchStatus/);
+  assert.match(page, /Fuentes: \{sourceCount\}/);
   assert.match(page, /toolEvalPendingAgiIds/);
   assert.match(page, /check !== "tool_runtime_evidence" \|\| toolEvalPendingAgiIds\.has/);
   assert.match(page, /<details/);
