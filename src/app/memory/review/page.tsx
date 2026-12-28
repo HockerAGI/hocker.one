@@ -168,10 +168,35 @@ export default async function MemoryReviewPage() {
             <div className="mt-4 rounded-xl border border-white/10 p-3">
               <h3 className="font-semibold text-white">Revisión independiente · propuesta renovada</h3>
               {renewalReview.status==="verified_renewal_review" ? <div className="mt-2 space-y-2 text-sm text-slate-300">
-                <p className="text-emerald-200">Evidencia de revisión verificada; no equivale a aprobación ni publicación.</p>
-                <p>{({supported:"Respaldada por los pasajes",partial:"Respaldo parcial",unsupported:"Sin respaldo",insufficient:"Evidencia insuficiente"})[renewalReview.assessment.assessment]}</p>
-                <p>{renewalReview.assessment.reason}</p><p>{renewalReview.assessment.limitations}</p>
+                <p className="text-emerald-200">Ejecución y evidencias verificadas; esto no garantiza la exactitud del contenido.</p>
+                <details className="rounded-lg border border-white/10 p-3">
+                  <summary className="cursor-pointer font-semibold text-white">Respuesta original del modelo (conservada)</summary>
+                  <div className="mt-2 space-y-2">
+                    <p>{({supported:"El modelo indicó respaldo",partial:"El modelo indicó respaldo parcial",unsupported:"El modelo indicó falta de respaldo",insufficient:"El modelo indicó evidencia insuficiente"})[renewalReview.assessment.assessment]}</p>
+                    <p>{renewalReview.assessment.reason}</p><p>{renewalReview.assessment.limitations}</p>
+                  </div>
+                </details>
                 <p><a href={renewalReview.source_url} target="_blank" rel="noreferrer" className="text-sky-200 underline">Fuente consultada</a> · {safeDate(renewalReview.observed_at)}</p>
+                {renewalReview.semantic_correction ? (
+                  <div className="space-y-3 rounded-lg border border-amber-400/25 bg-amber-400/5 p-3">
+                    <p className="font-semibold text-amber-200">Error de interpretación confirmado en la respuesta original.</p>
+                    <p>El contraste de los dos pasajes exactos respalda la propuesta limitada y identifica los elementos que el modelo omitió incorrectamente. No se repitió la evaluación ni se modificó la respuesta original.</p>
+                    <p className="font-semibold text-white">Afirmaciones respaldadas por los pasajes</p>
+                    <ul className="space-y-2 pl-4 list-disc">
+                      {renewalReview.semantic_correction.claims.map(claim=>(
+                        <li key={claim.id}>{claim.finding_es}<span className="block text-xs text-slate-400">Pasaje: {claim.passage_id==="dependencies"?"Dependencias":claim.passage_id==="resources"?"Saturación y recursos":claim.passage_id}</span></li>
+                      ))}
+                    </ul>
+                    <p className="font-semibold text-white">Límites de este contraste</p>
+                    <ul className="space-y-1 pl-4 list-disc">
+                      {renewalReview.semantic_correction.corrected_limitations.map((limitation,index)=>(
+                        <li key={index}>{limitation}</li>
+                      ))}
+                    </ul>
+                    <p><a href={renewalReview.semantic_correction.source_url} target="_blank" rel="noreferrer" className="text-sky-200 underline">Fuente oficial</a> · <a href={renewalReview.semantic_correction.provenance.review_receipt_url} target="_blank" rel="noreferrer" className="text-sky-200 underline">Registro del contraste</a></p>
+                  </div>
+                ) : <p className="text-amber-200">No se confirmó una corrección de contenido para esta evidencia. No permite tomar una decisión de publicación.</p>}
+                <p className="text-amber-200">Este contraste no es una aprobación, publicación ni aprendizaje registrado. La aprobación y publicación siguen bloqueadas.</p>
                 {!renewalReview.current_for_review?<p className="text-amber-200">Evidencia histórica; no autoriza decisiones posteriores.</p>:null}
               </div> : <p className="mt-2 text-sm text-amber-200">{renewalReview.can_start?"Disponible para una sola confirmación.":renewalReview.status==="failed"?"Revisión fallida; no se repetirá.":renewalReview.status==="proposal_not_eligible"?"La propuesta no es elegible para esta revisión.":renewalReview.status==="disabled"?"Revisión deshabilitada.":"No hay una revisión completa confirmada."}</p>}
             </div>

@@ -7,7 +7,7 @@ import { CF_FREE_MODEL, CF_MAX_INPUT_CHARS, cloudflareFreePilotConfigured } from
 import { cloudflareWorkersAiProvider } from "@/lib/agi-model-providers/cloudflare-workers-ai";
 import { buildCanonicalProfilePrompt, requireCanonicalAgi } from "@/lib/hocker-agi-operational";
 import { buildCuratedProposals, SPECIALIST_PROJECT, verifySreRenewalReceipt } from "@/lib/syntia-specialist-evidence";
-import { SRE_URL, SRE_PILOT_KEY, SRE_SECOND_PILOT_KEY, SRE_PROVIDER, verifyFirstPilotFailure, secondPilotHasTime, verifySreProposal, fetchSreEvidence, SYNTIA_ADVISORY_INSTRUCTIONS, inspectSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus, SRE_RENEWAL_REVIEW_KEY, renewalReviewInput, renewalReviewSource, verifyRenewalReviewSource, verifySreRenewalReviewRun } from "@/lib/syntia-review-pilot-contract";
+import { SRE_URL, SRE_PILOT_KEY, SRE_SECOND_PILOT_KEY, SRE_PROVIDER, verifyFirstPilotFailure, secondPilotHasTime, verifySreProposal, fetchSreEvidence, SYNTIA_ADVISORY_INSTRUCTIONS, inspectSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus, SRE_RENEWAL_REVIEW_KEY, renewalReviewInput, renewalReviewSource, verifyRenewalReviewSource, verifySreRenewalReviewRun, verifySreRenewalSemanticCorrection } from "@/lib/syntia-review-pilot-contract";
 
 const PROJECT=SPECIALIST_PROJECT;
 type Row=Record<string,unknown>;
@@ -255,8 +255,12 @@ export async function readSreRenewalReview(){
       task.agi_id==="syntia"&&run.agi_id==="syntia"&&task.attempt_count===1&&task.max_attempts===1&&run.attempt===1?"failed":"unconfirmed");
     if(task.status!=="completed")return stopped("unconfirmed");
     const rows=await renewalRows();
-    const verified=rows&&verifySreRenewalReviewRun(rows,task,run,Date.now());
-    return verified?{...verified,can_start:false as const}:stopped("unconfirmed");
+    if(!rows)return stopped("unconfirmed");
+    const now=Date.now(),verified=verifySreRenewalReviewRun(rows,task,run,now);
+    if(!verified)return stopped("unconfirmed");
+    // Read-only contrast of the exact observed evidence: no new execution or source observation.
+    const semantic_correction=verifySreRenewalSemanticCorrection(rows,task,run,now);
+    return {...verified,can_start:false as const,semantic_correction};
   }catch{return stopped("unavailable");}
 }
 

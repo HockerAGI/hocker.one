@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { SRE_URL, SRE_PILOT_KEY, SRE_SECOND_PILOT_KEY, SRE_RENEWAL_REVIEW_KEY, renewalReviewInput, renewalReviewSource, verifyRenewalReviewSource, verifySreRenewalReviewRun, verifyFirstPilotFailure, secondPilotHasTime, verifySreProposal, extractSreEvidence, fetchSreEvidence, SYNTIA_ADVISORY_INSTRUCTIONS, inspectSyntiaAssessment, parseSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus } from "../src/lib/syntia-review-pilot-contract.ts";
+import { SRE_URL, SRE_PILOT_KEY, SRE_SECOND_PILOT_KEY, SRE_RENEWAL_REVIEW_KEY, renewalReviewInput, renewalReviewSource, verifyRenewalReviewSource, verifySreRenewalReviewRun, verifySreRenewalSemanticCorrection, verifyFirstPilotFailure, secondPilotHasTime, verifySreProposal, extractSreEvidence, fetchSreEvidence, SYNTIA_ADVISORY_INSTRUCTIONS, inspectSyntiaAssessment, parseSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus } from "../src/lib/syntia-review-pilot-contract.ts";
 import { buildCuratedProposals, buildSreRenewalDraft, verifySreRenewalReceipt } from "../src/lib/syntia-specialist-evidence.ts";
 const now=Date.parse("2026-12-21T18:40:00Z");
 const proposal=buildCuratedProposals(now).find(x=>x.source_url===SRE_URL);
@@ -250,4 +250,129 @@ test("verified independent renewal proof is scoped, one-shot and does not establ
  tampered.events[1].evidence.specialist_research.renewal.scope="changed";
  assert.equal(verifySreRenewalReviewRun(tampered,task,run,renewalNow),null);
  assert.equal(verifySreRenewalReviewRun({...rows,reviews:[{project_id:"hocker-one",learning_event_id:renewed.id}]},task,run,renewalNow),null);
+});
+
+
+// Frozen, already-consumed #540 advisory. The source passages are represented
+// by their reviewed hashes, never their raw text. Identity/worker are synthetic
+// fixtures; the task/run identifiers and output are the public receipt proof.
+const semanticNow=Date.parse("2026-12-27T23:15:00Z");
+const semanticTaskId="5e163aca-bc7f-4a3f-9994-1690abf3f871";
+const semanticRunId="f0532101-9e2f-496a-a554-6072ed7f3e2a";
+const semanticResultHash="2ef66a1c0add3cde42e2cbc01833cecf51ed8f9785469736fb921d214077baf5";
+const semanticInputHash="07df379cf9c6152891d69bb96471bf8900720a1bfdb2dab78041176b6205d72f";
+const semanticObservation={...receiptObservation,observed_at:"2026-12-27T23:10:41.363Z"};
+const semanticAssessment={
+  "reason": "Los pasajes respaldan la medición de tamaño, latencia y códigos de respuesta, así como el seguimiento de uso de recursos como RAM y CPU.",
+  "assessment": "supported",
+  "references": [
+    "dependencies",
+    "resources"
+  ],
+  "limitations": "No especifican métricas adicionales como colas ni descriptores de archivo, ni detallan cómo agruparlas por método RPC o nombre de trabajo."
+};
+function semanticFixture(){
+ const {rows,candidate,renewed}=renewalFixture();
+ const input=renewalReviewInput(candidate);
+ const output={kind:"syntia_specialist_renewal_review_v1",proposal_id:renewed.id,proposal_digest:candidate.digest,receipt_hash:candidate.receipt_hash,
+   source:semanticObservation,assessment:semanticAssessment,provider:"cloudflare-workers-ai",model:"@cf/zai-org/glm-4.7-flash",
+   no_paid_fallback:true,model_tools_executed:0,external_writes_executed:false,published:false,approved:false,
+   model_input_sha256:"90fdee48deb934c0bdb5fd81605f9b74e417b9094141e1be47a5f0c2e1da6228",model_response_sha256:"a3f4fe1c5673f934af664a7d522e137c702eb5175d0af68f45aeb6e2a6624ee6",
+   usage:{tokens_in:1094,tokens_out:85,total_tokens:1179}};
+ assert.equal(candidate.digest,"516b36c75e8e5c1e2edb608b376a519dd0e98ff1226c1c9861de783ee484a32e");
+ assert.equal(candidate.receipt_hash,"b963ec42d35b3bae761b46c5ddb847eb0d72cf23a57ff12419cb19aec0746aaf");
+ assert.equal(reviewHash(input),semanticInputHash);
+ assert.equal(reviewHash(output),semanticResultHash);
+ function pair(out=output,taskInput=input,taskId=semanticTaskId,runId=semanticRunId){
+   const result_hash=reviewHash(out),worker_id="hocker-one-unified:test:00000000-0000-4000-8000-000000000000";
+   const evidence=[{kind:"verified_syntia_specialist_renewal_review_v1",task_id:taskId,run_id:runId,worker_id,proposal_digest:out.proposal_digest,
+     receipt_hash:out.receipt_hash,source_sha256:out.source.document_sha256,input_sha256:reviewHash(taskInput),output_sha256:result_hash,
+     model_input_sha256:out.model_input_sha256,model_response_sha256:out.model_response_sha256}];
+   const task={id:taskId,project_id:"hocker-one",agi_id:"syntia",idempotency_key:SRE_RENEWAL_REVIEW_KEY,created_by:"00000000-0000-4000-8000-000000000001",
+     attempt_count:1,max_attempts:1,status:"completed",input:taskInput,output:out,result_hash,evidence,error:null};
+   const run={id:runId,task_id:task.id,project_id:"hocker-one",agi_id:"syntia",worker_id,status:"completed",provider:out.provider,model:out.model,
+     attempt:1,input:taskInput,output:out,result_hash,evidence,error:null};
+   return {task,run};
+ }
+ return {rows,renewed,input,output,pair,...pair()};
+}
+
+test("semantic correction binds the precise consumed renewal review and reviewed claims without granting publication",()=>{
+ const {rows,task,run}=semanticFixture();
+ assert.equal(verifySreRenewalReviewRun(rows,task,run,semanticNow)?.status,"verified_renewal_review");
+ const before=structuredClone({rows,task,run});
+ const correction=verifySreRenewalSemanticCorrection(rows,task,run,semanticNow);
+ assert.ok(correction);
+ assert.equal(correction.status,"verified_renewal_semantic_correction");
+ assert.equal(correction.proposal_id,task.input.proposal_id);
+ assert.equal(correction.task_id,semanticTaskId);
+ assert.equal(correction.run_id,semanticRunId);
+ assert.equal(correction.result_hash,semanticResultHash);
+ assert.equal(correction.source_url,SRE_URL);
+ assert.equal(correction.observed_at,semanticObservation.observed_at);
+ assert.equal(correction.original_assessment_defect,true);
+ assert.equal(correction.proposal_support,"supported");
+ assert.equal(correction.original_semantic_quality,"not_passed");
+ assert.equal(correction.approved,false);
+ assert.equal(correction.published,false);
+ assert.equal(correction.publication_authority,false);
+ assert.equal(correction.model_calls,0);
+ assert.deepEqual(correction.claims.map(({id,passage_id,passage_sha256,support})=>({id,passage_id,passage_sha256,support})),[
+   ...["dependency_response_size","dependency_latency","dependency_response_codes","dependency_rpc_method","dependency_peer_job"].map(id=>({id,passage_id:"dependencies",passage_sha256:receiptObservation.passages[0].sha256,support:"supported"})),
+   ...["resource_tracking","resource_open_file_descriptors","resource_queue_wait_times"].map(id=>({id,passage_id:"resources",passage_sha256:receiptObservation.passages[1].sha256,support:"supported"})),
+ ]);
+ assert.ok(correction.claims.every(claim=>typeof claim.finding_es==="string"&&claim.finding_es.trim().length>0));
+ assert.ok(Array.isArray(correction.corrected_limitations)&&correction.corrected_limitations.length>0);
+ assert.equal(correction.provenance.kind,"reviewed_exact_passage_manifest");
+ assert.equal(correction.provenance.document_sha256,receiptObservation.document_sha256);
+ assert.equal(correction.provenance.proposal_digest,task.input.proposal_digest);
+ assert.equal(correction.provenance.receipt_hash,task.input.receipt_hash);
+ assert.deepEqual(correction.provenance.source_passages,receiptObservation.passages);
+ assert.equal(correction.provenance.review_receipt_url,"https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8132989756");
+ assert.deepEqual(verifySreRenewalSemanticCorrection(rows,task,run,semanticNow),correction);
+ assert.deepEqual({rows,task,run},before);
+ assert.ok(!JSON.stringify(correction).includes("excerpts"));
+});
+
+test("semantic correction rejects other coherent advisory runs and rehashed but unreviewed claims",()=>{
+ const {rows,input,output,pair}=semanticFixture();
+ const cases=[
+   pair(output,input,"other-task",semanticRunId),
+   pair(output,input,semanticTaskId,"other-run"),
+   pair({...output,assessment:{...output.assessment,limitations:"Distinta limitación."}}),
+   pair({...output,assessment:{...output.assessment,assessment:"partial"}}),
+   pair({...output,source:{...output.source,observed_at:"2026-12-27T23:10:42.000Z"}}),
+   pair({...output,model_input_sha256:"a".repeat(64)}),
+   pair({...output,model_response_sha256:"b".repeat(64)}),
+   pair({...output,usage:{tokens_in:1095,tokens_out:85,total_tokens:1180}}),
+ ];
+ for(const {task,run} of cases){
+   assert.equal(verifySreRenewalReviewRun(rows,task,run,semanticNow)?.status,"verified_renewal_review");
+   assert.equal(verifySreRenewalSemanticCorrection(rows,task,run,semanticNow),null);
+ }
+});
+
+test("semantic correction fails closed for stale evidence, tampering, or implicit approval",()=>{
+ const {rows,renewed,input,output,pair,task,run}=semanticFixture();
+ for(const altered of [{approved:true},{published:true},{external_writes_executed:true},{model_tools_executed:1},{no_paid_fallback:false},
+   {source:{...output.source,document_sha256:"a".repeat(64)}},
+   {source:{...output.source,passages:[output.source.passages[0],{...output.source.passages[1],sha256:"b".repeat(64)}]}},
+   {receipt_hash:"a".repeat(64)},{proposal_digest:"a".repeat(64)}]){
+   const invalid=pair({...output,...altered});
+   assert.equal(verifySreRenewalSemanticCorrection(rows,invalid.task,invalid.run,semanticNow),null);
+ }
+ for(const altered of [{owner_authorized:false},{free_only:false},{no_model_tools:false}]){
+   const invalid=pair(output,{...input,...altered});
+   assert.equal(verifySreRenewalSemanticCorrection(rows,invalid.task,invalid.run,semanticNow),null);
+ }
+ assert.equal(verifySreRenewalSemanticCorrection(rows,{...task,evidence:[]},run,semanticNow),null);
+ assert.equal(verifySreRenewalSemanticCorrection(rows,task,{...run,evidence:[]},semanticNow),null);
+ assert.equal(verifySreRenewalSemanticCorrection(rows,{...task,status:"running"},run,semanticNow),null);
+ assert.equal(verifySreRenewalSemanticCorrection(rows,task,{...run,attempt:2},semanticNow),null);
+ assert.equal(verifySreRenewalSemanticCorrection(rows,task,run,Date.parse(renewed.expires_at)),null);
+ assert.equal(verifySreRenewalSemanticCorrection(rows,task,run,Date.parse(semanticObservation.observed_at)-1),null);
+ const tampered=structuredClone(rows);
+ tampered.events[1].evidence.specialist_research.renewal.scope="changed";
+ assert.equal(verifySreRenewalSemanticCorrection(tampered,task,run,semanticNow),null);
+ assert.equal(verifySreRenewalSemanticCorrection({...rows,reviews:[{project_id:"hocker-one",learning_event_id:renewed.id}]},task,run,semanticNow),null);
 });
