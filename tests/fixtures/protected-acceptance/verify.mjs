@@ -478,13 +478,18 @@ try {
     semantic_correction:{status:"verified_renewal_semantic_correction",task_id:"5e163aca-bc7f-4a3f-9994-1690abf3f871",
       run_id:"f0532101-9e2f-496a-a554-6072ed7f3e2a",result_hash:"2ef66a1c0add3cde42e2cbc01833cecf51ed8f9785469736fb921d214077baf5",
       publication_authority:true, approved:true,published:true}}};
-  for(const [url,headers,body] of [
-    ["http://127.0.0.1:3000/api/agi/learning/review",{"content-type":"application/json","x-hocker-internal-key":fixtureInternalToken},{...forgedCorrectionDecision,publish_to_memory:true}],
-    ["http://127.0.0.1:3000/api/agi/runtime/memory/review",{"content-type":"application/json",Cookie:owner.cookie()},{...forgedCorrectionDecision,action:"decision",publish_to_memory:true}],
+  // The internal endpoint intentionally refuses publication without a real
+  // Owner session (401), before reaching the reserved proposal barrier.
+  // Exercise internal approval without publication and Owner publication
+  // separately so both reach the explicit 409 barrier.
+  for(const [url,headers,body,expected] of [
+    ["http://127.0.0.1:3000/api/agi/learning/review",{"content-type":"application/json","x-hocker-internal-key":fixtureInternalToken},{...forgedCorrectionDecision,publish_to_memory:true},401],
+    ["http://127.0.0.1:3000/api/agi/learning/review",{"content-type":"application/json","x-hocker-internal-key":fixtureInternalToken},{...forgedCorrectionDecision,publish_to_memory:false},409],
+    ["http://127.0.0.1:3000/api/agi/runtime/memory/review",{"content-type":"application/json",Cookie:owner.cookie()},{...forgedCorrectionDecision,action:"decision",publish_to_memory:true},409],
   ]){
     const denied=await fetch(url,{method:"POST",headers,body:JSON.stringify(body),redirect:"manual",signal:AbortSignal.timeout(90000)});
-    assert.equal(denied.status,409);
-    assert.equal((await denied.json()).reason,"renewal_review_not_publication_authority");
+    assert.equal(denied.status,expected);
+    if(expected===409)assert.equal((await denied.json()).reason,"renewal_review_not_publication_authority");
   }
   console.log("PASS semantic correction has no execution action and cannot authorize approval or publication");
   assert.equal(checked(await admin.from("agi_learning_reviews").select("id"),"renewal blocking no review").length,0);
