@@ -19,7 +19,7 @@ import {
 } from "@/lib/hocker-memory-mirror";
 
 import { readSyntiaReviewPilot } from "@/lib/syntia-review-pilot";
-import { specialistProposalDigest, hasSpecialistSyntiaApproval, isReservedSreRenewalInput, SRE_RENEWAL_PROPOSAL_ID } from "@/lib/syntia-specialist-evidence";
+import { specialistProposalDigest, hasSpecialistSyntiaApproval, isReservedSreRenewalProposal, reservedSreReviewDenial } from "@/lib/syntia-specialist-evidence";
 
 export const SYNTIA_MEMORY_REVIEW_GATE_VERSION = "12.7H-1";
 
@@ -59,6 +59,9 @@ export function getSyntiaMemoryReviewGatePublicContext() {
       no_actions_created: true,
       audit_event_required: true,
       rollback_target_next: true,
+      reserved_renewal_independent_reviewer_enabled: false,
+      reserved_renewal_generic_review_denied: true,
+      reserved_renewal_authenticated_owner_stop_only: true,
     },
     endpoints: {
       review_gate: "/api/agi/runtime/memory/review",
@@ -193,11 +196,12 @@ export async function decideSyntiaMemoryReview(
     };
   }
 
-  // The renewed observation is a distinct advisory-only stage. Even a tampered
-  // category or caller-supplied proof cannot grant publication or approval.
-  if((decision==="approved"||publishToMemory)&&
-    (learning.id===SRE_RENEWAL_PROPOSAL_ID||isReservedSreRenewalInput(learning)))
-    return {ok:false,http_status:409,trace_id:traceId,reason:"renewal_review_not_publication_authority",published:false};
+  // A shared internal key is not a separate reviewer. Do not let generic
+  // notes, rejection, blocking, or approval consume the reserved proof.
+  const reservedRenewal=isReservedSreRenewalProposal(learning);
+  const renewalDenial=reservedSreReviewDenial(learning,actor,decision,publishToMemory);
+  if(renewalDenial)
+    return {ok:false,http_status:409,trace_id:traceId,reason:renewalDenial,published:false};
 
   // The specialist path deliberately keeps a separate, durable SYNTIA review
   // before Owner AAL2 publication; owner publication alone cannot impersonate it.
@@ -250,7 +254,9 @@ export async function decideSyntiaMemoryReview(
       reason,
       risk_level: riskLevel,
       policy_notes: {
-        ...jsonObject(input.policy_notes),
+        // An Owner stop of this reserved proposal is not independent review.
+        // Caller-supplied reviewer or semantic proof must not survive it.
+        ...(reservedRenewal?{reserved_renewal_owner_stop:true,independent_review:false}:jsonObject(input.policy_notes)),
         gate_actor: actor,
         reviewer_role_body_ignored: true,
         version: SYNTIA_MEMORY_REVIEW_GATE_VERSION,

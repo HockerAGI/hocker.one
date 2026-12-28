@@ -492,9 +492,36 @@ try {
     if(expected===409)assert.equal((await denied.json()).reason,"renewal_review_not_publication_authority");
   }
   console.log("PASS semantic correction has no execution action and cannot authorize approval or publication");
+  // Shared keys and authenticated Owner notes are not independent review.
+  const beforeRenewal=checked(await admin.from("agi_learning_events").select("*").eq("id",renewalFixtureId).single(),"reserved successor before denied decisions");
+  for(const id of [renewalFixtureId,reservedId]){
+    for(const decision of ["noted","rejected","blocked","needs_changes"]){
+      const denied=await fetch("http://127.0.0.1:3000/api/agi/learning/review",{method:"POST",headers:{"content-type":"application/json","x-hocker-internal-key":fixtureInternalToken},body:JSON.stringify({...forgedCorrectionDecision,learning_event_id:id,decision,publish_to_memory:false}),redirect:"manual",signal:AbortSignal.timeout(90000)});
+      assert.equal(denied.status,409);
+      assert.equal((await denied.json()).reason,"renewal_independent_reviewer_required");
+    }
+  }
+  const ownerNote=await fetch("http://127.0.0.1:3000/api/agi/runtime/memory/review",{method:"POST",headers:{"content-type":"application/json",Cookie:owner.cookie()},body:JSON.stringify({...forgedCorrectionDecision,action:"decision",decision:"noted",publish_to_memory:false}),redirect:"manual",signal:AbortSignal.timeout(90000)});
+  assert.equal(ownerNote.status,409);
+  assert.equal((await ownerNote.json()).reason,"renewal_independent_reviewer_required");
+  assert.deepEqual(checked(await admin.from("agi_learning_events").select("*").eq("id",renewalFixtureId).single(),"reserved successor after denied decisions"),beforeRenewal);
+  console.log("PASS reserved independent reviewer gate rejects generic decisions and leaves genuine successor unchanged");
   assert.equal(checked(await admin.from("agi_learning_reviews").select("id"),"renewal blocking no review").length,0);
   assert.equal(checked(await admin.from("agi_memory_mirror").select("id"),"renewal blocking no mirror").length,0);
   console.log("PASS reserved successor advisory cannot authorize internal approval or Owner publication even with tampered category");
+  // Preserve a genuine Owner's explicit stop, on the separate disposable
+  // reservation-marker fixture only. Never treat it as reviewer approval.
+  const ownerStop=await fetch("http://127.0.0.1:3000/api/agi/runtime/memory/review",{method:"POST",headers:{"content-type":"application/json",Cookie:owner.cookie()},body:JSON.stringify({...forgedCorrectionDecision,learning_event_id:reservedId,action:"decision",decision:"blocked",publish_to_memory:false}),redirect:"manual",signal:AbortSignal.timeout(90000)});
+  assert.equal(ownerStop.status,200);
+  const stopBody=await ownerStop.json();
+  assert.equal(stopBody.published,false);assert.equal(stopBody.reviewer_role,"owner");
+  const stop=checked(await admin.from("agi_learning_reviews").select("decision,reviewer_role,policy_notes").eq("learning_event_id",reservedId).single(),"disposable authenticated Owner stop");
+  assert.equal(stop.decision,"blocked");assert.equal(stop.reviewer_role,"owner");
+  assert.equal(stop.policy_notes.reserved_renewal_owner_stop,true);
+  assert.equal(stop.policy_notes.independent_review,false);
+  assert.equal(stop.policy_notes.semantic_correction,undefined);
+  assert.equal(checked(await admin.from("agi_memory_mirror").select("id"),"Owner stop no mirror").length,0);
+  console.log("PASS authenticated Owner can stop without granting reviewer authority or persisting claimed proof");
   console.log("ACCEPTANCE_SCOPE=local_actual_auth_postgrest_http_reads_and_authenticated_mobile_ui_with_fixture_schema; PRODUCTION=not_tested");
 } finally {
   child.kill("SIGTERM");

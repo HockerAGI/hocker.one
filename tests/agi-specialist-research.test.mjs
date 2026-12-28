@@ -19,3 +19,22 @@ test("only complete exact-source approved review evidence is current; stale/unkn
  assert.equal(assessSpecialistResearch("hostia",[...rows,{...rows[0],reviewed_at:new Date(now+1).toISOString(),decision:"rejected"}],now+1).review_complete,false);
  assert.throws(()=>assessSpecialistResearch("__proto__",[],now));
 });
+
+import { SRE_RENEWAL_PROPOSAL_ID, reservedSreReviewDenial, isReservedSreRenewalProposal } from "../src/lib/syntia-specialist-evidence.ts";
+test("reserved renewal accepts no generic reviewer, preserves explicit authenticated Owner stop only",()=>{
+ const marker={id:"different",canonical_memory_key:"specialist.research.sre-monitoring.renewal.fixture"};
+ const exact={id:SRE_RENEWAL_PROPOSAL_ID,learning_category:"general"};
+ for(const row of [exact,marker,{submitted_by:"specialist-sre-renewal-v1"},{evidence:{specialist_research:{renewal:null}}}]){
+   assert.equal(isReservedSreRenewalProposal(row),true);
+   for(const actor of ["internal","owner","session_owner","session_admin","unknown"]){
+     for(const decision of ["approved","rejected","blocked","needs_changes","noted","unrecognized"]){
+       assert.equal(reservedSreReviewDenial(row,actor,decision,true),"renewal_review_not_publication_authority");
+       const expected=decision==="approved"?"renewal_review_not_publication_authority":
+         actor==="session_owner"&&["rejected","blocked"].includes(decision)?null:"renewal_independent_reviewer_required";
+       assert.equal(reservedSreReviewDenial(row,actor,decision,false),expected);
+     }
+   }
+ }
+ assert.equal(isReservedSreRenewalProposal({id:"unrelated",canonical_memory_key:"normal.proposal"}),false);
+ assert.equal(reservedSreReviewDenial({id:"unrelated"},"internal","noted",false),null);
+});
