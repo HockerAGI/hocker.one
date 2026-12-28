@@ -273,3 +273,78 @@ export function verifySreRenewalReviewRun(rows:RenewalRows,task:Row,run:Row,now=
   return {status:"verified_renewal_review" as const,proposal_id:input.proposal_id,run_id:run.id,result_hash:run.result_hash,
     source_url:SRE_URL,observed_at:String(source.observed_at),assessment,current_for_review:true as const,approved:false as const,published:false as const};
 }
+
+
+/**
+ * A reviewed, bounded correction manifest for the exact independently
+ * reconciled #540 execution (issue #306). This is not a general semantic
+ * evaluator or an approval: the immutable original remains the evidence of
+ * what the model actually said. Do not generalize this manifest to other runs.
+ * The independent review matched normalized paragraph hashes, not a newly
+ * acquired raw document hash. No original passage or model response is stored
+ * in this separate manifest, and no network/model/write is needed to read it.
+ */
+const REVIEWED_SRE_540={
+  task_id:"5e163aca-bc7f-4a3f-9994-1690abf3f871",
+  run_id:"f0532101-9e2f-496a-a554-6072ed7f3e2a",
+  result_hash:"2ef66a1c0add3cde42e2cbc01833cecf51ed8f9785469736fb921d214077baf5",
+  input_sha256:"07df379cf9c6152891d69bb96471bf8900720a1bfdb2dab78041176b6205d72f",
+  proposal_id:"c5a04fea-ea01-54ae-8a4a-21c261f69fc7",
+  proposal_digest:"516b36c75e8e5c1e2edb608b376a519dd0e98ff1226c1c9861de783ee484a32e",
+  receipt_hash:"b963ec42d35b3bae761b46c5ddb847eb0d72cf23a57ff12419cb19aec0746aaf",
+  observed_at:"2026-12-27T23:10:41.363Z",
+  document_sha256:"59b5a725916658fd26a0e7feff813f4854be46e878e0bf19ec7f040a71314143",
+  passages:[
+    {id:"dependencies",sha256:"d77697bd38342c38e0b99be9b86569fce5dd61c368288b1847ae5fd5b5c84be1"},
+    {id:"resources",sha256:"1f742991a9384b482c438503252826bec9ffb5c4861abafc55bd50d3ef83f3a6"},
+  ],
+  review_receipt_url:"https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8132989756",
+} as const;
+
+const REVIEWED_SRE_540_CLAIMS=[
+  {id:"dependency_response_size",passage_id:"dependencies",finding_es:"Se recomienda medir el tamaño de solicitudes y respuestas de las dependencias, en bytes."},
+  {id:"dependency_latency",passage_id:"dependencies",finding_es:"La latencia de las dependencias debe medirse."},
+  {id:"dependency_response_codes",passage_id:"dependencies",finding_es:"Se recomienda registrar los códigos de respuesta de las dependencias."},
+  {id:"dependency_rpc_method",passage_id:"dependencies",finding_es:"El método RPC es una dimensión expresamente mencionada para desglosar métricas."},
+  {id:"dependency_peer_job",passage_id:"dependencies",finding_es:"El nombre del trabajo de la contraparte también se menciona para desglosar métricas."},
+  {id:"resource_tracking",passage_id:"resources",finding_es:"Se recomienda seguir el uso de los recursos del servicio, por ejemplo RAM, disco y cuota de CPU."},
+  {id:"resource_open_file_descriptors",passage_id:"resources",finding_es:"Los descriptores de archivo abiertos se mencionan expresamente como un recurso que necesita gestión."},
+  {id:"resource_queue_wait_times",passage_id:"resources",finding_es:"Los tiempos de espera en colas también se mencionan expresamente como un recurso que necesita gestión."},
+] as const;
+
+export function verifySreRenewalSemanticCorrection(rows:RenewalRows,task:Row,run:Row,now=Date.now()){
+  const manifest=REVIEWED_SRE_540;
+  // Pin both identities and the independently reviewed original result. A
+  // different, even internally consistent rehashed advisory must not qualify.
+  if(task.id!==manifest.task_id||run.id!==manifest.run_id||
+    task.result_hash!==manifest.result_hash||run.result_hash!==manifest.result_hash||
+    reviewHash(task.input)!==manifest.input_sha256||reviewHash(run.input)!==manifest.input_sha256)return null;
+  const verified=verifySreRenewalReviewRun(rows,task,run,now);
+  if(!verified||verified.proposal_id!==manifest.proposal_id||verified.result_hash!==manifest.result_hash||
+    verified.observed_at!==manifest.observed_at||verified.source_url!==SRE_URL||verified.assessment.assessment!=="supported")return null;
+  const out=row(run.output),source=row(out.source);
+  if(out.proposal_digest!==manifest.proposal_digest||out.receipt_hash!==manifest.receipt_hash||
+    source.document_sha256!==manifest.document_sha256||
+    reviewHash(source.passages)!==reviewHash(manifest.passages))return null;
+  const claims=REVIEWED_SRE_540_CLAIMS.map(claim=>({
+    ...claim,
+    passage_sha256:claim.passage_id==="dependencies"?manifest.passages[0].sha256:manifest.passages[1].sha256,
+    support:"supported" as const,
+  }));
+  return {
+    status:"verified_renewal_semantic_correction" as const,
+    proposal_id:manifest.proposal_id,task_id:manifest.task_id,run_id:manifest.run_id,result_hash:manifest.result_hash,
+    source_url:SRE_URL,observed_at:manifest.observed_at,
+    original_assessment_defect:true as const,proposal_support:"supported" as const,original_semantic_quality:"not_passed" as const,
+    claims,
+    corrected_limitations:[
+      "Los pasajes respaldan estas afirmaciones limitadas, no una implementación comprobada en Hocker One.",
+      "No detallan umbrales concretos de alerta ni un plan completo de monitorización; mencionar los cuatro indicadores de referencia no acredita su cobertura integral.",
+      "La corrección se limita a los dos pasajes exactos contrastados y a esta ejecución; no acredita otros contenidos, actualidad de una fuente diferente ni competencia general.",
+    ],
+    provenance:{kind:"reviewed_exact_passage_manifest" as const,document_sha256:manifest.document_sha256,
+      proposal_digest:manifest.proposal_digest,receipt_hash:manifest.receipt_hash,source_passages:manifest.passages.map(p=>({...p})),
+      review_receipt_url:manifest.review_receipt_url},
+    approved:false as const,published:false as const,model_calls:0 as const,publication_authority:false as const,
+  };
+}

@@ -227,6 +227,7 @@ try {
   assert.equal(sourceStatus.specialist_renewal_review.can_start,false);
   assert.equal(sourceStatus.specialist_renewal_review.approved,false);
   assert.equal(sourceStatus.specialist_renewal_review.published,false);
+  assert.equal(sourceStatus.specialist_renewal_review.semantic_correction??null,null,"no correction without verified original execution");
   assert.equal(sourceStatus.specialist_research.specialists.length,16);
   assert.equal(sourceStatus.specialist_research.counts.pending,1);
   assert.equal(sourceStatus.specialist_research.counts.current,0);
@@ -310,6 +311,12 @@ try {
   assert.equal(checked(await admin.from("agi_tasks").select("id"),"no independent review task in lab").length,0);
   assert.equal(checked(await admin.from("agi_learning_reviews").select("id"),"no independent review approval in lab").length,0);
   assert.equal(checked(await admin.from("agi_memory_mirror").select("id"),"no independent review publication in lab").length,0);
+  // Semantic correction is a derived read-only assessment, never a caller-triggered action.
+  const fakeCorrection={project_id:"hocker-one",action:"run_sre_renewal_semantic_correction",confirm:true};
+  const forbiddenCorrection=await queueResearch(owner,400,undefined,fakeCorrection);
+  assert.equal(forbiddenCorrection.reason,"unsupported_memory_review_action");
+  assert.equal(forbiddenCorrection.allowed_actions.includes(fakeCorrection.action),false);
+  assert.equal(checked(await admin.from("agi_tasks").select("id"),"no correction task").length,0);
   console.log("PASS separate renewal review AAL2, strict fixed body, same origin, disabled outside production; no task, approval or publication");
   // Actual internal-gate credential generated exclusively for this local stack:
   // caller-supplied proof may not impersonate an actual recorded reviewer run.
@@ -465,6 +472,26 @@ try {
   const ownerRenewalDecision=await fetch("http://127.0.0.1:3000/api/agi/runtime/memory/review",{method:"POST",headers:{"content-type":"application/json",Cookie:owner.cookie()},body:JSON.stringify({...renewalDecision,action:"decision",publish_to_memory:true}),redirect:"manual",signal:AbortSignal.timeout(90000)});
   assert.equal(ownerRenewalDecision.status,409);
   assert.equal((await ownerRenewalDecision.json()).reason,"renewal_review_not_publication_authority");
+  // Even a claimed deterministic semantic correction with the historical run ID
+  // and digest cannot be promoted into formal approval/publication.
+  const forgedCorrectionDecision={...renewalDecision,policy_notes:{...renewalDecision.policy_notes,
+    semantic_correction:{status:"verified_renewal_semantic_correction",task_id:"5e163aca-bc7f-4a3f-9994-1690abf3f871",
+      run_id:"f0532101-9e2f-496a-a554-6072ed7f3e2a",result_hash:"2ef66a1c0add3cde42e2cbc01833cecf51ed8f9785469736fb921d214077baf5",
+      publication_authority:true, approved:true,published:true}}};
+  // The internal endpoint intentionally refuses publication without a real
+  // Owner session (401), before reaching the reserved proposal barrier.
+  // Exercise internal approval without publication and Owner publication
+  // separately so both reach the explicit 409 barrier.
+  for(const [url,headers,body,expected] of [
+    ["http://127.0.0.1:3000/api/agi/learning/review",{"content-type":"application/json","x-hocker-internal-key":fixtureInternalToken},{...forgedCorrectionDecision,publish_to_memory:true},401],
+    ["http://127.0.0.1:3000/api/agi/learning/review",{"content-type":"application/json","x-hocker-internal-key":fixtureInternalToken},{...forgedCorrectionDecision,publish_to_memory:false},409],
+    ["http://127.0.0.1:3000/api/agi/runtime/memory/review",{"content-type":"application/json",Cookie:owner.cookie()},{...forgedCorrectionDecision,action:"decision",publish_to_memory:true},409],
+  ]){
+    const denied=await fetch(url,{method:"POST",headers,body:JSON.stringify(body),redirect:"manual",signal:AbortSignal.timeout(90000)});
+    assert.equal(denied.status,expected);
+    if(expected===409)assert.equal((await denied.json()).reason,"renewal_review_not_publication_authority");
+  }
+  console.log("PASS semantic correction has no execution action and cannot authorize approval or publication");
   assert.equal(checked(await admin.from("agi_learning_reviews").select("id"),"renewal blocking no review").length,0);
   assert.equal(checked(await admin.from("agi_memory_mirror").select("id"),"renewal blocking no mirror").length,0);
   console.log("PASS reserved successor advisory cannot authorize internal approval or Owner publication even with tampered category");
