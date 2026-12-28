@@ -128,6 +128,17 @@ export default async function MemoryReviewPage() {
               <p className="mt-3 text-sm font-semibold text-white">{research.complete_specialists} de {research.specialists.length} especialistas con todas sus fuentes vigentes.</p>
               {research.attention_required ? <p className="mt-2 text-sm text-amber-200">Hay fuentes que necesitan revisión.</p> : null}
               {research.renewal_plan.source_count>0 ? <p className="mt-2 text-sm text-amber-200">{research.renewal_plan.source_count} fuentes vencidas requieren una nueva consulta ({research.renewal_plan.assignment_count} asignaciones). No se enviarán ni aprobarán automáticamente.</p> : null}
+              {research.source_refresh.note_count>0 ? <details className="mt-4 rounded-xl border border-white/10 p-3">
+                <summary className="cursor-pointer text-sm font-semibold text-white">Notas renovadas sin enviar · {research.source_refresh.note_count} fuentes · {research.source_refresh.assignment_count} asignaciones</summary>
+                <p className="mt-2 text-sm text-slate-300">Consulta asistida por operador. No acredita revisión independiente, no se ha enviado a la cola y no cuenta como conocimiento aprobado. Se requiere el circuito de revisión independiente antes de cualquier envío.</p>
+                <ul className="mt-3 space-y-3">
+                  {research.source_refresh.notes.map(note=><li key={note.source_id} className="text-sm text-slate-300">
+                    <a href={note.url} target="_blank" rel="noopener noreferrer" className="font-semibold text-sky-200 underline">{note.title}</a>
+                    <p className="mt-1">{note.summary}</p>
+                    <p className="mt-1 text-xs text-slate-400">{note.target_count} asignaciones · consultada {note.consulted_at.slice(0,10)} UTC · vence {note.expires_at.slice(0,10)} UTC</p>
+                  </li>)}
+                </ul>
+              </details> : null}
               <div className="mt-4 space-y-3">
                 {research.specialists.map((specialist) => (
                   <details key={specialist.agi_id} className="rounded-xl border border-white/10 p-3">

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { SRE_URL, SRE_PILOT_KEY, SRE_SECOND_PILOT_KEY, SRE_RENEWAL_REVIEW_KEY, renewalReviewInput, renewalReviewSource, verifyRenewalReviewSource, verifySreRenewalReviewRun, verifySreRenewalSemanticCorrection, buildVertxReviewTranscript, verifyVertxReviewSignature, VERTX_REVIEW_PREPARATION, verifyFirstPilotFailure, secondPilotHasTime, verifySreProposal, extractSreEvidence, fetchSreEvidence, SYNTIA_ADVISORY_INSTRUCTIONS, inspectSyntiaAssessment, parseSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus } from "../src/lib/syntia-review-pilot-contract.ts";
+import { SRE_URL, SRE_PILOT_KEY, SRE_SECOND_PILOT_KEY, SRE_RENEWAL_REVIEW_KEY, renewalReviewInput, renewalReviewSource, verifyRenewalReviewSource, verifySreRenewalReviewRun, verifySreRenewalSemanticCorrection, buildVertxReviewTranscript, verifyVertxReviewSignature, VERTX_REVIEW_PREPARATION, buildVertxDurableReservation, proposeVertxDurableReceipt, verifyVertxDurableReadback, verifyFirstPilotFailure, secondPilotHasTime, verifySreProposal, extractSreEvidence, fetchSreEvidence, SYNTIA_ADVISORY_INSTRUCTIONS, inspectSyntiaAssessment, parseSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus } from "../src/lib/syntia-review-pilot-contract.ts";
 import { buildCuratedProposals, buildSreRenewalDraft, verifySreRenewalReceipt } from "../src/lib/syntia-specialist-evidence.ts";
 const now=Date.parse("2026-12-21T18:40:00Z");
 const proposal=buildCuratedProposals(now).find(x=>x.source_url===SRE_URL);
@@ -471,4 +471,160 @@ test("VERTX proof preparation status does not claim a live or authorized reviewe
  assert.deepEqual(VERTX_REVIEW_PREPARATION,{status:"signature_verifier_prepared",identity_provisioned:false,reviewer_activated:false,
   replay_protection:"not_persisted",formal_learning_review:false,owner_decision_required:true,approved:false,published:false});
  assert.ok(Object.isFrozen(VERTX_REVIEW_PREPARATION));
+});
+
+// Generated disposable keys and projected rows exercise the pure contract.
+// No actual challenge issuance, transaction, signer or review is activated.
+function vertxDurableFixture(){
+ const base=vertxProofFixture(),{rows,task,run,trust,challenge,envelope}=base;
+ const context={owner_id:task.created_by,worker_id:"vertx-independent:9c2f1021-f20d-4c85-b8ab-6532dccc7654",
+   provider:"fixture-provider",model:"fixture-review-model"};
+ const reservation=buildVertxDurableReservation(rows,task,run,trust,challenge,context,semanticNow);
+ assert.ok(reservation);
+ const timestamp=new Date(semanticNow-10000).toISOString(),runTimestamp=new Date(semanticNow-5000).toISOString();
+ const active={observed_at:new Date(semanticNow).toISOString(),tasks:[{id:challenge.reviewer_task_id,project_id:"hocker-one",
+   agi_id:"vertx",assigned_to:"vertx",created_by:context.owner_id,task_type:"analysis",status:"working",idempotency_key:reservation.idempotency_key,
+   attempt_count:1,max_attempts:1,requires_approval:false,write_policy:"draft_only",payload:reservation.payload,input:reservation.input,
+   output:{},evidence:[],result_hash:null,error:null,lock_owner:context.worker_id,created_at:timestamp,locked_at:timestamp,started_at:timestamp,completed_at:null}],
+  runs:[{id:challenge.reviewer_run_id,task_id:challenge.reviewer_task_id,project_id:"hocker-one",agi_id:"vertx",status:"running",
+   worker_id:context.worker_id,provider:context.provider,model:context.model,attempt:1,input:reservation.input,output:{},evidence:[],
+   result_hash:null,error:null,created_at:runTimestamp,started_at:runTimestamp,finished_at:null}]};
+ const proposed=proposeVertxDurableReceipt(rows,task,run,trust,challenge,context,active,envelope);
+ assert.ok(proposed);
+ const completed=new Date(semanticNow+1000).toISOString(),terminal=structuredClone(active);
+ terminal.observed_at=new Date(semanticNow+2000).toISOString();
+ const evidence=[{kind:"vertx-durable-receipt-link-v1",task_id:challenge.reviewer_task_id,run_id:challenge.reviewer_run_id,
+   reservation_sha256:reservation.reservation_sha256,receipt_sha256:proposed.receipt_sha256}];
+ Object.assign(terminal.tasks[0],{status:"completed",output:structuredClone(proposed.receipt),evidence:structuredClone(evidence),
+   result_hash:proposed.receipt_sha256,completed_at:completed});
+ Object.assign(terminal.runs[0],{status:"completed",output:structuredClone(proposed.receipt),evidence:structuredClone(evidence),
+   result_hash:proposed.receipt_sha256,finished_at:completed});
+ return {...base,context,reservation,active,proposed,terminal};
+}
+
+test("VERTX durable contract binds one immutable proposal key and exact projected reviewer reservation without writes",()=>{
+ const {rows,task,run,trust,challenge,context,reservation,active,proposed,envelope}=vertxDurableFixture();
+ const before=structuredClone({rows,task,run,trust,challenge,context,active,envelope});
+ assert.equal(reservation.idempotency_key,"vertx-sre-durable-receipt-v1:"+active.tasks[0].input.proposal_id+":one-time");
+ assert.equal(reservation.status,"vertx_reservation_contract_prepared");
+ assert.equal(reservation.database_reservation_created,false);
+ assert.equal(reservation.input.owner_aal2_required,true);
+ assert.equal(reservation.input.no_auto_dispatch,true);
+ assert.equal(reservation.input.no_external_actions,true);
+ assert.equal(reservation.transaction_gate,"dedicated_transaction_required");
+ assert.equal(reservation.challenge_consumed,false);
+ assert.equal(proposed.status,"vertx_receipt_proposed");
+ assert.equal(proposed.persistence_verified,false);
+ assert.equal(proposed.challenge_consumed,false);
+ assert.equal(proposed.formal_learning_review,false);
+ assert.equal(proposed.approved,false);
+ assert.equal(proposed.published,false);
+ assert.equal(proposed.receipt_sha256,reviewHash(proposed.receipt));
+ assert.equal(proposed.receipt.reservation_sha256,reservation.reservation_sha256);
+ assert.deepEqual(proposed.receipt.envelope,envelope);
+ const alternative=buildVertxDurableReservation(rows,task,run,trust,{...challenge,nonce:"e".repeat(64)},context,semanticNow);
+ assert.ok(alternative);
+ assert.equal(alternative.idempotency_key,reservation.idempotency_key,"another nonce may not reserve another task for this proposal");
+ assert.notEqual(alternative.reservation_sha256,reservation.reservation_sha256);
+ assert.deepEqual(proposeVertxDurableReceipt(rows,task,run,trust,challenge,context,active,envelope),proposed);
+ assert.deepEqual({rows,task,run,trust,challenge,context,active,envelope},before);
+ for(const altered of [{owner_id:"00000000-0000-4000-8000-000000000002"},{worker_id:run.worker_id},
+   {worker_id:"vertx-independent:"+challenge.reviewer_run_id},{provider:""},{model:""},{allow_actions:true}]){
+   assert.equal(buildVertxDurableReservation(rows,task,run,trust,challenge,{...context,...altered},semanticNow),null);
+ }
+ assert.equal(buildVertxDurableReservation(rows,task,run,trust,challenge,context,Date.parse(challenge.expires_at)),null);
+});
+
+test("VERTX durable contract rejects active snapshot tampering, generic worker, duplicate rows, expired clock and receipt replay",()=>{
+ const {rows,task,run,trust,challenge,context,active,envelope,terminal}=vertxDurableFixture();
+ const propose=(s=active,k=trust,c=challenge,p=context,e=envelope)=>proposeVertxDurableReceipt(rows,task,run,k,c,p,s,e);
+ const mutate=(kind,field,value)=>{const clone=structuredClone(active);clone[kind][0][field]=value;return clone;};
+ for(const [field,value] of Object.entries({id:challenge.challenge_id,project_id:"foreign-project",agi_id:"syntia",assigned_to:"nova",
+   created_by:"2c2d7509-942d-4978-91ff-b9cba0de4659",task_type:"action",status:"queued",idempotency_key:"other",attempt_count:2,
+   max_attempts:2,requires_approval:true,write_policy:"allow",payload:{},input:{},output:{fake:true},evidence:[{}],
+   result_hash:"a".repeat(64),error:"failed",lock_owner:run.worker_id,created_at:"invalid",locked_at:challenge.expires_at,
+   started_at:challenge.expires_at,completed_at:active.observed_at})){
+   assert.equal(propose(mutate("tasks",field,value)),null,"task "+field);
+ }
+ for(const [field,value] of Object.entries({id:challenge.challenge_id,task_id:task.id,project_id:"foreign-project",agi_id:"syntia",
+   status:"completed",worker_id:run.worker_id,provider:"other",model:"other",attempt:2,input:{},output:{fake:true},evidence:[{}],
+   result_hash:"a".repeat(64),error:"failed",created_at:"invalid",started_at:challenge.expires_at,finished_at:active.observed_at})){
+   assert.equal(propose(mutate("runs",field,value)),null,"run "+field);
+ }
+ for(const altered of [{tasks:[]},{runs:[]},{tasks:[active.tasks[0],active.tasks[0]]},{runs:[active.runs[0],active.runs[0]]},
+   {observed_at:challenge.expires_at},{observed_at:challenge.issued_at},{observed_at:"2026-02-30T00:00:00Z"},{observed_at:semanticNow},
+   {new_authority:true}]){
+   assert.equal(propose({...active,...altered}),null);
+ }
+ const accessorRows=[];
+ Object.defineProperty(accessorRows,"0",{enumerable:true,get(){throw Error("must not invoke row accessor")}});
+ assert.equal(propose({...active,tasks:accessorRows}),null);
+ const hiddenRows=[active.tasks[0]];
+ Object.defineProperty(hiddenRows,"hidden",{value:true});
+ assert.equal(propose({...active,tasks:hiddenRows}),null);
+ assert.equal(propose(terminal),null,"a completed pair cannot provide a second proposed receipt");
+ assert.equal(propose(active,{...trust,signer_revision:"c".repeat(40)}),null);
+ assert.equal(propose(active,trust,{...challenge,nonce:"f".repeat(64)}),null);
+ assert.equal(propose(active,trust,challenge,{...context,model:"other"}),null);
+ assert.equal(propose(active,trust,challenge,context,{...envelope,signature:"x".repeat(86)}),null);
+ // Valid exact DB timestamp at the final microsecond before expiry; equal
+ // to the deadline is not accepted, even on different UTC serialization.
+ const expires=Date.parse(challenge.expires_at);
+ const before=new Date(expires-1).toISOString().replace("999Z","999999+00:00");
+ assert.ok(propose({...active,observed_at:before}));
+ assert.equal(propose({...active,observed_at:challenge.expires_at.replace(".000Z",".000000+00:00")}),null);
+});
+
+test("VERTX durable readback verifies exact terminal signed receipt and transaction clock shape, never single-use consumption or approval",()=>{
+ const {rows,task,run,trust,challenge,context,active,terminal,proposed}=vertxDurableFixture();
+ const read=(s=terminal,k=trust,c=challenge,p=context)=>verifyVertxDurableReadback(rows,task,run,k,c,p,s);
+ const result=read();
+ assert.ok(result);
+ assert.equal(result.status,"vertx_receipt_readback_content_verified");
+ assert.equal(result.receipt_sha256,proposed.receipt_sha256);
+ assert.equal(result.signature_verified,true);
+ assert.equal(result.stored_content_verified,true);
+ assert.equal(result.atomic_persistence_verified,false);
+ assert.equal(result.replay_protection_verified,false);
+ assert.equal(result.challenge_consumed,false);
+ assert.equal(result.formal_learning_review,false);
+ assert.equal(result.owner_decision_required,true);
+ assert.equal(result.approved,false);
+ assert.equal(result.published,false);
+ assert.equal(result.publication_authority,false);
+ assert.equal(result.transaction_gate,"dedicated_transaction_required");
+ assert.deepEqual(read(),result,"readback may repeat, never a second consume");
+ assert.ok(read({...terminal,observed_at:new Date(Date.parse(challenge.expires_at)+1000).toISOString()}),
+   "valid historical completion can be read after challenge expiry without authorizing further action");
+ assert.equal(read(active),null);
+ for(const kind of ["tasks","runs"])for(const [field,value] of Object.entries({
+   status:"working",project_id:"foreign",agi_id:"syntia",input:{},output:{},evidence:[],result_hash:"e".repeat(64),error:"changed"})){
+   const clone=structuredClone(terminal);clone[kind][0][field]=value;
+   assert.equal(read(clone),null,kind+" "+field);
+ }
+ const tampered=structuredClone(terminal);
+ for(const row of [...tampered.tasks,...tampered.runs]){
+   row.output.envelope.signature="q".repeat(86);
+   row.result_hash=reviewHash(row.output);
+   row.evidence[0].receipt_sha256=row.result_hash;
+ }
+ assert.equal(read(tampered),null,"consistent rehash cannot substitute for the actual signature");
+ const changedEvidence=structuredClone(terminal);
+ changedEvidence.runs[0].evidence[0].task_id=task.id;
+ assert.equal(read(changedEvidence),null);
+ assert.equal(read({...terminal,tasks:[...terminal.tasks,...terminal.tasks]}),null);
+ assert.equal(read({...terminal,runs:[...terminal.runs,...terminal.runs]}),null);
+ assert.equal(read(terminal,{...trust,signer_revision:"c".repeat(40)}),null);
+ assert.equal(read(terminal,trust,{...challenge,nonce:"f".repeat(64)}),null);
+ assert.equal(read(terminal,trust,challenge,{...context,worker_id:"vertx-independent:8aff8e61-6bf0-49d9-af5c-3352506e51e5"}),null);
+ const changedClock=structuredClone(terminal);
+ changedClock.tasks[0].completed_at=changedClock.runs[0].finished_at=challenge.expires_at;
+ changedClock.observed_at=new Date(Date.parse(challenge.expires_at)+1000).toISOString();
+ assert.equal(read(changedClock),null,"deadline is exclusive");
+ changedClock.tasks[0].completed_at=changedClock.runs[0].finished_at=new Date(semanticNow-11000).toISOString();
+ assert.equal(read(changedClock),null,"completion before run start");
+ const mismatched=structuredClone(terminal);
+ mismatched.runs[0].finished_at=mismatched.tasks[0].completed_at.replace(".000Z",".000001+00:00");
+ assert.equal(read(mismatched),null,"same millisecond but different transaction instant");
+ assert.equal(read({...terminal,observed_at:active.observed_at}),null,"readback clock before terminal clock");
 });
