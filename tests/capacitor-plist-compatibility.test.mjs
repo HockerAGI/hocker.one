@@ -17,7 +17,7 @@ test("Capacitor, native-run, and simple-plist resolve patched plist without CLI 
   assert.deepEqual(simplePlist.parse(plist.build(valid)),valid);
   assert.deepEqual(plist.parse(simplePlist.stringify(valid)),valid);
   assert.deepEqual(plist.parseBinary(plist.buildBinary(valid)),valid);
-  for(const [bin,version] of [["@capacitor/cli/bin/capacitor","8.7.1"],["native-run/bin/native-run","2.0.3"]]){
+  for(const [bin,version] of [["@capacitor/cli/bin/capacitor","8.7.2"],["native-run/bin/native-run","2.1.0"]]){
     const result=spawnSync(process.execPath,[cli.resolve(bin),"--version"],{encoding:"utf8",timeout:15000});
     assert.equal(result.status,0);
     assert.equal(result.stdout.trim(),version);

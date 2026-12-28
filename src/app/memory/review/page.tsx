@@ -7,6 +7,7 @@ import SpecialistResearchIntakeButton from "@/components/SpecialistResearchIntak
 import { requirePrivateSession } from "@/lib/require-private-session";
 import { isReservedSreRenewalProposal } from "@/lib/syntia-specialist-evidence";
 import { readSyntiaReviewPilot, readSyntiaSecondReviewPilot, readSreRenewalReview } from "@/lib/syntia-review-pilot";
+import { VERTX_REVIEW_PREPARATION } from "@/lib/syntia-review-pilot-contract";
 import { readSpecialistResearchStatus } from "@/lib/syntia-specialist-research";
 import { createAdminSupabase } from "@/lib/supabase-admin";
 import { getSyntiaMemoryReviewGatePublicContext } from "@/lib/syntia-memory-review-gate";
@@ -168,7 +169,7 @@ export default async function MemoryReviewPage() {
               </div> : <p className="mt-2 text-sm text-amber-200">{secondTrial.can_start?"Disponible para una sola confirmación.":secondTrial.status==="failed"?"Prueba fallida; no se repetirá.":secondTrial.status==="proposal_not_eligible"?"La fuente ya no es elegible para esta prueba.":secondTrial.status==="disabled"?"Prueba deshabilitada.":"No hay una ejecución completa confirmada."}</p>}
             </div>
             <div className="mt-4 rounded-xl border border-white/10 p-3">
-              <h3 className="font-semibold text-white">Revisión independiente · propuesta renovada</h3>
+              <h3 className="font-semibold text-white">Contraste técnico · propuesta renovada</h3>
               {renewalReview.status==="verified_renewal_review" ? <div className="mt-2 space-y-2 text-sm text-slate-300">
                 <p className="text-emerald-200">Ejecución y evidencias verificadas; esto no garantiza la exactitud del contenido.</p>
                 <details className="rounded-lg border border-white/10 p-3">
@@ -202,6 +203,13 @@ export default async function MemoryReviewPage() {
                 {!renewalReview.current_for_review?<p className="text-amber-200">Evidencia histórica; no autoriza decisiones posteriores.</p>:null}
               </div> : <p className="mt-2 text-sm text-amber-200">{renewalReview.can_start?"Disponible para una sola confirmación.":renewalReview.status==="failed"?"Revisión fallida; no se repetirá.":renewalReview.status==="proposal_not_eligible"?"La propuesta no es elegible para esta revisión.":renewalReview.status==="disabled"?"Revisión deshabilitada.":"No hay una revisión completa confirmada."}</p>}
             </div>
+            {VERTX_REVIEW_PREPARATION.status==="signature_verifier_prepared" && !VERTX_REVIEW_PREPARATION.identity_provisioned ? (
+              <div className="mt-4 rounded-xl border border-white/10 p-3">
+                <h3 className="font-semibold text-white">VERTX · revisión independiente</h3>
+                <p className="mt-2 text-sm text-slate-300">Se preparó la comprobación de firmas para validar la identidad y las evidencias exactas. Aún no hay una identidad revisora habilitada ni una revisión formal registrada.</p>
+                <p className="mt-2 text-sm text-amber-200">La aprobación y publicación siguen bloqueadas. Falta el registro de uso único de la firma y la decisión del propietario.</p>
+              </div>
+            ):null}
             <div className="mt-4"><SpecialistResearchIntakeButton secondReady={secondTrial.can_start} renewalReady={research.ok&&research.sre_renewal_ready} renewalReviewReady={renewalReview.can_start} /></div>
           </div>
         </section>

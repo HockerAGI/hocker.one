@@ -255,3 +255,47 @@ test("rejects a mutated receipt, predecessor, scope metadata or later/conflictin
  mutate((e,x)=>x.memories.push({project_id:"hocker-one",learning_event_id:e.id}));
  mutate((e,x)=>x.memories.push({project_id:"hocker-one",learning_event_id:"unrelated",source_hash:e.source_hash}));
 });
+
+test("reserved SRE status cannot infer independent review, readiness or publication from generic receipts",()=>{
+ const fresh=reviewSuccessor;
+ const freshDigest=specialistProposalDigest(fresh,reviewNow);
+ const at=new Date(reviewNow-2000).toISOString(),ownerAt=new Date(reviewNow-1000).toISOString();
+ const genericSyntia={...syntia,learning_event_id:fresh.id,created_at:at,policy_notes:{...syntia.policy_notes,specialist_research_digest:freshDigest}};
+ const genericOwner={...owner,learning_event_id:fresh.id,created_at:ownerAt,policy_notes:{...owner.policy_notes,specialist_research_digest:freshDigest}};
+ const genericMirror={...memory,learning_event_id:fresh.id,source_hash:fresh.source_hash,canonical_memory_key:fresh.canonical_memory_key,
+  summary:fresh.learning_summary,target_agi_ids:fresh.applies_to_agi_ids,valid_from:fresh.valid_from,expires_at:fresh.expires_at,
+  memory_payload:{...memory.memory_payload,evidence:fresh.evidence}};
+ const snapshot=(data,now=reviewNow)=>buildSpecialistStatus(data,now);
+ const source=(data,now=reviewNow,agi="hostia")=>snapshot(data,now).specialists.find(x=>x.agi_id===agi).sources.find(x=>x.source_id==="sre-monitoring");
+ for(const agi of fresh.applies_to_agi_ids){
+   assert.equal(source(reviewRows,reviewNow,agi).state,"pending");
+   assert.equal(source(reviewRows,reviewNow,agi).ready_for_owner,false);
+   const expired=source(reviewRows,Date.parse(fresh.expires_at),agi);
+   assert.equal(expired.state,"stale");assert.equal(expired.ready_for_owner,false);
+ }
+ assert.ok(freshDigest);
+ assert.equal(hasSpecialistSyntiaApproval(fresh,[genericSyntia],reviewNow),false);
+ const suspicious=[
+  {...reviewRows,reviews:[genericSyntia]},
+  {...reviewRows,reviews:[{...genericOwner,decision:"noted"}]},
+  {...reviewRows,memories:[genericMirror]},
+  {...reviewRows,memories:[{...genericMirror,learning_event_id:"unrelated"}]},
+  {...reviewRows,memories:[{...genericMirror,learning_event_id:"unrelated",source_hash:"unrelated"}]},
+  {...reviewRows,events:[reviewPredecessor,{...fresh,reviewed_at:at}]},
+  {...reviewRows,events:[reviewPredecessor,{...fresh,reviewed_by:"syntia"}]},
+  {...reviewRows,events:[reviewPredecessor,{...fresh,status:"approved",reviewed_at:ownerAt}],reviews:[genericSyntia,genericOwner],memories:[genericMirror]},
+ ];
+ for(const data of suspicious)for(const agi of fresh.applies_to_agi_ids){
+   const status=source(data,reviewNow,agi);
+   assert.equal(status.state,"unverified");assert.equal(status.ready_for_owner,false);
+   assert.equal(snapshot(data,reviewNow).renewal_plan.sources.some(x=>x.source_id==="sre-monitoring"),false);
+ }
+ // Only the matching project contributes evidence. A genuine Owner stop does
+ // not make the source current and must not become a renewal candidate.
+ assert.equal(source({...reviewRows,reviews:[{...genericSyntia,project_id:"other"}],memories:[{...genericMirror,project_id:"other"}]}).state,"pending");
+ for(const status of ["rejected","blocked"]){
+   const stopped={...reviewRows,events:[reviewPredecessor,{...fresh,status,reviewed_at:ownerAt}],reviews:[{...genericOwner,decision:status}]};
+   assert.equal(source(stopped).state,"rejected");assert.equal(source(stopped).ready_for_owner,false);
+   assert.equal(snapshot(stopped).renewal_plan.sources.some(x=>x.source_id==="sre-monitoring"),false);
+ }
+});

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createPublicKey, verify as verifyCryptoSignature } from "node:crypto";
 import { parse, defaultTreeAdapter as tree, type DefaultTreeAdapterTypes as Html } from "parse5";
 import { buildCuratedProposals, specialistProposalDigest, verifySreRenewalReceipt, SPECIALIST_PROJECT } from "./syntia-specialist-evidence.ts";
 import { CF_FREE_MODEL } from "./cloudflare-zero-credit-policy.ts";
@@ -348,3 +348,190 @@ export function verifySreRenewalSemanticCorrection(rows:RenewalRows,task:Row,run
     approved:false as const,published:false as const,model_calls:0 as const,publication_authority:false as const,
   };
 }
+
+/**
+ * Dormant cryptographic identity contract for the reserved SRE review only
+ * (Owner choice recorded in #306). No route, signer, credential, enrollment,
+ * database operation, challenge issuance/consumption or authority is provided.
+ * The trust pin and expected challenge are trusted server context in a future
+ * integration, NOT request/model data. An isolated, authorized VERTX signer
+ * and atomic single-use challenge storage are prerequisites to activation.
+ */
+export type VertxReviewTrust={
+  public_key_spki:string; // canonical unpadded base64url Ed25519 SPKI DER
+  key_fingerprint:string; // SHA-256 of the exact SPKI DER bytes, lowercase hex
+  signer_revision:string; // separately trusted immutable deployment revision
+};
+export type VertxReviewChallenge={
+  challenge_id:string;
+  nonce:string;
+  issued_at:string;
+  expires_at:string;
+  reviewer_task_id:string;
+  reviewer_run_id:string;
+};
+export type VertxReviewDecision="supported_within_scope"|"needs_changes"|"rejected";
+
+const VERTX_TRUST_KEYS=["public_key_spki","key_fingerprint","signer_revision"];
+const VERTX_CHALLENGE_KEYS=["challenge_id","nonce","issued_at","expires_at","reviewer_task_id","reviewer_run_id"];
+const VERTX_MAX_CHALLENGE_MS=5*60_000;
+const ED25519_SPKI_PREFIX=Buffer.from("302a300506032b6570032100","hex");
+
+/** Strict JSON-like own data fields; reject extra, hidden and accessor fields.
+ * Normalize the supplied order without invoking an inbound toJSON or getter. */
+function strictVertxRecord(value:unknown,keys?:readonly string[]):Row|null{
+  if(value===null||typeof value!=="object"||Array.isArray(value)||
+    ![Object.prototype,null].includes(Object.getPrototypeOf(value)))return null;
+  const ownKeys=Reflect.ownKeys(value);
+  if(keys&&(ownKeys.length!==keys.length||keys.some(k=>!ownKeys.includes(k))))return null;
+  const fields=Object.getOwnPropertyDescriptors(value);
+  const entries:Array<[string,unknown]>=[];
+  for(const key of ownKeys){
+    if(typeof key!=="string")return null;
+    const field=fields[key];
+    if(!field||!field.enumerable||!Object.prototype.hasOwnProperty.call(field,"value"))return null;
+    entries.push([key,field.value]);
+  }
+  return Object.fromEntries(entries);
+}
+function vertxBase64url(value:unknown,size:number):Buffer|null{
+  if(typeof value!=="string"||value.length!==Math.ceil(size*8/6)||!/^[A-Za-z0-9_-]+$/.test(value))return null;
+  const decoded=Buffer.from(value,"base64url");
+  return decoded.length===size&&decoded.toString("base64url")===value?decoded:null;
+}
+function vertxUuid(value:unknown):value is string{
+  return typeof value==="string"&&UUID.test(value)&&value===value.toLowerCase()&&value!=="00000000-0000-0000-0000-000000000000";
+}
+function vertxIso(value:unknown):number{
+  if(typeof value!=="string"||!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value))return NaN;
+  const timestamp=Date.parse(value);
+  return Number.isFinite(timestamp)&&new Date(timestamp).toISOString()===value?timestamp:NaN;
+}
+function vertxDecision(value:unknown):value is VertxReviewDecision{
+  return value==="supported_within_scope"||value==="needs_changes"||value==="rejected";
+}
+
+/** This private builder keeps the parsed key and transcript from the SAME
+ * trusted pin, preventing divergent key interpretation during verification. */
+function prepareVertxReviewTranscript(rows:RenewalRows,task:Row,run:Row,trust:unknown,challenge:unknown,decision:unknown,now:number){
+  if(!Number.isSafeInteger(now)||now<0||!vertxDecision(decision))return null;
+  const pin=strictVertxRecord(trust,VERTX_TRUST_KEYS),expected=strictVertxRecord(challenge,VERTX_CHALLENGE_KEYS);
+  if(!pin||!expected||!hash(pin.key_fingerprint)||
+    typeof pin.signer_revision!=="string"||!(/^[a-f0-9]{40}$/.test(pin.signer_revision))||/^0+$/.test(pin.signer_revision))return null;
+  const spki=vertxBase64url(pin.public_key_spki,44);
+  if(!spki||!spki.subarray(0,12).equals(ED25519_SPKI_PREFIX)||
+    createHash("sha256").update(spki).digest("hex")!==pin.key_fingerprint)return null;
+  const publicKey=createPublicKey({key:spki,format:"der",type:"spki"});
+  if(publicKey.type!=="public"||publicKey.asymmetricKeyType!=="ed25519"||
+    !spki.equals(publicKey.export({format:"der",type:"spki"})))return null;
+
+  const correction=verifySreRenewalSemanticCorrection(rows,task,run,now);
+  const candidate=verifySreRenewalReceipt(rows,now);
+  if(!correction||!candidate||correction.proposal_id!==candidate.event.id||
+    correction.provenance.proposal_digest!==candidate.digest||correction.provenance.receipt_hash!==candidate.receipt_hash)return null;
+
+  const issued=vertxIso(expected.issued_at),expires=vertxIso(expected.expires_at),sourceExpires=at(candidate.event.expires_at);
+  if(!vertxUuid(expected.challenge_id)||!vertxUuid(expected.reviewer_task_id)||!vertxUuid(expected.reviewer_run_id)||
+    !hash(expected.nonce)||/^0+$/.test(String(expected.nonce))||!Number.isFinite(issued)||!Number.isFinite(expires)||!Number.isFinite(sourceExpires)||
+    !(at(correction.observed_at)<=issued&&issued<=now&&now<expires&&expires<=sourceExpires&&expires-issued<=VERTX_MAX_CHALLENGE_MS)||
+    new Set([expected.challenge_id,expected.reviewer_task_id,expected.reviewer_run_id,correction.task_id,correction.run_id,correction.proposal_id,candidate.predecessor_id]).size!==7)return null;
+
+  // Fixed v1 field order is the signing serialization. Recompute every
+  // evidence reference from the verified rows and original task/run, never
+  // from the supplied envelope. Hashes commit to correction/claims/passages
+  // without repeating the original model text or granting broad review scope.
+  const transcript={
+    version:"vertx-sre-independent-review-proof-v1",
+    algorithm:"Ed25519",
+    project_id:SPECIALIST_PROJECT,
+    issuer:"vertx",
+    subject:"vertx",
+    audience:"hocker-one",
+    purpose:"syntia-sre-independent-review",
+    key_fingerprint:String(pin.key_fingerprint),
+    signer_revision:pin.signer_revision,
+    challenge_id:expected.challenge_id,
+    nonce:String(expected.nonce),
+    issued_at:String(expected.issued_at),
+    expires_at:String(expected.expires_at),
+    reviewer_task_id:expected.reviewer_task_id,
+    reviewer_run_id:expected.reviewer_run_id,
+    proposal_id:correction.proposal_id,
+    proposal_digest:candidate.digest,
+    predecessor_id:candidate.predecessor_id,
+    predecessor_digest:candidate.predecessor_digest,
+    receipt_hash:candidate.receipt_hash,
+    syntia_task_id:correction.task_id,
+    syntia_run_id:correction.run_id,
+    input_sha256:reviewHash(task.input),
+    result_hash:correction.result_hash,
+    source_url:correction.source_url,
+    receipt_observed_at:candidate.observed_at,
+    source_observed_at:correction.observed_at,
+    source_expires_at:new Date(sourceExpires).toISOString(),
+    document_sha256:correction.provenance.document_sha256,
+    passages_sha256:reviewHash(correction.provenance.source_passages),
+    claims_sha256:reviewHash(correction.claims),
+    correction_sha256:reviewHash(correction),
+    correction_review_receipt_url:correction.provenance.review_receipt_url,
+    original_semantic_quality:correction.original_semantic_quality,
+    decision,
+    publication_authority:false,
+  } as const;
+  return {transcript,publicKey};
+}
+
+export type VertxReviewTranscript=NonNullable<ReturnType<typeof prepareVertxReviewTranscript>>["transcript"];
+export type VertxReviewEnvelope={transcript:VertxReviewTranscript;signature:string};
+
+/** Canonical unsigned bytes for a future isolated reviewer protocol are UTF-8
+ * JSON.stringify of the returned v1 transcript. This does NOT issue or persist
+ * a challenge, sign anything, establish a live identity, or execute a review. */
+export function buildVertxReviewTranscript(rows:RenewalRows,task:Row,run:Row,trust:unknown,challenge:unknown,decision:unknown,now=Date.now()):VertxReviewTranscript|null{
+  try{return prepareVertxReviewTranscript(rows,task,run,trust,challenge,decision,now)?.transcript??null;}
+  catch{return null;}
+}
+
+/** Verifies only the signature and exact current evidence for externally
+ * trusted context. It does NOT consume a nonce or prevent reuse. Rechecking
+ * the same valid proof within its time window is cryptographically valid but
+ * must NEVER authorize a durable review or publication; atomic single-use
+ * persistence and independent Owner decision remain separate future gates. */
+export function verifyVertxReviewSignature(rows:RenewalRows,task:Row,run:Row,trust:unknown,challenge:unknown,envelope:unknown,now=Date.now()){
+  try{
+    const proof=strictVertxRecord(envelope,["transcript","signature"]);
+    if(!proof)return null;
+    const signed=strictVertxRecord(proof.transcript);
+    const signature=vertxBase64url(proof.signature,64);
+    if(!signed||!signature)return null;
+    const prepared=prepareVertxReviewTranscript(rows,task,run,trust,challenge,signed.decision,now);
+    if(!prepared)return null;
+    const {transcript,publicKey}=prepared;
+    const fields=Object.entries(transcript);
+    if(Object.keys(signed).length!==fields.length||!fields.every(([k,v])=>Object.prototype.hasOwnProperty.call(signed,k)&&signed[k]===v))return null;
+    const bytes=Buffer.from(JSON.stringify(transcript),"utf8");
+    if(!verifyCryptoSignature(null,bytes,publicKey,signature))return null;
+    return {
+      status:"verified_vertx_review_signature" as const,identity_signature_verified:true as const,decision:transcript.decision,
+      transcript_sha256:createHash("sha256").update(bytes).digest("hex"),
+      key_fingerprint:transcript.key_fingerprint,challenge_id:transcript.challenge_id,
+      replay_protection:"not_persisted" as const,challenge_consumed:false as const,
+      formal_learning_review:false as const,owner_decision_required:true as const,
+      approved:false as const,published:false as const,publication_authority:false as const,
+    };
+  }catch{return null;}
+}
+
+
+// This release prepares only the verifier. No trusted pin, signer, challenge
+// registry or acceptance endpoint is provisioned by this contract.
+export const VERTX_REVIEW_PREPARATION=Object.freeze({
+  status:"signature_verifier_prepared",
+  identity_provisioned:false,
+  reviewer_activated:false,
+  replay_protection:"not_persisted",
+  formal_learning_review:false,
+  owner_decision_required:true,
+  approved:false,
+  published:false,
+} as const);

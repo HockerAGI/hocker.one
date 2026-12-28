@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { SRE_URL, SRE_PILOT_KEY, SRE_SECOND_PILOT_KEY, SRE_RENEWAL_REVIEW_KEY, renewalReviewInput, renewalReviewSource, verifyRenewalReviewSource, verifySreRenewalReviewRun, verifySreRenewalSemanticCorrection, verifyFirstPilotFailure, secondPilotHasTime, verifySreProposal, extractSreEvidence, fetchSreEvidence, SYNTIA_ADVISORY_INSTRUCTIONS, inspectSyntiaAssessment, parseSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus } from "../src/lib/syntia-review-pilot-contract.ts";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { SRE_URL, SRE_PILOT_KEY, SRE_SECOND_PILOT_KEY, SRE_RENEWAL_REVIEW_KEY, renewalReviewInput, renewalReviewSource, verifyRenewalReviewSource, verifySreRenewalReviewRun, verifySreRenewalSemanticCorrection, buildVertxReviewTranscript, verifyVertxReviewSignature, VERTX_REVIEW_PREPARATION, verifyFirstPilotFailure, secondPilotHasTime, verifySreProposal, extractSreEvidence, fetchSreEvidence, SYNTIA_ADVISORY_INSTRUCTIONS, inspectSyntiaAssessment, parseSyntiaAssessment, reviewHash, verifySyntiaPilotRun, pilotUncertainStatus } from "../src/lib/syntia-review-pilot-contract.ts";
 import { buildCuratedProposals, buildSreRenewalDraft, verifySreRenewalReceipt } from "../src/lib/syntia-specialist-evidence.ts";
 const now=Date.parse("2026-12-21T18:40:00Z");
 const proposal=buildCuratedProposals(now).find(x=>x.source_url===SRE_URL);
@@ -375,4 +375,100 @@ test("semantic correction fails closed for stale evidence, tampering, or implici
  tampered.events[1].evidence.specialist_research.renewal.scope="changed";
  assert.equal(verifySreRenewalSemanticCorrection(tampered,task,run,semanticNow),null);
  assert.equal(verifySreRenewalSemanticCorrection({...rows,reviews:[{project_id:"hocker-one",learning_event_id:renewed.id}]},task,run,semanticNow),null);
+});
+
+/** Ephemeral test-only Ed25519 keys; never use or provision a real identity here. */
+function vertxProofFixture(){
+ const {rows,task,run,renewed}=semanticFixture();
+ const {publicKey,privateKey}=generateKeyPairSync("ed25519");
+ const der=publicKey.export({type:"spki",format:"der"});
+ const trust={public_key_spki:der.toString("base64url"),key_fingerprint:createHash("sha256").update(der).digest("hex"),signer_revision:"a".repeat(40)};
+ const challenge={challenge_id:"b2f82263-a111-4ece-80d8-23de37b59222",nonce:"b".repeat(64),
+   issued_at:new Date(semanticNow-60_000).toISOString(),expires_at:new Date(semanticNow+60_000).toISOString(),
+   reviewer_task_id:"ab96992f-edd2-4b78-9360-3d03a9d9cf7b",reviewer_run_id:"09deb4cd-94db-4dce-9465-ae3615a4346a"};
+ const transcript=buildVertxReviewTranscript(rows,task,run,trust,challenge,"supported_within_scope",semanticNow);
+ assert.ok(transcript);
+ const signed=value=>({transcript:value,signature:sign(null,Buffer.from(JSON.stringify(value),"utf8"),privateKey).toString("base64url")});
+ return {rows,task,run,renewed,trust,challenge,transcript,signed,envelope:signed(transcript)};
+}
+
+test("VERTX proof verifies only the exact corrected evidence and trusted identity, never approval or replay consumption",()=>{
+ const {rows,task,run,trust,challenge,transcript,envelope,signed}=vertxProofFixture();
+ const before=structuredClone({rows,task,run,trust,challenge,envelope});
+ const proof=verifyVertxReviewSignature(rows,task,run,trust,challenge,envelope,semanticNow);
+ assert.ok(proof);
+ assert.equal(proof.status,"verified_vertx_review_signature");
+ assert.equal(proof.identity_signature_verified,true);
+ assert.equal(proof.decision,"supported_within_scope");
+ assert.equal(proof.key_fingerprint,trust.key_fingerprint);
+ assert.equal(proof.challenge_id,challenge.challenge_id);
+ assert.match(proof.transcript_sha256,/^[a-f0-9]{64}$/);
+ assert.equal(proof.challenge_consumed,false);
+ assert.equal(proof.replay_protection,"not_persisted");
+ assert.equal(proof.formal_learning_review,false);
+ assert.equal(proof.owner_decision_required,true);
+ assert.equal(proof.approved,false);
+ assert.equal(proof.published,false);
+ assert.equal(proof.publication_authority,false);
+ assert.deepEqual(verifyVertxReviewSignature(rows,task,run,trust,challenge,envelope,semanticNow),proof);
+ assert.deepEqual({rows,task,run,trust,challenge,envelope},before);
+ for(const decision of ["needs_changes","rejected"]){
+   const alternate=buildVertxReviewTranscript(rows,task,run,trust,challenge,decision,semanticNow);
+   assert.equal(verifyVertxReviewSignature(rows,task,run,trust,challenge,signed(alternate),semanticNow)?.decision,decision);
+ }
+ assert.equal(buildVertxReviewTranscript(rows,task,run,trust,challenge,"approved",semanticNow),null);
+ assert.equal(transcript.project_id,"hocker-one");
+ assert.equal(transcript.issuer,"vertx");
+ assert.equal(transcript.subject,"vertx");
+ assert.equal(transcript.audience,"hocker-one");
+});
+
+test("VERTX proof rejects an untrusted key, malformed encoding, and every altered signed binding",()=>{
+ const {rows,task,run,trust,challenge,transcript,envelope,signed}=vertxProofFixture();
+ const verify=(candidate= envelope,t=trust,c=challenge)=>verifyVertxReviewSignature(rows,task,run,t,c,candidate,semanticNow);
+ const {publicKey,privateKey}=generateKeyPairSync("ed25519");
+ const wrongDer=publicKey.export({type:"spki",format:"der"});
+ const wrongTrust={...trust,public_key_spki:wrongDer.toString("base64url"),key_fingerprint:createHash("sha256").update(wrongDer).digest("hex")};
+ assert.equal(verify(envelope,wrongTrust),null);
+ assert.equal(verify({...envelope,signature:sign(null,Buffer.from(JSON.stringify(transcript)),privateKey).toString("base64url")}),null);
+ for(const invalid of ["",envelope.signature+"=",envelope.signature.slice(1),"*".repeat(86),Buffer.alloc(64).toString("base64url")]){
+   assert.equal(verify({...envelope,signature:invalid}),null);
+ }
+ assert.equal(verify(envelope,{...trust,public_key_spki:trust.public_key_spki+"="}),null);
+ assert.equal(verify(envelope,{...trust,key_fingerprint:"f".repeat(64)}),null);
+ assert.equal(verify(envelope,{...trust,signer_revision:"c".repeat(40)}),null);
+ for(const [field,value] of Object.entries(transcript)){
+   if(field==="decision")continue;
+   const altered={...transcript,[field]:typeof value==="string"?value+"-changed":null};
+   assert.equal(verify(signed(altered)),null,field);
+ }
+ assert.equal(verify(signed({...transcript,approved:true})),null);
+ assert.equal(verify({...envelope,extra:true}),null);
+ assert.equal(verify(envelope,{...trust,algorithm:"none"}),null);
+});
+
+test("VERTX proof fails closed for expired or mismatched challenges, evidence alteration and missing trust",()=>{
+ const {rows,task,run,renewed,trust,challenge,envelope}=vertxProofFixture();
+ const verify=(r=rows,t=task,u=run,k=trust,c=challenge,now=semanticNow)=>verifyVertxReviewSignature(r,t,u,k,c,envelope,now);
+ assert.equal(verify(rows,task,run,null),null);
+ assert.equal(verify(rows,task,run,trust,null),null);
+ assert.equal(verify(rows,task,run,trust,challenge,Date.parse(challenge.issued_at)-1),null);
+ assert.equal(verify(rows,task,run,trust,challenge,Date.parse(challenge.expires_at)),null);
+ assert.equal(verify(rows,task,run,trust,challenge,Date.parse(renewed.expires_at)),null);
+ for(const changed of [{nonce:"c".repeat(64)},{challenge_id:"2d55fd60-3306-405d-b0f4-ccbf225ac587"},{reviewer_task_id:task.id},{reviewer_run_id:run.id},
+   {issued_at:new Date(semanticNow+1000).toISOString()},{expires_at:new Date(semanticNow+360_000).toISOString()},{extra:true}]){
+   assert.equal(verify(rows,task,run,trust,{...challenge,...changed}),null);
+ }
+ assert.equal(verify({...rows,reviews:[{project_id:"hocker-one",learning_event_id:renewed.id}]}),null);
+ assert.equal(verify(rows,{...task,result_hash:"c".repeat(64)}),null);
+ assert.equal(verify(rows,task,{...run,agi_id:"vertx"}),null);
+ const altered=structuredClone(rows);
+ altered.events[1].evidence.specialist_research.renewal.scope="other";
+ assert.equal(verify(altered),null);
+});
+
+test("VERTX proof preparation status does not claim a live or authorized reviewer",()=>{
+ assert.deepEqual(VERTX_REVIEW_PREPARATION,{status:"signature_verifier_prepared",identity_provisioned:false,reviewer_activated:false,
+  replay_protection:"not_persisted",formal_learning_review:false,owner_decision_required:true,approved:false,published:false});
+ assert.ok(Object.isFrozen(VERTX_REVIEW_PREPARATION));
 });

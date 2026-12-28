@@ -231,6 +231,9 @@ try {
   assert.equal(sourceStatus.specialist_renewal_review.approved,false);
   assert.equal(sourceStatus.specialist_renewal_review.published,false);
   assert.equal(sourceStatus.specialist_renewal_review.semantic_correction??null,null,"no correction without verified original execution");
+  assert.deepEqual(sourceStatus.specialist_vertx_preparation,{status:"signature_verifier_prepared",identity_provisioned:false,
+    reviewer_activated:false,replay_protection:"not_persisted",formal_learning_review:false,owner_decision_required:true,approved:false,published:false});
+
   assert.equal(sourceStatus.specialist_research.specialists.length,16);
   assert.equal(sourceStatus.specialist_research.counts.pending,1);
   assert.equal(sourceStatus.specialist_research.counts.current,0);
@@ -497,6 +500,12 @@ try {
   console.log("PASS semantic correction has no execution action and cannot authorize approval or publication");
   // Shared keys and authenticated Owner notes are not independent review.
   const beforeRenewal=checked(await admin.from("agi_learning_events").select("*").eq("id",renewalFixtureId).single(),"reserved successor before denied decisions");
+  const unsignedVertx=await fetch("http://127.0.0.1:3000/api/agi/runtime/memory/review",{method:"POST",headers:{"content-type":"application/json",Cookie:owner.cookie()},
+    body:JSON.stringify({project_id:"hocker-one",action:"submit_vertx_review",confirm:true,proof:{signature:"forged",approved:true}}),redirect:"manual",signal:AbortSignal.timeout(90000)});
+  assert.equal(unsignedVertx.status,400);
+  assert.equal((await unsignedVertx.json()).reason,"unsupported_memory_review_action");
+  console.log("PASS VERTX verification preparation exposes no acceptance action even with authenticated Owner");
+
   for(const id of [renewalFixtureId,reservedId]){
     for(const decision of ["noted","rejected","blocked","needs_changes"]){
       const denied=await fetch("http://127.0.0.1:3000/api/agi/learning/review",{method:"POST",headers:{"content-type":"application/json","x-hocker-internal-key":fixtureInternalToken},body:JSON.stringify({...forgedCorrectionDecision,learning_event_id:id,decision,publish_to_memory:false}),redirect:"manual",signal:AbortSignal.timeout(90000)});
