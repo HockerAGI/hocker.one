@@ -9,7 +9,7 @@ Status: **ACTIVE INDEX**
 | Purpose | Current source | Rule |
 | --- | --- | --- |
 | Current NOVA Developer E2E continuity | [GitHub issue #306](https://github.com/HockerAGI/hocker.one/issues/306) | Active mutable evidence for Hocker One, NOVA and the scoped repos; re-query exact PR HEAD, CI and Production. |
-| Current cross-provider reconciliation and branch cleanup | `LAST_KNOWN_STATE.md` + [issue #306](https://github.com/HockerAGI/hocker.one/issues/306) | December 28 UTC / December 27 Tijuana: #543 bounded source-grounded correction deployed; original #540 error retained, no approval/publication. Re-query relevant mutable facts. |
+| Current cross-provider reconciliation and branch cleanup | `LAST_KNOWN_STATE.md` + [issue #306](https://github.com/HockerAGI/hocker.one/issues/306) | December 28 UTC / December 27 Tijuana: #545 reserved independent-review boundary deployed; #543 correction and #540 original evidence retained, no approval/publication. Re-query relevant mutable facts. |
 | Historical December 1 reconciliation | `LIVE_RECONCILIATION_2026-12-01.md` | Prior audit and branch-cleanup evidence, not current state. |
 | Historical September handoff | `HANDOFF_2026-09-05-R2.md` | Archival baseline, **not** present-day production or engineering readiness. |
 | Emergency recovery card | `LAST_KNOWN_STATE.md` | Compact pointers only; re-query mutable facts before action. |
@@ -49,6 +49,8 @@ Prior verified deployment milestone (historical, Owner instruction completed): [
 
 Prior verified operational milestone: [actual #540 Owner execution, evidence integrity and semantic discrepancy](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8132989756). Completed 1/1, not semantic quality pass; source explicitly contains the metrics the advisory claimed absent. See the recovery card for the semantic-correction gate and next action; prior execution must not be repeated. See active recovery card and receipt. No new continuity file.
 
-Latest verified milestone: [#543 bounded correction of the exact renewed Google SRE advisory](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8135834167), deployed and verified; no re-execution or publication. The active recovery card contains detailed evidence and next step (distinct genuine reviewer authority). Preserve earlier source and execution receipts without repetition.
+Prior verified milestone: [#543 bounded correction of the exact renewed Google SRE advisory](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8135834167), deployed and verified; no re-execution or publication. The active recovery card contains detailed evidence and next step (distinct genuine reviewer authority). Preserve earlier source and execution receipts without repetition.
+
+Latest verified milestone: [#545 reserved review authority protection](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8136481855), deployed and verified. Only explicit authenticated Owner stop remains available for reserved proposal; generic shared keys cannot create decisions. Owner selected VERTX as the separate reviewer model to prepare; identity and execution authority not provisioned or activated; no knowledge publication. See active recovery card for next action and precise evidence.
 
 Older handoffs and closure snapshots remain historical evidence.

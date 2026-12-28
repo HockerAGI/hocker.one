@@ -631,3 +631,7 @@ Verified one completed #540 production task/run and bound evidence for the renew
 ## 2026-12-27 17:42 Tijuana — #543 bounded semantic correction integrated
 
 Exact #543 release verified in main and production; eight source-bound claims correct the consumed #540 advisory without rewriting or re-executing it. No approval/publication or general semantic certification. 677/677 tests, all applicable checks passed; detailed evidence and current next step live in [the recovery card](../operations/LAST_KNOWN_STATE.md), with [exact receipt](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8135834167). Existing history preserved; no new files.
+
+## 2026-12-27 18:15 Tijuana — #545 reserved independent-review boundary integrated
+
+[Verified release receipt](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8136481855). Exact merged code and production verified, 678/678 tests and applicable security/protected checks passed. Generic shared-key actors cannot alter reserved renewal review; genuine authenticated Owner stop is distinct and does not grant independent review, approval or publication. One Owner membership and no other member; separate authority still inactive; Owner subsequently selected preparation of VERTX with its own verified identity and separate final Owner decision. Original successor and evidence intact, no repeat, no new data or authority. See [current recovery card](../operations/LAST_KNOWN_STATE.md) for exact details and next steps. Four existing continuity documents complemented after success; no new files.
