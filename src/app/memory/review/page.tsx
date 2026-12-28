@@ -5,7 +5,7 @@ import MemoryReviewDecisionButtons from "@/components/MemoryReviewDecisionButton
 import PageShell from "@/components/PageShell";
 import SpecialistResearchIntakeButton from "@/components/SpecialistResearchIntakeButton";
 import { requirePrivateSession } from "@/lib/require-private-session";
-import { SRE_RENEWAL_PROPOSAL_ID } from "@/lib/syntia-specialist-evidence";
+import { isReservedSreRenewalProposal } from "@/lib/syntia-specialist-evidence";
 import { readSyntiaReviewPilot, readSyntiaSecondReviewPilot, readSreRenewalReview } from "@/lib/syntia-review-pilot";
 import { readSpecialistResearchStatus } from "@/lib/syntia-specialist-research";
 import { createAdminSupabase } from "@/lib/supabase-admin";
@@ -32,6 +32,8 @@ type LearningRow = {
   risk_level: string | null;
   requires_owner_approval: boolean | null;
   canonical_memory_key: string | null;
+  submitted_by: string | null;
+  evidence: unknown;
   created_at: string;
 };
 
@@ -59,7 +61,7 @@ async function loadQueue(): Promise<LearningRow[]> {
 
   const { data, error } = await sb
     .from("agi_learning_events")
-    .select("id,project_id,source_agi_id,source_agi_name,learning_title,learning_summary,status,update_type,source_type,risk_level,requires_owner_approval,canonical_memory_key,created_at")
+    .select("id,project_id,source_agi_id,source_agi_name,learning_title,learning_summary,status,update_type,source_type,risk_level,requires_owner_approval,canonical_memory_key,created_at,submitted_by,evidence")
     .eq("project_id", "hocker-one")
     .in("status", ["pending_review", "approved", "rejected", "blocked"])
     .order("created_at", { ascending: false })
@@ -196,7 +198,7 @@ export default async function MemoryReviewPage() {
                     <p><a href={renewalReview.semantic_correction.source_url} target="_blank" rel="noreferrer" className="text-sky-200 underline">Fuente oficial</a> · <a href={renewalReview.semantic_correction.provenance.review_receipt_url} target="_blank" rel="noreferrer" className="text-sky-200 underline">Registro del contraste</a></p>
                   </div>
                 ) : <p className="text-amber-200">No se confirmó una corrección de contenido para esta evidencia. No permite tomar una decisión de publicación.</p>}
-                <p className="text-amber-200">Este contraste no es una aprobación, publicación ni aprendizaje registrado. La aprobación y publicación siguen bloqueadas.</p>
+                <p className="text-amber-200">Este contraste no es una aprobación, publicación ni aprendizaje registrado. La identidad revisora independiente todavía no está habilitada.</p>
                 {!renewalReview.current_for_review?<p className="text-amber-200">Evidencia histórica; no autoriza decisiones posteriores.</p>:null}
               </div> : <p className="mt-2 text-sm text-amber-200">{renewalReview.can_start?"Disponible para una sola confirmación.":renewalReview.status==="failed"?"Revisión fallida; no se repetirá.":renewalReview.status==="proposal_not_eligible"?"La propuesta no es elegible para esta revisión.":renewalReview.status==="disabled"?"Revisión deshabilitada.":"No hay una revisión completa confirmada."}</p>}
             </div>
@@ -235,9 +237,8 @@ export default async function MemoryReviewPage() {
           <div className="divide-y divide-white/5">
             {rows.map((row) => {
               const isPending = row.status === "pending_review";
-              // This slice cannot approve or publish the reserved successor, even after its review.
-              const isSreRenewal = row.id === SRE_RENEWAL_PROPOSAL_ID ||
-                row.canonical_memory_key?.startsWith("specialist.research.sre-monitoring.renewal.") === true;
+              // The same server-side reservation predicate covers every receipt marker.
+              const isSreRenewal = isReservedSreRenewalProposal(row);
 
               return (
                 <article key={row.id} className="p-5">
@@ -281,7 +282,7 @@ export default async function MemoryReviewPage() {
                         disabled={!isPending}
                         approvalDisabled={isSreRenewal}
                       />
-                      {isPending&&isSreRenewal?<p className="mt-2 text-sm text-amber-200">La aprobación y publicación de esta renovación siguen bloqueadas.</p>:null}
+                      {isPending&&isSreRenewal?<p className="mt-2 text-sm text-amber-200">Falta una revisión independiente autorizada. La aprobación y publicación siguen bloqueadas. Solo el propietario autenticado puede detener esta propuesta.</p>:null}
                       {!isPending ? (
                         <p className="mt-2 text-[10px] font-bold uppercase tracking-widest text-slate-600">
                           Esta propuesta ya fue procesada.

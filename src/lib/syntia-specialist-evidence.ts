@@ -210,6 +210,18 @@ export function isReservedSreRenewalInput(input:Row){
       Object.prototype.hasOwnProperty.call(asRow(asRow(input.evidence).specialist_research),"renewal");
   }catch{return true;}
 }
+export function isReservedSreRenewalProposal(row:Row){
+  return row.id===SRE_RENEWAL_PROPOSAL_ID||isReservedSreRenewalInput(row);
+}
+
+// Generic keys cannot prove a separate reviewer identity. An authenticated
+// Owner may stop the proposal, but cannot record independent review or publish.
+export function reservedSreReviewDenial(row:Row,actor:string,decision:string,publish:boolean){
+  if(!isReservedSreRenewalProposal(row))return null;
+  if(decision==="approved"||publish)return "renewal_review_not_publication_authority";
+  if(actor==="session_owner"&&(decision==="rejected"||decision==="blocked"))return null;
+  return "renewal_independent_reviewer_required";
+}
 const SRE_REVIEWED_DOCUMENT="59b5a725916658fd26a0e7feff813f4854be46e878e0bf19ec7f040a71314143";
 const SRE_REVIEWED_PASSAGES=[
   {id:"dependencies",sha256:"d77697bd38342c38e0b99be9b86569fce5dd61c368288b1847ae5fd5b5c84be1"},
