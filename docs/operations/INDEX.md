@@ -51,6 +51,6 @@ Prior verified operational milestone: [actual #540 Owner execution, evidence int
 
 Prior verified milestone: [#543 bounded correction of the exact renewed Google SRE advisory](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8135834167), deployed and verified; no re-execution or publication. The active recovery card contains detailed evidence and next step (distinct genuine reviewer authority). Preserve earlier source and execution receipts without repetition.
 
-Latest verified milestone: [#545 reserved review authority protection](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8136481855), deployed and verified. Only explicit authenticated Owner stop remains available for reserved proposal; generic shared keys cannot create decisions. Independent identity still needs explicit scoped authorization; no knowledge publication. See active recovery card for next action and precise evidence.
+Latest verified milestone: [#545 reserved review authority protection](https://github.com/HockerAGI/hocker.one/issues/306#issuecomment-8136481855), deployed and verified. Only explicit authenticated Owner stop remains available for reserved proposal; generic shared keys cannot create decisions. Owner selected VERTX as the separate reviewer model to prepare; identity and execution authority not provisioned or activated; no knowledge publication. See active recovery card for next action and precise evidence.
 
 Older handoffs and closure snapshots remain historical evidence.
