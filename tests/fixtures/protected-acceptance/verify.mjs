@@ -61,13 +61,16 @@ const sql = [
   "revoke all on public.agi_action_queue from public, anon, authenticated;",
   "grant select, insert on public.agi_action_queue to service_role;",
   "create policy fixture_queue_deny on public.agi_action_queue for all to public using (false) with check (false);",
-  // Minimal read-only research evidence fixture; no production data or schema migration.
+  // Minimal research evidence and explicit Owner stop fixture; no production data or schema migration.
   "create table public.agi_learning_events (id uuid primary key, project_id text, source_agi_id text, source_agi_name text, source_module text, learning_title text, learning_summary text, learning_category text, evidence jsonb, suggested_targets text[], applies_to_agi_ids text[], risk_level text, status text, update_type text, source_type text, source_name text, source_url text, source_platform text, source_hash text, semantic_hash text, canonical_memory_key text, client_id text, brand_id text, campaign_id text, content_id text, profile_id text, confidence_score integer, freshness_score integer, valid_from timestamptz, expires_at timestamptz, prevents_error boolean, error_pattern text, recommended_action text, requires_owner_approval boolean, retention_tier text, action_scope text, submitted_by text, times_seen integer default 1, created_at timestamptz default now(), updated_at timestamptz default now(), reviewed_at timestamptz, reviewed_by text, contains_sensitive_data boolean, sensitive_data_note text, applies_to_modules text[], official_source boolean);",
-  "create table public.agi_learning_reviews (id uuid primary key,project_id text,learning_event_id uuid,reviewer_agi_id text,reviewer_role text,decision text,created_at timestamptz,policy_notes jsonb);",
+  "create table public.agi_learning_reviews (id uuid primary key default gen_random_uuid(),project_id text,learning_event_id uuid,reviewer_agi_id text,reviewer_agi_name text,reviewer_role text,decision text,reason text,risk_level text,created_at timestamptz default now(),policy_notes jsonb);",
   "create table public.agi_memory_mirror (id uuid primary key,project_id text,learning_event_id uuid,source_url text,source_hash text,summary text,target_agi_ids text[],active boolean,safety_status text,approved_by_nova boolean,approved_by_syntia boolean,valid_from timestamptz,expires_at timestamptz,memory_payload jsonb,canonical_memory_key text);",
   "alter table public.agi_learning_events enable row level security; alter table public.agi_learning_reviews enable row level security; alter table public.agi_memory_mirror enable row level security;",
   "revoke all on public.agi_learning_events, public.agi_learning_reviews, public.agi_memory_mirror from public, anon, authenticated;",
   "grant select, insert on public.agi_learning_events, public.agi_learning_reviews, public.agi_memory_mirror to service_role;",
+  "grant update on public.agi_learning_events to service_role;",
+  "create table public.events (id uuid primary key default gen_random_uuid(), project_id text not null, level text not null default 'info', type text not null, message text not null, data jsonb not null default '{}'::jsonb, created_at timestamptz not null default now());",
+  "alter table public.events enable row level security; revoke all on public.events from public, anon, authenticated; grant select, insert on public.events to service_role;",
   "create table public.agi_tasks (id uuid primary key,project_id text,agi_id text,status text,idempotency_key text,attempt_count integer,max_attempts integer,input jsonb,output jsonb,result_hash text,error text,evidence jsonb,created_by uuid);",
   "alter table public.agi_tasks enable row level security;",
   "revoke all on public.agi_tasks from public, anon, authenticated;",
@@ -512,14 +515,18 @@ try {
   // Preserve a genuine Owner's explicit stop, on the separate disposable
   // reservation-marker fixture only. Never treat it as reviewer approval.
   const ownerStop=await fetch("http://127.0.0.1:3000/api/agi/runtime/memory/review",{method:"POST",headers:{"content-type":"application/json",Cookie:owner.cookie()},body:JSON.stringify({...forgedCorrectionDecision,learning_event_id:reservedId,action:"decision",decision:"blocked",publish_to_memory:false}),redirect:"manual",signal:AbortSignal.timeout(90000)});
-  assert.equal(ownerStop.status,200);
   const stopBody=await ownerStop.json();
+  assert.equal(ownerStop.status,200,"Disposable Owner stop response: "+JSON.stringify(stopBody));
   assert.equal(stopBody.published,false);assert.equal(stopBody.reviewer_role,"owner");
   const stop=checked(await admin.from("agi_learning_reviews").select("decision,reviewer_role,policy_notes").eq("learning_event_id",reservedId).single(),"disposable authenticated Owner stop");
   assert.equal(stop.decision,"blocked");assert.equal(stop.reviewer_role,"owner");
   assert.equal(stop.policy_notes.reserved_renewal_owner_stop,true);
   assert.equal(stop.policy_notes.independent_review,false);
   assert.equal(stop.policy_notes.semantic_correction,undefined);
+  const stoppedEvent=checked(await admin.from("agi_learning_events").select("status,reviewed_by,reviewed_at").eq("id",reservedId).single(),"Owner stop persisted");
+  assert.equal(stoppedEvent.status,"blocked");assert.equal(stoppedEvent.reviewed_by,"nova");assert.ok(stoppedEvent.reviewed_at);
+  const stopAudit=checked(await admin.from("events").select("data").eq("type","memory_review_gate.decision").eq("data->>learning_event_id",reservedId).single(),"Owner stop audit persisted");
+  assert.equal(stopAudit.data.gate_actor,"session_owner");assert.equal(stopAudit.data.published,false);
   assert.equal(checked(await admin.from("agi_memory_mirror").select("id"),"Owner stop no mirror").length,0);
   console.log("PASS authenticated Owner can stop without granting reviewer authority or persisting claimed proof");
   console.log("ACCEPTANCE_SCOPE=local_actual_auth_postgrest_http_reads_and_authenticated_mobile_ui_with_fixture_schema; PRODUCTION=not_tested");
