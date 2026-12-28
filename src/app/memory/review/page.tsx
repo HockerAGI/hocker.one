@@ -184,7 +184,7 @@ export default async function MemoryReviewPage() {
                     <p className="font-semibold text-white">Afirmaciones respaldadas por los pasajes</p>
                     <ul className="space-y-2 pl-4 list-disc">
                       {renewalReview.semantic_correction.claims.map(claim=>(
-                        <li key={claim.id}>{claim.finding_es}<span className="block text-xs text-slate-400">Pasaje: {claim.passage_id==="dependencies"?"Dependencias":claim.passage_id==="resources"?"Saturación y recursos":claim.passage_id}</span></li>
+                        <li key={claim.id}>{claim.finding_es}<span className="block text-xs text-slate-400">Pasaje: {claim.passage_id==="dependencies"?"Dependencias":"Saturación y recursos"}</span></li>
                       ))}
                     </ul>
                     <p className="font-semibold text-white">Límites de este contraste</p>
