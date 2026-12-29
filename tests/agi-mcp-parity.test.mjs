@@ -90,6 +90,9 @@ test("specialist dispatch cannot trust model counters or exceed the server turn 
   };
   globalThis.__delegationBudgetTestMocks = mocks;
   const hook = registerHooks({ resolve(spec, context, next) {
+    if (spec === "@/lib/hocker-agi-operational" || spec === "@/lib/hocker-agi-canon") {
+      return { url: new URL("../src/lib/" + spec.split("/").at(-1) + ".ts", import.meta.url).href, shortCircuit: true };
+    }
     if (!mocks[spec]) return next(spec, context);
     const code = Object.keys(mocks[spec]).map(k =>
       "export const " + k + "=globalThis.__delegationBudgetTestMocks[" + JSON.stringify(spec) + "][" + JSON.stringify(k) + "];"
@@ -118,6 +121,10 @@ test("specialist dispatch cannot trust model counters or exceed the server turn 
     const result = await runtime.executeAgiMcpToolCalls([call("mismatch")], { ...scoped, ...mismatch });
     assert.equal(result[0].executed, false);
   }
+  for (const invalid of [null, "", " ", ["hostia"], { id: "hostia" }, "host!ia", "constructor", "unknown", "shadows", "shadows_ia"]) {
+    const denied = await runtime.executeAgiMcpToolCalls([call("invalid-identity", { agi_id: invalid })], scoped);
+    assert.equal(denied[0].executed, false);
+  }
   assert.equal(writes.length, 0); assert.equal(readinessChecks, 0);
   const first = await runtime.executeAgiMcpToolCalls(Array.from({length: 5}, (_, i) => call(i, i === 0 ? { subject: "uncertain" } : {})), scoped);
   assert.equal(first.filter(r => r.executed).length, 4);
@@ -130,4 +137,12 @@ test("specialist dispatch cannot trust model counters or exceed the server turn 
   assert.ok(writes.every(r => r.delegation_depth === 1 && r.parent_run_id === parent));
   assert.ok(writes.every(r => r.context.delegation_depth === 1 && r.context.delegation_fanout === r.delegation_fanout));
   assert.ok(second.slice(3).every(r => r.result.error === "AGI_DELEGATION_LIMIT_REACHED"));
+  const aliasScoped = { ...opts, delegation_budget: runtime.createRootDelegationBudget("hocker-one") };
+  for (const variant of ["CANDY-ADS", "candy"]) {
+    const result = await runtime.executeAgiMcpToolCalls([call("alias-replay", { agi_id: variant })], aliasScoped);
+    assert.equal(result[0].executed, true);
+  }
+  assert.equal(writes[8].to_agi, "candy");
+  assert.equal(writes[9].to_agi, "candy");
+  assert.equal(writes[8].idempotency_key, writes[9].idempotency_key);
 });
