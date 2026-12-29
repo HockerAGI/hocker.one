@@ -367,7 +367,7 @@ export async function submitSyntiaMemoryProposal(input: MemoryGateInput, traceId
   const writeFailure = (stage: string, failure?: {code?: string} | null, dedupLookup = false) => {
     const busy = failure?.code === "55P03";
     return {
-      ok: false, trace_id: traceId, executed: false, published: false,
+      ok: false as const, status: null, trace_id: traceId, executed: false, published: false,
       http_status: busy ? 409 : 500,
       reason: busy ? "memory_write_conflict" : "failed_to_submit_memory_proposal",
       stage, retry_automatically: false,

@@ -135,6 +135,7 @@ test("predicate writer BUSY and unconfirmed readback stop before further writes"
   };
   result = await writeCase([...preflight, ["agi_learning_events", "insert", null, busy]]);
   assert.equal(result.status, 409); assert.equal(result.body.stage, "insert_learning");
+  assert.equal(result.body.ok, false); assert.equal(result.body.status, null);
   assert.equal(result.body.retry_automatically, false); assert.equal(result.body.reconciliation_required, false);
   const racePrefix = [...preflight, ["agi_learning_events", "insert", null, unique], ["agi_learning_events", "select", learning]];
   result = await writeCase([...racePrefix, ["agi_learning_events", "update", null, busy]]);
@@ -153,6 +154,7 @@ test("predicate writer BUSY and unconfirmed readback stop before further writes"
   const memoryPrefix = [...reviewPrefix, ["agi_memory_mirror", "select", { id: "mirror", times_seen: 1 }]];
   let review = await reviewCase([...start, ["agi_learning_reviews", "insert", null, busy]]);
   assert.equal(review.http_status, 409); assert.equal(review.stage, "insert_review");
+  assert.equal(review.ok, false); assert.equal(review.status, null);
   assert.equal(review.reconciliation_required, false); assert.equal(review.retry_automatically, false);
   review = await reviewCase([...memoryPrefix, ["agi_memory_mirror", "update", null, busy]]);
   assert.equal(review.http_status, 409); assert.equal(review.stage, "update_memory");

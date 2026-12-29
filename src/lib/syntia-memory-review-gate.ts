@@ -251,7 +251,7 @@ export async function decideSyntiaMemoryReview(
     const busy = failure?.code === "55P03";
     const reconciliationRequired = !!reviewId || !!mirrorId || !busy;
     return {
-      ok: false, http_status: busy ? 409 : 500,
+      ok: false as const, status: null, http_status: busy ? 409 : 500,
       trace_id: traceId, version: SYNTIA_MEMORY_REVIEW_GATE_VERSION,
       reason: busy ? "memory_write_conflict" : "memory_review_unconfirmed",
       stage, learning_event_id: learningEventId,
@@ -442,7 +442,10 @@ export async function decideSyntiaMemoryReview(
       if (existingFeed && (!existingFeed.id || existingFeed.memory_mirror_id !== memoryMirrorId))
         return writeFailure("lookup_feed", null, review.id, memoryMirrorId);
       if (!existingFeed?.id) {
-        const { data: createdFeed, error: feedError } = await db.from("agi_update_feed").insert({
+        const { data: createdFeed, error: feedError }: {
+          data: { id: string; memory_mirror_id: string | null } | null;
+          error: { code?: string } | null;
+        } = await db.from("agi_update_feed").insert({
           project_id: projectId,
           agi_id: agiId,
           learning_event_id: learningEventId,

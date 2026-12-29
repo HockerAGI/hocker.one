@@ -183,6 +183,11 @@ export function benchmarkOperationalForecast(input: readonly unknown[]) {
     }
     return { date_utc: date, recorded_tasks: count };
   });
+  const rowAt = (index: number) => {
+    const row = rows[index];
+    if (!row) throw new Error("FORECAST_INPUT_INVALID");
+    return row;
+  };
   const mean = (values: readonly number[]) => values.reduce((sum, n) => sum + n, 0) / values.length;
   const forecast = (index: number) => mean(rows.slice(index - 7, index).map(row => row.recorded_tasks));
   // Fit an empirical error radius ONLY on the previous seven days. This is not
@@ -198,7 +203,7 @@ export function benchmarkOperationalForecast(input: readonly unknown[]) {
       date_utc: row.date_utc,
       actual: row.recorded_tasks,
       forecast: predicted,
-      persistence: rows[index - 1].recorded_tasks,
+      persistence: rowAt(index - 1).recorded_tasks,
       zero_baseline: 0,
       empirical_lower: lower,
       empirical_upper: upper,
@@ -210,8 +215,8 @@ export function benchmarkOperationalForecast(input: readonly unknown[]) {
   const zeroMae = mean(holdout.map(row => row.actual));
   return {
     version: "curvewind-operational-forecast-v1" as const,
-    window_start_utc: rows[0].date_utc,
-    window_end_utc: rows[27].date_utc,
+    window_start_utc: rowAt(0).date_utc,
+    window_end_utc: rowAt(27).date_utc,
     initial_days: 14,
     calibration_days: 7,
     holdout_days: 7,
