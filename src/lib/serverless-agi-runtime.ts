@@ -10,6 +10,7 @@ import {
 } from "@/lib/hocker-agi-operational";
 import { createAdminSupabase } from "@/lib/supabase-admin";
 import { assertAgiBacklogReviewed } from "@/lib/agi-stale-backlog-gate";
+import { normalizeAgiUsage } from "@/lib/agi-model-providers/types";
 
 type JsonRecord = Record<string, unknown>;
 type AdminSupabase = ReturnType<typeof createAdminSupabase>;
@@ -219,11 +220,11 @@ export async function callServerlessAgiModel(args: {
         provider: "vercel-ai-gateway",
         model,
         text,
-        usage: {
+        usage: normalizeAgiUsage({
           tokens_in: payload.usage?.prompt_tokens ?? null,
           tokens_out: payload.usage?.completion_tokens ?? null,
           total_tokens: payload.usage?.total_tokens ?? null,
-        },
+        }),
       };
     }
 

@@ -1,5 +1,5 @@
 import {
-  AgiProviderError, timeoutMs,
+  AgiProviderError, normalizeAgiUsage, timeoutMs,
   type AgiCompletionInput, type AgiModelProvider, type AgiProviderResult,
 } from "@/lib/agi-model-providers/types";
 import {
@@ -88,11 +88,11 @@ export const cloudflareWorkersAiProvider: AgiModelProvider = {
       return {
         route: "cloudflare-workers-ai", provider: "cloudflare-workers-ai",
         model: CF_FREE_MODEL, text, tool_calls: [], web_citations: [],
-        usage: {
+        usage: normalizeAgiUsage({
           tokens_in: payload.usage?.prompt_tokens ?? null,
           tokens_out: payload.usage?.completion_tokens ?? null,
           total_tokens: payload.usage?.total_tokens ?? null,
-        },
+        }),
       };
     } catch (error) {
       if (error instanceof AgiProviderError) throw error;

@@ -48,8 +48,8 @@ test("Two actual direct Cloudflare model calls are parent first and child second
   assert.match(s, /result\.provider !== PROVIDER \|\| result\.route !== PROVIDER/);
   assert.match(s, /result\.model !== CF_FREE_MODEL/);
   assert.match(s, /!result\.text\.trimEnd\(\)\.endsWith\(TERMINATOR\)/);
-  assert.match(s, /const parent = await performStep\("nova", ownerId\)/);
-  assert.match(s, /const child = await performStep\("hostia", ownerId, parent\.run_id, parent\.result_hash\)/);
+  assert.match(s, /const parent = await performStep\("nova", ownerId, traceId\)/);
+  assert.match(s, /const child = await performStep\("hostia", ownerId, traceId, parent\.run_id, parent\.result_hash\)/);
   assert.match(s, /no_autonomous_dispatch: true/);
   assert.doesNotMatch(s, /completeAgi\(|AGI_DELEGATION_DISPATCH_ENABLED|allow_actions: true/);
 });
@@ -72,4 +72,19 @@ test("General Workers API redacts both sensitive model outputs and evidence for 
   assert.match(route, /output: privateDelegation \? \{ redacted: true, result_hash: row\.result_hash \} : row\.output/);
   assert.match(route, /evidence: privateDelegation \? \[\] : row\.evidence/);
   assert.match(route, /idempotency_key: undefined/);
+});
+
+test("new delegation reservations verify durable trace readback before inference without rewriting consumed attempts", async () => {
+  const s=await read("src/lib/agi-free-delegation-canary.ts");
+  assert.match(s,/trace_id: input\.traceId/);
+  assert.match(s,/p_trace_id: traceId/);
+  assert.match(s,/isBoundDelegationTrace\(input\.traceId, parentTask\.data\.trace_id, r\.trace_id\)/);
+  assert.match(s,/parentTask\.data\.created_by !== input\.ownerId/);
+  assert.match(s,/parentOut\.trace_id !== input\.traceId/);
+  assert.match(s,/proof\.trace_id !== input\.traceId/);
+  assert.match(s,/isBoundDelegationTrace\(traceId, task\.trace_id, startedRun\.trace_id\)/);
+  assert.ok(s.indexOf("FREE_DELEGATION_RUN_TRACE_UNVERIFIED")<s.indexOf("cloudflareWorkersAiProvider.complete("));
+  assert.match(s,/const traceId = randomUUID\(\);\s*const parent = await performStep/);
+  assert.doesNotMatch(s,/p_trace_id: chatSource\?\.trace_id \?\? randomUUID/);
+  assert.doesNotMatch(s,/\.update\(\{[^}]*trace_id/);
 });

@@ -20,7 +20,7 @@ test("only complete exact-source approved review evidence is current; stale/unkn
  assert.throws(()=>assessSpecialistResearch("__proto__",[],now));
 });
 
-import { SRE_RENEWAL_PROPOSAL_ID, reservedSreReviewDenial, isReservedSreRenewalProposal } from "../src/lib/syntia-specialist-evidence.ts";
+import { SRE_RENEWAL_PROPOSAL_ID, reservedSreReviewDenial, isReservedSreRenewalProposal, isReservedSreRenewalInput, buildCuratedProposals, buildSyntiaSourceRefreshDrafts, describeSyntiaSourceRefresh, buildSpecialistStatus, specialistProposalDigest, hasSpecialistSyntiaApproval } from "../src/lib/syntia-specialist-evidence.ts";
 test("reserved renewal accepts no generic reviewer, preserves explicit authenticated Owner stop only",()=>{
  const marker={id:"different",canonical_memory_key:"specialist.research.sre-monitoring.renewal.fixture"};
  const exact={id:SRE_RENEWAL_PROPOSAL_ID,learning_category:"general"};
@@ -37,4 +37,73 @@ test("reserved renewal accepts no generic reviewer, preserves explicit authentic
  }
  assert.equal(isReservedSreRenewalProposal({id:"unrelated",canonical_memory_key:"normal.proposal"}),false);
  assert.equal(reservedSreReviewDenial({id:"unrelated"},"internal","noted",false),null);
+});
+
+const hostiaObserved=Date.parse("2026-12-29T00:40:08.201Z");
+const hostiaMissing={events:[],reviews:[],memories:[]};
+const hostiaDrafts=(rows=hostiaMissing,now=hostiaObserved)=>buildSyntiaSourceRefreshDrafts(rows,now).filter(d=>d.evidence.specialist_research.source_id==="vercel-observability");
+test("HOSTIA's prepared Vercel source is fixed, read-only, scoped and expires without auto-renewal",()=>{
+ const before=structuredClone(hostiaMissing);
+ assert.deepEqual(hostiaDrafts(hostiaMissing,hostiaObserved-1),[]);
+ const drafts=hostiaDrafts();
+ assert.equal(drafts.length,1);
+ const d=drafts[0];
+ const evidence=d.evidence.specialist_research;
+ assert.equal(d.source_url,"https://vercel.com/docs/observability");
+ assert.equal(d.proposal_id,"77564d75-fbbd-5fd0-81a3-271f0560ad5e");
+ assert.equal(d.source_hash,"77564d75fbbd9fd071a3271f0560ad5ee5bfcc9797eda2c9e37aced1eb6441f5");
+ assert.equal(d.source_agi_id,"syntia");
+ assert.deepEqual(d.applies_to_agi_ids,["hostia"]);
+ assert.deepEqual(d.suggested_targets,["hostia"]);
+ assert.equal(d.requires_owner_approval,true);
+ assert.equal(d.action_scope,"recommendation");
+ assert.equal(evidence.approved,false);
+ assert.equal(evidence.syntia_refresh.authorizes_publication,false);
+ assert.equal(evidence.syntia_refresh.predecessor_id,null);
+ assert.equal(evidence.consulted_at,new Date(hostiaObserved).toISOString());
+ assert.equal(Date.parse(d.expires_at),hostiaObserved+7*86400000);
+ assert.match(d.learning_summary,/12 horas/);
+ assert.match(d.learning_summary,/una hora/);
+ assert.match(d.learning_summary,/no demuestra/);
+ assert.match(evidence.risk_note,/No activar/);
+ assert.equal(isReservedSreRenewalInput(d),true);
+ assert.equal(isReservedSreRenewalProposal({id:d.proposal_id}),true);
+ assert.equal(reservedSreReviewDenial({id:d.proposal_id},"internal","approved",false),"renewal_review_not_publication_authority");
+ assert.equal(reservedSreReviewDenial({id:d.proposal_id},"session_owner","approved",true),"renewal_review_not_publication_authority");
+ const persisted={...d,id:d.proposal_id,status:"pending_review",created_at:new Date(hostiaObserved).toISOString()};
+ assert.ok(specialistProposalDigest(persisted,hostiaObserved));
+ assert.equal(hasSpecialistSyntiaApproval(persisted,[],hostiaObserved),false);
+ assert.deepEqual(hostiaDrafts(hostiaMissing,hostiaObserved+1000),drafts);
+ assert.deepEqual(hostiaDrafts(hostiaMissing,Date.parse(d.expires_at)),[]);
+ assert.deepEqual(hostiaDrafts({events:[persisted],reviews:[],memories:[]}),[]);
+ const status=buildSpecialistStatus(hostiaMissing,hostiaObserved).specialists.find(x=>x.agi_id==="hostia");
+ assert.equal(status.sources.find(x=>x.source_id==="vercel-observability").state,"missing");
+ const plan=describeSyntiaSourceRefresh(hostiaMissing,hostiaObserved);
+ assert.equal(plan.notes.find(x=>x.source_id==="vercel-observability").target_count,1);
+ assert.equal(plan.authorizes_submission,false);
+ assert.equal(plan.authorizes_publication,false);
+ assert.deepEqual(hostiaMissing,before);
+ assert.ok(!buildCuratedProposals(hostiaObserved).some(x=>x.evidence.specialist_research.source_id==="vercel-observability"));
+});
+test("HOSTIA's missing-source candidate fails closed on same-project source, key, hash and ID conflicts",()=>{
+ const d=hostiaDrafts()[0],scope={project_id:"hocker-one"};
+ for(const events of [[{...scope,id:"other",source_url:d.source_url,status:"rejected"}],[{...scope,id:d.proposal_id}],[{...scope,canonical_memory_key:d.canonical_memory_key}],[{...scope,source_hash:d.source_hash}],[{...scope,source_url:"https://example.invalid",evidence:d.evidence}]])
+   assert.deepEqual(hostiaDrafts({events,reviews:[],memories:[]}),[]);
+ for(const memories of [[{...scope,source_url:d.source_url}],[{...scope,learning_event_id:d.proposal_id}],[{...scope,canonical_memory_key:d.canonical_memory_key}],[{...scope,source_hash:d.source_hash}],[{...scope,source_url:"https://example.invalid",memory_payload:{evidence:d.evidence}}]])
+   assert.deepEqual(hostiaDrafts({events:[],reviews:[],memories}),[]);
+ assert.deepEqual(hostiaDrafts({events:[],reviews:[{...scope,learning_event_id:d.proposal_id}],memories:[]}),[]);
+});
+
+test("the HOSTIA addition leaves earlier three reserved source notes unchanged",()=>{
+ const previous=Date.parse("2026-12-28T21:07:00Z");
+ const originals=buildCuratedProposals(previous).filter(p=>["nist-ai-rmf-genai","nist-privacy-framework"].includes(p.evidence.specialist_research.source_id));
+ const rows={events:originals.map(p=>({...p,id:p.proposal_id,status:"pending_review",created_at:"2026-12-22T09:00:00Z",reviewed_at:null,reviewed_by:null})),reviews:[],memories:[]};
+ const oldDrafts=buildSyntiaSourceRefreshDrafts(rows,previous);
+ assert.equal(oldDrafts.length,3);
+ assert.deepEqual(new Set(oldDrafts.map(d=>d.proposal_id)),new Set(["ef0e68f9-565c-54b6-80b2-b8997fb34357","9ffcb0b5-3608-535c-86c0-415d397bc6a7","290f262b-fbdd-5510-8788-cb87878d7c3c"]));
+ assert.deepEqual(buildSyntiaSourceRefreshDrafts(rows,hostiaObserved).filter(d=>d.evidence.specialist_research.source_id!=="vercel-observability"),oldDrafts);
+ const combined=describeSyntiaSourceRefresh(rows,hostiaObserved);
+ assert.equal(combined.note_count,4);
+ assert.equal(combined.assignment_count,15);
+ assert.equal(buildSyntiaSourceRefreshDrafts(rows,Date.parse(oldDrafts[0].expires_at)).length,1);
 });

@@ -131,6 +131,39 @@ export function emptyUsage(): AgiUsage {
   return { tokens_in: null, tokens_out: null, total_tokens: null };
 }
 
+/**
+ * Telemetry is evidence, not an estimate. A missing or malformed count is
+ * unknown (null), never zero. PostgreSQL stores tokens_in/tokens_out as
+ * nullable integer columns; reject overflow before either runtime persists it.
+ * Keep a separately reported total independent: providers can include token
+ * categories that the exposed input/output fields do not describe. Do not
+ * calculate a total or infer any cost from these counts.
+ */
+export function normalizeAgiUsage(value: unknown): AgiUsage {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return emptyUsage();
+  const source = value as Record<string, unknown>;
+  const count = (tokenCount: unknown): number | null =>
+    typeof tokenCount === "number" && Number.isSafeInteger(tokenCount) &&
+    tokenCount >= 0 && tokenCount <= 2_147_483_647
+      ? tokenCount
+      : null;
+  return {
+    tokens_in: count(source.tokens_in),
+    tokens_out: count(source.tokens_out),
+    total_tokens: count(source.total_tokens),
+  };
+}
+
+/** For adapters that expose only component counts (Anthropic/Ollama), retain
+ * their existing derived sum only when both components and the sum are valid.
+ * Other adapters retain independent, reported totals via normalizeAgiUsage.
+ */
+export function deriveAgiUsageFromComponents(tokensIn: unknown, tokensOut: unknown): AgiUsage {
+  const usage = normalizeAgiUsage({ tokens_in: tokensIn, tokens_out: tokensOut });
+  if (usage.tokens_in === null || usage.tokens_out === null) return usage;
+  return normalizeAgiUsage({ ...usage, total_tokens: usage.tokens_in + usage.tokens_out });
+}
+
 export function timeoutMs(input: AgiCompletionInput, fallback = 40_000): number {
   return Math.max(5_000, Math.min(input.timeout_ms ?? fallback, 45_000));
 }

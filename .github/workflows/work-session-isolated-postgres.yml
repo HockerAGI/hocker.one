@@ -71,3 +71,39 @@ jobs:
           set -euo pipefail
           test "$(git -C _nova_candidate rev-parse HEAD)" = "54776ec8b9e24eb373d48277d440597b5688f039"
           node tests/fixtures/work-session-performance/verify-runtime-concurrency.mjs
+
+  vertx-durable-lab:
+    name: PostgreSQL 17.6 isolated VERTX one-use contract
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_DB: hocker_validation
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U postgres -d hocker_validation"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Setup Node 22 for isolated cryptographic and concurrency assertions
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "22"
+      - name: Verify dormant VERTX transaction with disposable PostgreSQL only
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REPOSITORY" = HockerAGI/hocker.one
+          node tests/fixtures/work-session-performance/verify-vertx-durable.mjs

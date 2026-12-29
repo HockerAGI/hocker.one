@@ -8,6 +8,7 @@ import { vercelGatewayProvider } from "@/lib/agi-model-providers/vercel-gateway"
 import {
   AgiProviderError,
   envValue,
+  normalizeAgiUsage,
   type AgiCompletionInput,
   type AgiCompletionResult,
   type AgiModelProvider,
@@ -104,7 +105,7 @@ export async function completeAgi(input: AgiCompletionInput): Promise<AgiComplet
     try {
       const result = await provider.complete(input);
       attempts.push({ route, configured: true, ok: true, latency_ms: Date.now() - started });
-      return { ...result, attempts };
+      return { ...result, usage: normalizeAgiUsage(result.usage), attempts };
     } catch (error) {
       attempts.push({
         route,
