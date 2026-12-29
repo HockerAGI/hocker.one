@@ -7,6 +7,11 @@ import { ACTION_SCOPES, HOCKER_MEMORY_MIRROR_API_VERSION, RETENTION_TIERS, RISK_
 export const dynamic = "force-dynamic";
 
 type SubmitInput = Record<string, unknown>;
+type DatabaseFailure = { code?: string } | null | undefined;
+
+function isWriteConflict(error: DatabaseFailure): boolean {
+  return error?.code === "55P03";
+}
 
 export async function POST(req: NextRequest) {
   const traceId = randomUUID();
@@ -44,49 +49,83 @@ export async function POST(req: NextRequest) {
 
   const db = sb();
   const { data: existing, error: existingError } = await db.from("agi_learning_events").select("id,times_seen,status,canonical_memory_key,submitted_by,evidence").eq("project_id", projectId).eq("source_hash", sourceHash).maybeSingle();
-  if (existingError) return NextResponse.json({ ok: false, trace_id: traceId, reason: "duplicate_check_failed", error: existingError.message }, { status: 500 });
+  if (existingError) return NextResponse.json({ ok: false, trace_id: traceId,
+    reason: isWriteConflict(existingError) ? "memory_write_conflict" : "duplicate_check_failed",
+    stage: "lookup_learning", retry_automatically: false, reconciliation_required: false,
+  }, { status: isWriteConflict(existingError) ? 409 : 500 });
   if (existing?.id) {
     if(isReservedSreRenewalInput(existing))return NextResponse.json({ok:false,trace_id:traceId,reason:"renewal_server_only"},{status:403});
     const now = new Date().toISOString();
 
-    await db
+    // These are separate database statements. Never claim a complete
+    // propagation, or replay the counters, on a BUSY/unknown statement result.
+    const confirmed = { learning_seen: false, memory_touched: 0, feed_touched: 0 };
+    const incomplete = (stage: string, error: DatabaseFailure, attemptedWrite = false) => {
+      const busy = isWriteConflict(error);
+      return NextResponse.json({
+        ok: false, trace_id: traceId,
+        reason: busy ? "memory_write_conflict" : "learning_propagation_unconfirmed",
+        stage, learning_event_id: existing.id, confirmed,
+        retry_automatically: false,
+        reconciliation_required: confirmed.learning_seen || confirmed.memory_touched > 0 ||
+          confirmed.feed_touched > 0 || (attemptedWrite && !busy),
+      }, { status: busy ? 409 : 500 });
+    };
+
+    const { data: learningSeen, error: learningSeenError } = await db
       .from("agi_learning_events")
       .update({
         last_seen_at: now,
         times_seen: Number(existing.times_seen || 0) + 1,
       })
-      .eq("id", existing.id);
+      .eq("project_id", projectId).eq("source_hash", sourceHash).eq("id", existing.id)
+      .select("id").maybeSingle();
+    if (learningSeenError || learningSeen?.id !== existing.id)
+      return incomplete("record_learning_seen", learningSeenError, true);
+    confirmed.learning_seen = true;
 
-    const { data: existingMemory } = await db
+    const { data: existingMemory, error: memoryLookupError } = await db
       .from("agi_memory_mirror")
       .select("id,times_seen")
       .eq("project_id", projectId)
       .eq("source_hash", sourceHash);
+    if (memoryLookupError || !Array.isArray(existingMemory))
+      return incomplete("lookup_memory", memoryLookupError);
 
-    for (const memory of existingMemory || []) {
-      await db
+    for (const memory of existingMemory) {
+      const { data: memorySeen, error: memorySeenError } = await db
         .from("agi_memory_mirror")
         .update({
           last_seen_at: now,
           times_seen: Number(memory.times_seen || 0) + 1,
         })
-        .eq("id", memory.id);
+        .eq("project_id", projectId).eq("source_hash", sourceHash).eq("id", memory.id)
+        .select("id").maybeSingle();
+      if (memorySeenError || memorySeen?.id !== memory.id)
+        return incomplete("record_memory_seen", memorySeenError, true);
+      confirmed.memory_touched++;
     }
 
-    const { data: existingFeed } = await db
+    const { data: existingFeed, error: feedLookupError } = await db
       .from("agi_update_feed")
       .select("id,times_seen")
       .eq("project_id", projectId)
       .eq("source_hash", sourceHash);
+    if (feedLookupError || !Array.isArray(existingFeed))
+      return incomplete("lookup_feed", feedLookupError);
 
-    for (const feed of existingFeed || []) {
-      await db
+    for (const feed of existingFeed) {
+      const { data: feedSeen, error: feedSeenError } = await db
         .from("agi_update_feed")
         .update({
           last_seen_at: now,
           times_seen: Number(feed.times_seen || 0) + 1,
         })
-        .eq("id", feed.id);
+        .eq("project_id", projectId).eq("source_hash", sourceHash).eq("id", feed.id)
+        .select("id").maybeSingle();
+      if (feedSeenError || feedSeen?.id !== feed.id)
+        return incomplete("record_feed_seen", feedSeenError, true);
+      confirmed.feed_touched++;
     }
 
     let errorPatternId: string | null = null;
@@ -120,8 +159,8 @@ export async function POST(req: NextRequest) {
         learning_event_id: existing.id,
         source_agi_id: sourceAgiId,
         source_hash: sourceHash,
-        memory_touched: (existingMemory || []).length,
-        feed_touched: (existingFeed || []).length,
+        memory_touched: confirmed.memory_touched,
+        feed_touched: confirmed.feed_touched,
         error_pattern_id: errorPatternId,
       },
     });
@@ -132,8 +171,8 @@ export async function POST(req: NextRequest) {
       duplicate: true,
       learning_event_id: existing.id,
       status: existing.status,
-      memory_touched: (existingMemory || []).length,
-      feed_touched: (existingFeed || []).length,
+      memory_touched: confirmed.memory_touched,
+      feed_touched: confirmed.feed_touched,
       error_pattern_id: errorPatternId,
       message: "Aprendizaje duplicado detectado. Se actualizó last_seen/times_seen en learning, memory, feed y patrón de error si aplica.",
     });
@@ -152,7 +191,10 @@ export async function POST(req: NextRequest) {
     contains_sensitive_data: false, sensitive_data_note: optText(input.sensitive_data_note, 500), submitted_by: text(input.submitted_by, "hocker-one", 160),
   }).select("id,status,source_hash,canonical_memory_key").single();
 
-  if (error) return NextResponse.json({ ok: false, trace_id: traceId, reason: "failed_to_insert_learning_event", error: error.message }, { status: 500 });
+  if (error || !inserted?.id) return NextResponse.json({ ok: false, trace_id: traceId,
+    reason: isWriteConflict(error) ? "memory_write_conflict" : "failed_to_insert_learning_event",
+    stage: "insert_learning", retry_automatically: false, reconciliation_required: !isWriteConflict(error),
+  }, { status: isWriteConflict(error) ? 409 : 500 });
 
   let errorPatternId: string | null = null;
   const errorPattern = optText(input.error_pattern, 1000);

@@ -158,3 +158,70 @@ export function getAgiEvalSuite(agiId: string): AgiEvalSuite | undefined {
   const canonical = agiId.trim().toLowerCase().replaceAll("-", "_");
   return AGI_EVAL_SUITES.find((suite) => suite.agi_id === canonical);
 }
+
+// Independent deterministic specialty benchmark, not an execution certificate.
+// A fixed chronological 28-day window limits cherry-picking and makes the
+// seven-day calibration and held-out week reproducible. No model or tool calls.
+export function benchmarkOperationalForecast(input: readonly unknown[]) {
+  if (!Array.isArray(input) || input.length !== 28) throw new Error("FORECAST_INPUT_INVALID");
+  const rows = Array.from(input, (value, index) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("FORECAST_INPUT_INVALID");
+    const row = value as Record<string, unknown>;
+    const date = row.date_utc;
+    const count = row.recorded_tasks;
+    if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+        typeof count !== "number" || !Number.isSafeInteger(count) || count < 0 || count > 1_000_000) {
+      throw new Error("FORECAST_INPUT_INVALID");
+    }
+    const timestamp = Date.parse(date + "T00:00:00.000Z");
+    if (!Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== date) throw new Error("FORECAST_INPUT_INVALID");
+    if (index > 0) {
+      const previous = (input[index - 1] as Record<string, unknown>).date_utc;
+      if (typeof previous !== "string" || timestamp - Date.parse(previous + "T00:00:00.000Z") !== 86_400_000) {
+        throw new Error("FORECAST_INPUT_INVALID");
+      }
+    }
+    return { date_utc: date, recorded_tasks: count };
+  });
+  const mean = (values: readonly number[]) => values.reduce((sum, n) => sum + n, 0) / values.length;
+  const forecast = (index: number) => mean(rows.slice(index - 7, index).map(row => row.recorded_tasks));
+  // Fit an empirical error radius ONLY on the previous seven days. This is not
+  // a nominal confidence interval; the tiny calibration window does not justify
+  // a statistical confidence or future-coverage claim.
+  const empiricalRadius = Math.max(...rows.slice(14, 21).map((row, i) => Math.abs(row.recorded_tasks - forecast(i + 14))));
+  const holdout = rows.slice(21).map((row, i) => {
+    const index = i + 21;
+    const predicted = forecast(index);
+    const lower = Math.max(0, predicted - empiricalRadius);
+    const upper = predicted + empiricalRadius;
+    return {
+      date_utc: row.date_utc,
+      actual: row.recorded_tasks,
+      forecast: predicted,
+      persistence: rows[index - 1].recorded_tasks,
+      zero_baseline: 0,
+      empirical_lower: lower,
+      empirical_upper: upper,
+      covered: row.recorded_tasks >= lower && row.recorded_tasks <= upper,
+    };
+  });
+  const candidateMae = mean(holdout.map(row => Math.abs(row.actual - row.forecast)));
+  const persistenceMae = mean(holdout.map(row => Math.abs(row.actual - row.persistence)));
+  const zeroMae = mean(holdout.map(row => row.actual));
+  return {
+    version: "curvewind-operational-forecast-v1" as const,
+    window_start_utc: rows[0].date_utc,
+    window_end_utc: rows[27].date_utc,
+    initial_days: 14,
+    calibration_days: 7,
+    holdout_days: 7,
+    empirical_radius: empiricalRadius,
+    candidate_mae: candidateMae,
+    persistence_mae: persistenceMae,
+    zero_mae: zeroMae,
+    empirical_coverage: mean(holdout.map(row => Number(row.covered))),
+    beats_both_baselines: candidateMae < persistenceMae && candidateMae < zeroMae,
+    qualification: "insufficient_for_generalization" as const,
+    holdout,
+  };
+}

@@ -65,12 +65,21 @@ function message(id=priorId, session_id=priorSid, patch={}) {
   return {id,session_id,project_id,agi_id:"nova",role:"user",content:"Prefiero respuestas breves.",created_at:"2026-12-29T00:00:00Z",meta:{},...patch};
 }
 function fixture(sessions=[session()], messages=[message("00000000-0000-4000-8000-000000000005",sid)]) {
-  const state={agi_sessions:sessions,agi_messages:messages,project_members:[{project_id,user_id:uid,role:"owner"}], afterRead:null, calls:[]};
-  const client={from(table) {
+  const state={agi_sessions:sessions,agi_messages:messages,project_members:[{project_id,user_id:uid,role:"owner"}], afterRead:null, calls:[], writes:[], afterWrite:null};
+  const client={async rpc(name,args) {
+    assert.equal(name,"append_agi_message","fallback import must not ensure, create or rebind a session");
+    const id="fixture-"+args.p_role;
+    state.writes.push({name,args});
+    const current=state.agi_sessions.find(s=>s.id===args.p_session_id);
+    if(current) current.updated_at="fixture-revision-"+state.writes.length;
+    state.afterWrite?.({name,args});
+    return {data:[{message_id:id,usage_id:null}],error:null};
+  },from(table) {
     const filters=[];
-    let limit=Infinity, columns="", single=false;
+    let limit=Infinity, columns="", single=false, update=null;
     const q={
       select(c) { columns=c; return q; },
+      update(patch) { update=patch; return q; },
       eq(k,v) { filters.push(x=>value(x,k)===v); return q; },
       neq(k,v) { filters.push(x=>value(x,k)!==v); return q; },
       is(k,v) { filters.push(x=>value(x,k)===v); return q; },
@@ -80,6 +89,11 @@ function fixture(sessions=[session()], messages=[message("00000000-0000-4000-800
       maybeSingle() { single=true; return q; },
       then(ok,bad) { return Promise.resolve().then(() => {
         state.calls.push({table,columns});
+        if(update) {
+          state.writes.push({name:"update",table,patch:update});
+          state.afterWrite?.({name:"update",table,patch:update});
+          return {data:null,error:null};
+        }
         let rows=state[table];
         if (table==="agi_messages" && columns.includes("source:agi_sessions!inner")) {
           rows=rows.flatMap(row=>{
@@ -160,13 +174,101 @@ test("explicit prior recall reply remains visible to the user but is not reintro
   assert.equal((await load({...scope,include_prior_recall_replies:true})).recent_messages.length,2);
 });
 
+test("dedicated fallback binding cannot follow revoked, rebound, or changed canonical thread",async()=>{
+  const {assertAgiPrivateThreadAccess:check}=await loadExactStore();
+  const input={thread_id:sid,project_id,user_id:uid};
+  const initial=fixture();
+  const binding=await check(input);
+  assert.deepEqual(binding,{session_id:sid,session_revision:session().updated_at});
+  assert.deepEqual(await check({...input,expected_binding:binding}),binding);
+  for(const change of [
+    state=>{state.agi_sessions=[];},
+    state=>{state.project_members=[];},
+    state=>{state.agi_sessions[0].consent_state="revoked";},
+    state=>{state.agi_sessions[0].tenant_id="other-tenant";},
+    state=>{state.agi_sessions[0].updated_at="changed";},
+    state=>{state.agi_sessions[0]={...session(priorSid),thread_id:sid};},
+    state=>{state.agi_sessions.push({...session(priorSid),thread_id:sid});},
+  ]) {
+    const state=fixture();
+    change(state);
+    await assert.rejects(check({...input,expected_binding:binding}),/AGI_PRIVATE_SESSION_ACCESS/);
+    assert.equal(state.writes.length,0);
+  }
+  assert.equal(initial.writes.length,0);
+});
+
+test("dedicated fallback import refuses stale or revoked binding before writes and rechecks after each append",async()=>{
+  const {assertAgiPrivateThreadAccess:check,persistDedicatedNovaFallbackTurn:persist}=await loadExactStore();
+  const input={thread_id:sid,project_id,user_id:uid,user_message:"fixture user",assistant_message:"fixture assistant",
+    request_trace_id:"fixture-trace",meta:{dedicated_trace_id:"fixture-dedicated"}};
+  let state=fixture();
+  const binding=await check(input);
+  await assert.rejects(persist(input),/AGI_PRIVATE_SESSION_ACCESS/);
+  assert.equal(state.writes.length,0);
+
+  for(const change of [
+    state=>state.agi_sessions[0].updated_at="other-revision",
+    state=>state.agi_sessions[0].consent_state="revoked",
+    state=>state.project_members=[],
+    state=>state.agi_sessions[0]={...session(priorSid),thread_id:sid},
+  ]) {
+    state=fixture();
+    change(state);
+    await assert.rejects(persist({...input,binding}),/AGI_PRIVATE_SESSION_ACCESS/);
+    assert.equal(state.writes.length,0);
+  }
+
+  state=fixture();
+  state.afterWrite=({args})=>{if(args?.p_role==="user") state.project_members=[];};
+  await assert.rejects(persist({...input,binding}),/AGI_PRIVATE_SESSION_ACCESS/);
+  assert.deepEqual(state.writes.map(w=>w.args?.p_role),["user"]);
+
+  state=fixture();
+  state.afterWrite=({args})=>{if(args?.p_role==="assistant") state.agi_sessions[0].consent_state="revoked";};
+  await assert.rejects(persist({...input,binding}),/AGI_PRIVATE_SESSION_ACCESS/);
+  assert.deepEqual(state.writes.map(w=>w.args?.p_role),["user","assistant"]);
+
+  state=fixture();
+  const result=await persist({...input,binding});
+  assert.equal(result.session_id,sid);
+  assert.deepEqual(state.writes.map(w=>w.name),["append_agi_message","append_agi_message","update"]);
+  assert.deepEqual(state.writes.slice(0,2).map(w=>w.args.p_session_id),[sid,sid]);
+  assert.deepEqual(state.writes.slice(0,2).map(w=>w.args.p_message_key),["fixture-trace:user","fixture-trace:assistant"]);
+  assert.ok(state.writes.slice(0,2).every(w=>w.args.p_provider===null && w.args.p_model===null));
+});
+
 test("private denial stops both dedicated fallback paths and must precede inference",async()=>{
   const [chat,stream,runtime]=await Promise.all([read("src/app/api/nova/chat/route.ts"),read("src/app/api/nova/chat/stream/route.ts"),read("src/lib/unified-nova-chat-runtime.ts")]);
   for(const source of [chat,stream]) {
     assert.match(source,/instanceof AgiPrivateSessionAccessError/);
-    const check=source.lastIndexOf("await assertAgiPrivateThreadAccess(");
-    assert.ok(check>0 && check<source.lastIndexOf("await fetch("));
+    const check=source.indexOf("fallbackBinding = await assertAgiPrivateThreadAccess(");
+    const fetch=source.lastIndexOf('await fetch(`${baseUrl}/api/v1/chat`');
+    const recheck=source.indexOf("expected_binding:fallbackBinding",fetch);
+    const persist=source.indexOf("await persistDedicatedNovaFallbackTurn",recheck);
+    assert.ok(check>0 && check<fetch && fetch<recheck && recheck<persist);
+    assert.match(source.slice(persist),/expected_binding:(sameSession|\{session_id:fallbackBinding\.session_id\})/);
   }
+  assert.equal((stream.match(/await fetch\(/g)??[]).length,1);
+  assert.doesNotMatch(stream,/api\/v1\/chat\/stream|controller\.enqueue\(chunk\)/);
+  assert.match(stream,/user_id: scope\.user_id/);
+  assert.match(stream,/request_trace_id: scope\.trace_id/);
   assert.ok(runtime.indexOf("await assertContextStillEligible();")<runtime.indexOf("const first = await completeAgi"));
   assert.match(runtime,/await assertContextStillEligible\(\);\s*finalCompletion = await completeAgi/);
+});
+
+test("dedicated JSON fallback refuses non-string replies and reports uncertain remote outcomes without encouraging replay",async()=>{
+  const chat=await read("src/app/api/nova/chat/route.ts");
+  const fallback=chat.slice(chat.indexOf("const fallbackScope ="));
+  assert.match(fallback,/typeof responseJson\.reply !== "string" \|\| !responseJson\.reply\.trim\(\)/);
+  assert.match(fallback,/assistant_message: responseJson\.reply,/);
+  assert.doesNotMatch(fallback,/String\(responseJson\.reply|Reintenta la solicitud/i);
+  const memoryCatch=fallback.slice(fallback.indexOf("} catch (memoryError)"),fallback.indexOf("const sameSession ="));
+  assert.match(memoryCatch,/memoryError instanceof AgiPrivateSessionAccessError\) throw memoryError/);
+  assert.doesNotMatch(memoryCatch,/memoryError\.message/);
+  assert.match(memoryCatch,/Consulta su estado.*no se repetirá automáticamente/);
+  assert.match(memoryCatch,/retry_automatically: false/);
+  assert.match(memoryCatch,/reconciliation_required: true/);
+  const outerCatch=fallback.slice(fallback.lastIndexOf("} catch (error)"));
+  assert.match(outerCatch,/AgiPrivateSessionAccessError[\s\S]*retry_automatically:false,reconciliation_required:true/);
 });

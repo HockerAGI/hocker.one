@@ -17,7 +17,7 @@ import {
   shouldAnswerCapabilitiesLocally,
 } from "@/lib/hocker-tool-router";
 import { log } from "@/lib/logger";
-import { AgiPrivateSessionAccessError, assertAgiPrivateThreadAccess, persistDedicatedNovaFallbackTurn } from "@/lib/agi-session-store";
+import { AgiPrivateSessionAccessError, assertAgiPrivateThreadAccess, persistDedicatedNovaFallbackTurn, type AgiPrivateThreadBinding } from "@/lib/agi-session-store";
 import { runToolEnabledUnifiedNovaChat, decideNovaChatRoutes } from "@/lib/unified-nova-chat-runtime";
 
 export const runtime = "nodejs";
@@ -471,8 +471,10 @@ export async function POST(req: Request): Promise<Response> {
     );
   }
 
+  const fallbackScope = {project_id:chatCtx.project_id,thread_id:requestThreadId,user_id:chatCtx.user.id};
+  let fallbackBinding: AgiPrivateThreadBinding;
   try {
-    await assertAgiPrivateThreadAccess({project_id:chatCtx.project_id,thread_id:requestThreadId,user_id:chatCtx.user.id});
+    fallbackBinding = await assertAgiPrivateThreadAccess(fallbackScope);
   } catch {
     return NextResponse.json({ok:false,error:"No se pudo verificar el acceso a esta conversación.",
       meta:{runtime_primary:"hocker-one-unified",dedicated_fallback_used:false}},
@@ -494,11 +496,15 @@ export async function POST(req: Request): Promise<Response> {
       cache: "no-store",
     });
     const responseJson = (await res.json().catch(() => ({}))) as NovaChatResponse;
-    if (!res.ok || responseJson.ok !== true || !String(responseJson.reply ?? "").trim()) {
+    if (!res.ok || responseJson.ok !== true || typeof responseJson.reply !== "string" || !responseJson.reply.trim() ||
+        (responseJson.thread_id && responseJson.thread_id !== requestThreadId) ||
+        (responseJson.project_id && responseJson.project_id !== chatCtx.project_id)) {
       return NextResponse.json(
         {
           ok: false,
-          error: "NOVA no pudo completar la solicitud con las rutas disponibles.",
+          error: "NOVA no pudo confirmar la respuesta. Consulta su estado antes de enviar otra solicitud; no se repetirá automáticamente.",
+          retry_automatically: false,
+          reconciliation_required: true,
           meta: {
             ...injectedMeta,
             runtime_primary: "hocker-one-unified",
@@ -512,12 +518,14 @@ export async function POST(req: Request): Promise<Response> {
     }
 
     try {
+      await assertAgiPrivateThreadAccess({...fallbackScope, expected_binding:fallbackBinding});
       await persistDedicatedNovaFallbackTurn({
+        binding: fallbackBinding,
         thread_id: requestThreadId,
         project_id: chatCtx.project_id,
         user_id: chatCtx.user.id,
         user_message: parsed.data.message,
-        assistant_message: String(responseJson.reply),
+        assistant_message: responseJson.reply,
         request_trace_id: requestTraceId,
         provider: responseJson.provider ?? null,
         model: responseJson.model ?? null,
@@ -527,15 +535,17 @@ export async function POST(req: Request): Promise<Response> {
         },
       });
     } catch (memoryError) {
+      if (memoryError instanceof AgiPrivateSessionAccessError) throw memoryError;
       log.error("NOVA dedicated fallback memory import failed", {
         route: "/api/nova/chat",
-        detail: memoryError instanceof Error ? memoryError.message.slice(0, 240) : "unknown",
         request_trace_id: requestTraceId,
       });
       return NextResponse.json(
         {
           ok: false,
-          error: "NOVA obtuvo una respuesta, pero no pudo asegurar la continuidad de memoria. Reintenta la solicitud.",
+          error: "NOVA obtuvo una respuesta, pero no pudo asegurar la continuidad de memoria. Consulta su estado antes de enviar otra solicitud; no se repetirá automáticamente.",
+          retry_automatically: false,
+          reconciliation_required: true,
           meta: {
             ...injectedMeta,
             runtime_primary: "hocker-one-unified",
@@ -548,7 +558,9 @@ export async function POST(req: Request): Promise<Response> {
       );
     }
 
-    return await finalizeRuntimeResponse(
+    const sameSession = {session_id:fallbackBinding.session_id};
+    await assertAgiPrivateThreadAccess({...fallbackScope, expected_binding:sameSession});
+    const finalized = await finalizeRuntimeResponse(
       { ...responseJson, thread_id: requestThreadId },
       {
         runtime_primary: "hocker-one-unified",
@@ -559,7 +571,15 @@ export async function POST(req: Request): Promise<Response> {
       },
       res.status,
     );
+    await assertAgiPrivateThreadAccess({...fallbackScope, expected_binding:sameSession});
+    return finalized;
   } catch (error) {
+    if (error instanceof AgiPrivateSessionAccessError) {
+      return NextResponse.json({ok:false,error:"No se pudo verificar el acceso a esta conversación.",
+        retry_automatically:false,reconciliation_required:true,
+        meta:{runtime_primary:"hocker-one-unified",dedicated_fallback_used:true,request_trace_id:requestTraceId}},
+        {status:error.status,headers:{"Cache-Control":"no-store"}});
+    }
     const isTimeout = error instanceof Error && error.name === "AbortError";
     log.error("NOVA compatibility fallback failure", {
       route: "/api/nova/chat",
@@ -569,7 +589,9 @@ export async function POST(req: Request): Promise<Response> {
     return NextResponse.json(
       {
         ok: false,
-        error: "NOVA no pudo completar la solicitud con las rutas disponibles.",
+        error: "NOVA no pudo confirmar la respuesta. Consulta su estado antes de enviar otra solicitud; no se repetirá automáticamente.",
+        retry_automatically: false,
+        reconciliation_required: true,
         meta: {
           ...injectedMeta,
           runtime_primary: "hocker-one-unified",

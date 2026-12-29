@@ -242,6 +242,27 @@ export async function decideSyntiaMemoryReview(
   const reviewerAgiId = isOwnerActor(actor) ? "nova" : "syntia";
   const reviewerAgiName = isOwnerActor(actor) ? "Owner Gate" : agiName(reviewerAgiId);
 
+  // Review, publication and status changes are separate database calls. A
+  // statement may be blocked by predicate coordination, even after an earlier
+  // statement has committed. Stop without retry and expose the known prefix.
+  const confirmedFeedAgiIds: string[] = [];
+  const writeFailure = (stage: string, failure: {code?: string} | null | undefined,
+    reviewId: string | null = null, mirrorId: string | null = null) => {
+    const busy = failure?.code === "55P03";
+    const reconciliationRequired = !!reviewId || !!mirrorId || !busy;
+    return {
+      ok: false, http_status: busy ? 409 : 500,
+      trace_id: traceId, version: SYNTIA_MEMORY_REVIEW_GATE_VERSION,
+      reason: busy ? "memory_write_conflict" : "memory_review_unconfirmed",
+      stage, learning_event_id: learningEventId,
+      review_id: reviewId, memory_mirror_id: mirrorId,
+      confirmed_feed_agi_ids: [...confirmedFeedAgiIds],
+      published: false,
+      publication_state: reconciliationRequired ? "unconfirmed" : "not_completed",
+      retry_automatically: false, reconciliation_required: reconciliationRequired,
+    };
+  };
+
   const { data: review, error: reviewError } = await db
     .from("agi_learning_reviews")
     .insert({
@@ -266,21 +287,11 @@ export async function decideSyntiaMemoryReview(
     .select("id")
     .single();
 
-  if (reviewError) {
-    return {
-      ok: false,
-      http_status: 500,
-      trace_id: traceId,
-      version: SYNTIA_MEMORY_REVIEW_GATE_VERSION,
-      reason: "failed_to_insert_review",
-      error: reviewError.message,
-      published: false,
-    };
-  }
+  if (reviewError || !review?.id)
+    return writeFailure("insert_review", reviewError);
 
   let memoryMirrorId: string | null = null;
   let feedCreated = false;
-  const feedErrors: string[] = [];
 
   if (decision === "approved" && publishToMemory && isOwnerActor(actor)) {
     const targetAgiIds = specialist ? agiArray(learning.applies_to_agi_ids) : agiArray(
@@ -302,22 +313,27 @@ export async function decideSyntiaMemoryReview(
 
     const retentionTier = pick(input.retention_tier || learning.retention_tier, RETENTION_TIERS, "hot");
 
-    const { data: existingMemory } = await db
+    const { data: existingMemory, error: memoryLookupError } = await db
       .from("agi_memory_mirror")
       .select("id,times_seen")
       .eq("project_id", projectId)
       .eq("canonical_memory_key", canonicalMemoryKey)
       .maybeSingle();
 
+    if (memoryLookupError)
+      return writeFailure("lookup_memory", memoryLookupError, review.id);
     if (existingMemory?.id) {
-      await db
+      const { data: updatedMemory, error: updateMemoryError } = await db
         .from("agi_memory_mirror")
         .update({
           last_seen_at: new Date().toISOString(),
           times_seen: Number(existingMemory.times_seen || 0) + 1,
           active: safetyStatus !== "blocked",
         })
-        .eq("id", existingMemory.id);
+        .eq("project_id", projectId).eq("canonical_memory_key", canonicalMemoryKey)
+        .eq("id", existingMemory.id).select("id").maybeSingle();
+      if (updateMemoryError || updatedMemory?.id !== existingMemory.id)
+        return writeFailure("update_memory", updateMemoryError, review.id);
 
       memoryMirrorId = existingMemory.id as string;
     } else {
@@ -377,55 +393,56 @@ export async function decideSyntiaMemoryReview(
         // Idempotencia: si otra decisión concurrente ya publicó esta memoria
         // (mismo canonical_memory_key), recuperamos la fila existente en vez de fallar.
         if ((memoryError as { code?: string }).code === "23505") {
-          const { data: raced } = await db
+          const { data: raced, error: racedLookupError } = await db
             .from("agi_memory_mirror")
             .select("id,times_seen")
             .eq("project_id", projectId)
             .eq("canonical_memory_key", canonicalMemoryKey)
             .maybeSingle();
 
+          if (racedLookupError)
+            return writeFailure("dedup_lookup_memory", racedLookupError, review.id);
           if (raced?.id) {
-            await db
+            const { data: updatedRacedMemory, error: racedUpdateError } = await db
               .from("agi_memory_mirror")
               .update({
                 last_seen_at: new Date().toISOString(),
                 times_seen: Number(raced.times_seen || 0) + 1,
                 active: safetyStatus !== "blocked",
               })
-              .eq("id", raced.id);
+              .eq("project_id", projectId).eq("canonical_memory_key", canonicalMemoryKey)
+              .eq("id", raced.id).select("id").maybeSingle();
+            if (racedUpdateError || updatedRacedMemory?.id !== raced.id)
+              return writeFailure("dedup_update_memory", racedUpdateError, review.id);
 
             memoryMirrorId = raced.id as string;
           }
         }
 
         if (!memoryMirrorId) {
-          return {
-            ok: false,
-            http_status: 500,
-            trace_id: traceId,
-            version: SYNTIA_MEMORY_REVIEW_GATE_VERSION,
-            reason: "failed_to_publish_memory",
-            error: memoryError.message,
-            review_id: review?.id,
-            published: false,
-          };
+          return writeFailure("insert_memory", memoryError, review.id);
         }
       } else {
-        memoryMirrorId = memory?.id as string;
+        if (!memory?.id) return writeFailure("insert_memory", null, review.id);
+        memoryMirrorId = memory.id as string;
       }
     }
 
     for (const agiId of targetAgiIds) {
-      const { data: existingFeed } = await db
+      const { data: existingFeed, error: feedLookupError } = await db
         .from("agi_update_feed")
-        .select("id")
+        .select("id,memory_mirror_id")
         .eq("project_id", projectId)
         .eq("agi_id", agiId)
         .eq("canonical_memory_key", canonicalMemoryKey)
         .maybeSingle();
 
+      if (feedLookupError)
+        return writeFailure("lookup_feed", feedLookupError, review.id, memoryMirrorId);
+      if (existingFeed && (!existingFeed.id || existingFeed.memory_mirror_id !== memoryMirrorId))
+        return writeFailure("lookup_feed", null, review.id, memoryMirrorId);
       if (!existingFeed?.id) {
-        const { error: feedError } = await db.from("agi_update_feed").insert({
+        const { data: createdFeed, error: feedError } = await db.from("agi_update_feed").insert({
           project_id: projectId,
           agi_id: agiId,
           learning_event_id: learningEventId,
@@ -452,17 +469,26 @@ export async function decideSyntiaMemoryReview(
           recommended_action: learning.recommended_action,
           requires_owner_approval: Boolean(learning.requires_owner_approval),
           retention_tier: retentionTier,
-        });
+        }).select("id,memory_mirror_id").single();
 
         if (!feedError) {
+          if (!createdFeed?.id || createdFeed.memory_mirror_id !== memoryMirrorId)
+            return writeFailure("insert_feed", null, review.id, memoryMirrorId);
           feedCreated = true;
-        } else if ((feedError as { code?: string }).code !== "23505") {
-          // 23505 = otra decisión concurrente ya creó este feed; es idempotente.
-          // Cualquier otro error (esquema/permiso/constraint) es real: se reporta
-          // de forma explícita y auditada en vez de fingir que el feed se publicó.
-          feedErrors.push(`${agiId}: ${feedError.message}`);
+        } else if (feedError.code === "23505") {
+          // A unique violation alone does not establish that the expected
+          // feed entry exists or belongs to this publication.
+          const { data: racedFeed, error: racedFeedError } = await db
+            .from("agi_update_feed").select("id,memory_mirror_id")
+            .eq("project_id", projectId).eq("agi_id", agiId)
+            .eq("canonical_memory_key", canonicalMemoryKey).maybeSingle();
+          if (racedFeedError || !racedFeed?.id || racedFeed.memory_mirror_id !== memoryMirrorId)
+            return writeFailure("dedup_lookup_feed", racedFeedError, review.id, memoryMirrorId);
+        } else {
+          return writeFailure("insert_feed", feedError, review.id, memoryMirrorId);
         }
       }
+      confirmedFeedAgiIds.push(agiId);
     }
 
     if (learning.prevents_error && learning.error_pattern) {
@@ -488,7 +514,7 @@ export async function decideSyntiaMemoryReview(
   const nextStatus = specialist&&actor==="internal"&&decision==="approved"&&!publishToMemory
     ? "pending_review" : statusFromDecision(decision, learning.status, Boolean(memoryMirrorId));
 
-  await db
+  const { data: terminalLearning, error: terminalLearningError } = await db
     .from("agi_learning_events")
     .update({
       status: nextStatus,
@@ -496,11 +522,13 @@ export async function decideSyntiaMemoryReview(
       reviewed_at: new Date().toISOString(),
     })
     .eq("project_id", projectId)
-    .eq("id", learningEventId);
+    .eq("id", learningEventId).select("id,status").maybeSingle();
+  if (terminalLearningError || terminalLearning?.id !== learningEventId || terminalLearning.status !== nextStatus)
+    return writeFailure("update_learning_status", terminalLearningError, review.id, memoryMirrorId);
 
   await auditEvent({
     projectId,
-    level: decision === "blocked" || feedErrors.length > 0 ? "warn" : "info",
+    level: decision === "blocked" ? "warn" : "info",
     type: "memory_review_gate.decision",
     message: `Memory Review Gate 12.7H: ${decision}`,
     data: {
@@ -515,8 +543,9 @@ export async function decideSyntiaMemoryReview(
       published: Boolean(memoryMirrorId),
       memory_mirror_id: memoryMirrorId,
       feed_created: feedCreated,
-      feed_degraded: feedErrors.length > 0,
-      feed_errors: feedErrors,
+      feed_degraded: false,
+      feed_errors: [],
+      confirmed_feed_agi_ids: [...confirmedFeedAgiIds],
       reviewer_role_body_ignored: true,
       version: SYNTIA_MEMORY_REVIEW_GATE_VERSION,
     },
@@ -533,16 +562,15 @@ export async function decideSyntiaMemoryReview(
     status: nextStatus,
     published: Boolean(memoryMirrorId),
     feed_created: feedCreated,
-    feed_degraded: feedErrors.length > 0,
-    feed_errors: feedErrors,
+    feed_degraded: false,
+    feed_errors: [],
+    confirmed_feed_agi_ids: [...confirmedFeedAgiIds],
     actions_created: false,
     memory_mirror_id: memoryMirrorId,
     gate_actor: actor,
     reviewer_role: reviewerRole,
     message: memoryMirrorId
-      ? feedErrors.length > 0
-        ? "Aprendizaje aprobado y publicado en Memory Mirror, pero el feed quedó parcial (ver feed_errors)."
-        : "Aprendizaje aprobado por Owner Gate y publicado en Memory Mirror/feed."
+      ? "Aprendizaje aprobado por Owner Gate y publicado en Memory Mirror/feed."
       : "Revisión registrada. No se publicó en Memory Mirror.",
   };
 }
