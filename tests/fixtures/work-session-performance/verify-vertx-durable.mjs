@@ -91,7 +91,7 @@ let created=false,roleCreated=false;
 async function destroy(){
   if(!created)return;
   await sql("drop database "+db+";","postgres");created=false;
-  if(roleCreated){await sql("drop role hocker_vertx_txn_lab;","postgres");roleCreated=false;}
+  if(roleCreated){await sql("drop role hocker_vertx_txn_lab, hocker_vertx_lock_lab;","postgres");roleCreated=false;}
 }
 async function setup(){
   await destroy();
@@ -170,6 +170,53 @@ try {
     await assert.rejects(sql(`set role ${role}; select * from vertx_lab.consumption;`),/permission denied/);
   }
   assert.deepEqual(await journal(),empty);
+  // Role separation: the transaction principal cannot read or mutate the
+  // source/approval/membership tables directly; the lock principal can read
+  // this project's rows for predicates and acquire locks, but cannot mutate
+  // them under SELECT-only RLS. Neither can alter the other's authority.
+  for(const table of ["agi_learning_events","agi_learning_reviews","agi_memory_mirror","project_members"]){
+    await assert.rejects(sql(`set role hocker_vertx_txn_lab; select * from public.${table};`),/permission denied/);
+    assert.equal(await sql(`select has_table_privilege('hocker_vertx_txn_lab','public.${table}','UPDATE');`),"f");
+    assert.equal(await sql(`select has_table_privilege('hocker_vertx_lock_lab','public.${table}','UPDATE');`),"f");
+    assert.equal(await sql(`select has_table_privilege('hocker_vertx_lock_lab','public.${table}','MAINTAIN');`),"t");
+  }
+  assert.equal(await sql(`set role hocker_vertx_lock_lab; select count(*) from public.agi_learning_events;`),"2");
+  await assert.rejects(sql(`set role hocker_vertx_lock_lab; update public.agi_learning_events set status='approved' where id=${uuid(proposal)} returning id;`),/permission denied/);
+  await assert.rejects(sql(`set role hocker_vertx_lock_lab; update public.project_members set role='admin' returning id;`),/permission denied/);
+  assert.equal(await sql(`set role hocker_vertx_txn_lab; update public.agi_tasks set status='failed' where id=${uuid(syntiaTask)} returning id;`),"");
+  await assert.rejects(sql(`set role hocker_vertx_txn_lab; update public.agi_tasks set input='{}' where id=${uuid(syntiaTask)};`),/permission denied/);
+  await assert.rejects(sql(consumeStmt(f,"set role hocker_vertx_lock_lab;")),/permission denied/);
+  await assert.rejects(sql("set role hocker_vertx_lock_lab; select * from vertx_lab.consumption;"),/permission denied/);
+  assert.deepEqual(await snapshot(),f.expected);
+  // Exact alias predicate parity: even whitespace-wrapped reserved markers
+  // and contradictory SYNTIA refresh markers on another source must block.
+  // None of these rows matches the source, exact hash, or key of the proposal;
+  // the fixture therefore isolates the marker/ID predicate, not a duplicate.
+  const variants=[
+    {canonical_memory_key:"\u00a0specialist.research.sre-monitoring.renewal.alias\ufeff"},
+    {canonical_memory_key:"\tspecialist.research.syntia-refresh.v1.alias"},
+    {submitted_by:"\u2003syntia-source-refresh-v1\u00a0"},
+    {submitted_by:"\t specialist-sre-renewal-v1 "},
+    {evidence:{specialist_research:{syntia_refresh:null}}},
+    {evidence:{specialist_research:{renewal:null}}},
+    {id:"77564d75-fbbd-5fd0-81a3-271f0560ad5e"},
+  ];
+  for(const variant of variants){
+    const id=variant.id??randomUUID();
+    const alias={canonical_memory_key:"fixture.unrelated.key."+id,submitted_by:"fixture-unrelated",evidence:{fixture:true},...variant};
+    await sql(`insert into public.agi_learning_events(id,project_id,source_agi_id,source_url,official_source,learning_category,status,requires_owner_approval,contains_sensitive_data,submitted_by,canonical_memory_key,source_hash,evidence,applies_to_agi_ids,created_at,valid_from,expires_at)
+      values(${uuid(id)},'hocker-one','syntia','https://example.invalid/lab-only',true,'specialist_research','pending_review',true,false,
+      ${quote(alias.submitted_by)},${quote(alias.canonical_memory_key)},${quote(hash(id))},${j(alias.evidence)},array['nova'],now()-interval '5 days',now()-interval '5 days',now()-interval '4 days');`);
+    await assert.rejects(reserve(f),/VERTX_SUBJECT_INELIGIBLE/);
+    assert.deepEqual(await journal(),empty);
+    await sql(`delete from public.agi_learning_events where id=${uuid(id)};`);
+  }
+  // A caller holding a stale transaction snapshot cannot bypass predicates.
+  for(const isolation of ["repeatable read","serializable"]){
+    await assert.rejects(sql(reserveStmt(f,`begin isolation level ${isolation};`)),/VERTX_ISOLATION_NOT_SUPPORTED/);
+  }
+  assert.deepEqual(await snapshot(),f.expected);
+  console.log("PASS separated NOLOGIN lock/transaction privileges, SELECT-only source RLS, reserved alias conflicts");
   // Invalid snapshot or aliased proposal fails before any reservation.
   const tampered=structuredClone(f);tampered.expected.proposal.status="approved";
   await assert.rejects(reserve(tampered),/VERTX_SNAPSHOT_CHANGED/);
@@ -234,7 +281,7 @@ try {
   await reserve(delayed);
   const lock=session();
   try {
-  lock.child.stdin.write(`set statement_timeout='25s'; begin; select id from public.agi_learning_events where id=${uuid(proposal)} for update; select 'LOCK_HELD';\n`);
+  lock.child.stdin.write(`set statement_timeout='25s'; begin; update public.agi_learning_events set status=status where id=${uuid(proposal)}; select 'LOCK_HELD';\n`);
   for(let n=0;n<100&&!lock.out().includes("LOCK_HELD");n++)await delay(30);
   assert.ok(lock.out().includes("LOCK_HELD"),"lock session not observed");
   const begin=Date.now();assert.ok(begin<Date.parse(delayed.challenge.expires_at),"consume must start before expiry");

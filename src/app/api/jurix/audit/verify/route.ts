@@ -7,6 +7,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 function asInt(value: string | null, fallback: number): number {
+  if (value == null || !value.trim()) return fallback;
   const n = Math.trunc(Number(value));
   return Number.isFinite(n) ? n : fallback;
 }

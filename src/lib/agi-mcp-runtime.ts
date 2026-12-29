@@ -61,8 +61,38 @@ export type AgiMcpEnvelope = {
 const MAX_TOOL_CALLS = 8;
 const MAX_TOOL_ARGS_BYTES = 16 * 1024;
 const MAX_TOOL_RESULT_BYTES = 24 * 1024;
-const MAX_DELEGATION_DEPTH = 8;
 const MAX_DELEGATION_FANOUT = 8;
+const ROOT_DELEGATION_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+type RootDelegationScope = { project_id: string; parent_run_id: string; source_agi_id?: string | null };
+type RootDelegationBudget = {
+  check: (scope: RootDelegationScope) => string | null;
+  reserve: (scope: RootDelegationScope) => number;
+};
+
+/** Request-local budget shared across every model follow-up round. Only a
+ * verified NOVA chat root may dispatch; request/model counters are not trusted.
+ * This intentionally does not claim cross-process atomic DB accounting. */
+export function createRootDelegationBudget(projectId: string): RootDelegationBudget {
+  let parentId: string | null = null;
+  let attempts = 0;
+  const check = (scope: RootDelegationScope): string | null => {
+    if (!projectId || scope.project_id !== projectId || scope.source_agi_id !== "nova" ||
+        !ROOT_DELEGATION_UUID.test(scope.parent_run_id) ||
+        (parentId !== null && parentId !== scope.parent_run_id)) return "AGI_DELEGATION_BUDGET_SCOPE_INVALID";
+    return attempts >= MAX_DELEGATION_FANOUT ? "AGI_DELEGATION_LIMIT_REACHED" : null;
+  };
+  return Object.freeze({
+    check,
+    reserve: (scope: RootDelegationScope) => {
+      const error = check(scope);
+      if (error) throw new Error(error);
+      parentId = scope.parent_run_id;
+      // Count attempts before writes, including an uncertain write or replay.
+      return ++attempts;
+    },
+  });
+}
+
 const SAFE_TOOL = /^[a-z0-9_.:-]+$/i;
 const SAFE_NATIVE_TOOL = /^[a-zA-Z0-9_-]{1,64}$/;
 const SENSITIVE_KEY = /(authorization|cookie|password|passwd|secret|token|api[_-]?key|private[_-]?key)/i;
@@ -262,6 +292,7 @@ export async function executeAgiMcpToolCalls(
     parent_run_id?: string | null; source_agi_id?: string | null;
     oidc_token?: string | null; delegation_block_reason?: string | null;
     created_by?: string | null;
+    delegation_budget?: RootDelegationBudget;
   },
 ): Promise<AgiMcpToolResult[]> {
   const registry = await ensureRegistry();
@@ -274,8 +305,7 @@ export async function executeAgiMcpToolCalls(
       const subject = String(call.args.subject ?? "").trim();
       const body = String(call.args.body ?? "").trim();
       const parentRunId = String(options.parent_run_id ?? "").trim() || null;
-      const depth = Number(call.args.delegation_depth ?? 0);
-      const fanout = Number(call.args.delegation_fanout ?? 0);
+      const depth = 0; // only direct children of the verified NOVA root
       const writePolicy = String(call.args.write_policy ?? "read_only").trim();
       // Queue insertion is a material database change even for read-only
       // specialist work. Do not let a viewer or an unverified worker dispatch.
@@ -297,8 +327,18 @@ export async function executeAgiMcpToolCalls(
         results.push({ id: call.id, name: call.qualified_name, executed: false, needs_approval: false, result: { ok: false, error: "AGI_DELEGATION_FIELDS_REQUIRED" } });
         continue;
       }
-      if (depth >= MAX_DELEGATION_DEPTH || fanout >= MAX_DELEGATION_FANOUT) {
-        results.push({ id: call.id, name: call.qualified_name, executed: false, needs_approval: false, result: { ok: false, error: "AGI_DELEGATION_LIMIT_REACHED" } });
+      // Native schema omits these fields. Legacy envelopes may send numeric
+      // zero, but cannot set their own counters, reset or coerce values.
+      if (["delegation_depth", "delegation_fanout"].some((key) =>
+        Object.hasOwn(call.args, key) && call.args[key] !== 0)) {
+        results.push({ id: call.id, name: call.qualified_name, executed: false, needs_approval: false, result: { ok: false, error: "AGI_DELEGATION_MODEL_COUNTERS_FORBIDDEN" } });
+        continue;
+      }
+      const scope = { project_id: options.project_id, parent_run_id: parentRunId ?? "", source_agi_id: options.source_agi_id };
+      const budget = options.delegation_budget;
+      const budgetError = budget ? budget.check(scope) : "AGI_DELEGATION_BUDGET_REQUIRED";
+      if (budgetError || !budget) {
+        results.push({ id: call.id, name: call.qualified_name, executed: false, needs_approval: false, result: { ok: false, error: budgetError ?? "AGI_DELEGATION_BUDGET_REQUIRED" } });
         continue;
       }
       if (!["read_only","owner_gate"].includes(writePolicy)) {
@@ -308,6 +348,7 @@ export async function executeAgiMcpToolCalls(
       try {
         const readiness = await inspectNovaDelegationReadiness(options.project_id, options.oidc_token);
         if (!readiness.ready) throw new Error(readiness.reason);
+        const fanout = budget.reserve(scope) - 1;
         const delegated = await createServerlessAgiTask({
           project_id: options.project_id, to_agi: target, subject, body,
           // Reuse the existing (project_id,idempotency_key) unique constraint

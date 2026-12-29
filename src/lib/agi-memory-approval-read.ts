@@ -9,7 +9,7 @@ import {
 export async function resolveApprovedMemoryIds(
   rows: readonly MirrorPolicyRow[],
   projectId: string,
-  nowMs = Date.now(),
+  nowMs?: number,
 ): Promise<ReadonlySet<string>> {
   if (rows.length > 100) throw new Error("AGI_MEMORY_APPROVAL_BATCH_OVER_LIMIT");
   const ids = Array.from(new Set(rows.map((row) => row.learning_event_id)
@@ -19,7 +19,7 @@ export async function resolveApprovedMemoryIds(
   if (ids.length) {
     const { data, error } = await createAdminSupabase()
       .from("agi_learning_events")
-      .select("id,project_id,status,source_hash")
+      .select("id,project_id,status,source_hash,valid_from,expires_at,contains_sensitive_data")
       .eq("project_id", projectId)
       .eq("status", "approved")
       .in("id", ids)
@@ -28,7 +28,9 @@ export async function resolveApprovedMemoryIds(
     for (const row of data) learning.set(row.id, row);
   }
 
+  // Evaluate at source-read completion, not before a potentially slow query.
+  const evaluatedAt = nowMs ?? Date.now();
   return new Set(rows.filter((row) => isMemoryApprovedForAgi(
-    row, learning, projectId, nowMs,
+    row, learning, projectId, evaluatedAt,
   )).map((row) => row.id));
 }

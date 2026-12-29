@@ -68,3 +68,66 @@ test("same thread and request trace identify a turn across runtime fallback", as
   assert.match(store, /`\$\{input\.request_trace_id\}:user`/);
   assert.match(store, /`\$\{input\.request_trace_id\}:assistant`/);
 });
+
+// Isolated module boundary: no real registry, Supabase or model transport.
+test("specialist dispatch cannot trust model counters or exceed the server turn budget across rounds", async () => {
+  const { registerHooks } = await import("node:module");
+  const writes = [];
+  let readinessChecks = 0;
+  const mocks = {
+    "@/lib/mcp/mcp-policy": { MCP_PROVIDER_IDS: ["agi", "github"], assertMcpReadToolPolicy: () => {}, isKnownMcpProviderId: () => true, isReadOnlyMcpTool: () => true },
+    "@/lib/mcp/mcp-registry": { getMcpRegistry: () => ({ isInitialized: true, getStatus: () => ({ providers: [] }) }) },
+    "@/lib/github-runtime-executor": { hasGitHubRuntimeToken: () => false },
+    "@/lib/nova-github-proposal": { NOVA_GITHUB_PROPOSAL_TOOL: "propose_code_change", parseNovaGithubCodeProposal: () => {}, serializeNovaGithubProposalArgs: () => {} },
+    "@/lib/mcp/mcp-github-read-arguments": { normalizeGitHubListCommitsArguments: () => {} },
+    "@/lib/serverless-agi-runtime": { createServerlessAgiTask: async (params) => {
+      writes.push(params);
+      if (params.subject === "uncertain") throw Error("fixture_uncertain");
+      return { ok: true, task_id: "task-" + writes.length };
+    } },
+    "@/lib/nova-agi-delegation-gate": { inspectNovaDelegationReadiness: async () => { readinessChecks++; return { ready: true }; }, novaDelegationDispatchConfigured: () => true },
+    "@/lib/hocker-capabilities-contract": { getHockerCapabilitiesContract: () => ({ capabilities: [] }) },
+  };
+  globalThis.__delegationBudgetTestMocks = mocks;
+  const hook = registerHooks({ resolve(spec, context, next) {
+    if (!mocks[spec]) return next(spec, context);
+    const code = Object.keys(mocks[spec]).map(k =>
+      "export const " + k + "=globalThis.__delegationBudgetTestMocks[" + JSON.stringify(spec) + "][" + JSON.stringify(k) + "];"
+    ).join("\n");
+    return { url: "data:text/javascript," + encodeURIComponent(code), shortCircuit: true };
+  } });
+  let runtime;
+  try { runtime = await import("../src/lib/agi-mcp-runtime.ts"); }
+  finally { hook.deregister(); delete globalThis.__delegationBudgetTestMocks; }
+  const parent = "00000000-0000-4000-8000-000000000011";
+  const call = (id, args = {}) => ({ id: String(id), provider: "agi", tool: "delegate", qualified_name: "agi.delegate",
+    args: { agi_id: "hostia", subject: "bounded test", body: "isolated test", intent: "analysis", write_policy: "read_only", ...args } });
+  const opts = { project_id: "hocker-one", allow_actions: true, parent_run_id: parent, source_agi_id: "nova", created_by: "fixture" };
+  const missing = await runtime.executeAgiMcpToolCalls([call("no-budget")], opts);
+  assert.equal(missing[0].executed, false, "no request-scoped budget must deny before any write");
+  assert.equal(writes.length, 0);
+  const budget = runtime.createRootDelegationBudget("hocker-one");
+  const scoped = { ...opts, delegation_budget: budget };
+  for (const invalid of [-1, 0.5, "0", 1, null, NaN, Infinity]) {
+    for (const field of ["delegation_depth", "delegation_fanout"]) {
+      const result = await runtime.executeAgiMcpToolCalls([call(field + String(invalid), { [field]: invalid })], scoped);
+      assert.equal(result[0].executed, false);
+    }
+  }
+  for (const mismatch of [{ source_agi_id: "shadows" }, { project_id: "other" }, { parent_run_id: "bad" }]) {
+    const result = await runtime.executeAgiMcpToolCalls([call("mismatch")], { ...scoped, ...mismatch });
+    assert.equal(result[0].executed, false);
+  }
+  assert.equal(writes.length, 0); assert.equal(readinessChecks, 0);
+  const first = await runtime.executeAgiMcpToolCalls(Array.from({length: 5}, (_, i) => call(i, i === 0 ? { subject: "uncertain" } : {})), scoped);
+  assert.equal(first.filter(r => r.executed).length, 4);
+  const foreignParent = await runtime.executeAgiMcpToolCalls([call("foreign")], { ...scoped, parent_run_id: "00000000-0000-4000-8000-000000000022" });
+  assert.equal(foreignParent[0].executed, false);
+  const second = await runtime.executeAgiMcpToolCalls(Array.from({length: 5}, (_, i) => call(i + 5)), scoped);
+  assert.equal(second.filter(r => r.executed).length, 3);
+  assert.equal(writes.length, 8, "uncertain DB outcome still consumes one server slot");
+  assert.deepEqual(writes.map(r => r.delegation_fanout), [1,2,3,4,5,6,7,8]);
+  assert.ok(writes.every(r => r.delegation_depth === 1 && r.parent_run_id === parent));
+  assert.ok(writes.every(r => r.context.delegation_depth === 1 && r.context.delegation_fanout === r.delegation_fanout));
+  assert.ok(second.slice(3).every(r => r.result.error === "AGI_DELEGATION_LIMIT_REACHED"));
+});

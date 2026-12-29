@@ -27,10 +27,14 @@ export type LearningPolicyRow = {
   project_id: string;
   status: string;
   source_hash: string | null;
+  valid_from: string | null;
+  expires_at: string | null;
+  contains_sensitive_data: boolean;
 };
 
 function validDate(value: string | null, nowMs: number, isStart: boolean): boolean {
   if (value === null) return !isStart;
+  if (typeof value !== "string" || !Number.isFinite(nowMs)) return false;
   const at = Date.parse(value);
   if (!Number.isFinite(at)) return false;
   return isStart ? at <= nowMs : at > nowMs;
@@ -51,8 +55,14 @@ export function isMemoryApprovedForAgi(
 
   if (row.learning_event_id) {
     const source = learning.get(row.learning_event_id);
-    return Boolean(source && source.project_id === projectId &&
-      source.status === "approved" && source.source_hash === row.source_hash);
+    // A live mirror cannot extend or override the original learning event's
+    // privacy or validity. Revoked, missing, stale and malformed provenance
+    // fails closed; the canonical migration exception below is unchanged.
+    return Boolean(source && source.id === row.learning_event_id &&
+      source.project_id === projectId && source.status === "approved" &&
+      source.source_hash === row.source_hash && source.contains_sensitive_data === false &&
+      validDate(source.valid_from, nowMs, true) &&
+      validDate(source.expires_at, nowMs, false));
   }
 
   // Legacy immutable profiles were published by a known, audited migration,
