@@ -522,13 +522,25 @@ export async function createServerlessAgiTask(params: {
   delegation_depth?: number;
   delegation_fanout?: number;
 }): Promise<JsonRecord> {
-  const profile = await loadProfile(params.to_agi);
-  const client = db();
-  const parentRunId = String(params.parent_run_id ?? "").trim() || null;
-  const delegationDepth = Math.max(0, Math.min(8, Number(params.delegation_depth ?? 0)));
-  const delegationFanout = Math.max(0, Math.min(8, Number(params.delegation_fanout ?? 0)));
+  const parentRunId = params.parent_run_id ?? null;
+  if (parentRunId !== null && (typeof parentRunId !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(parentRunId))) {
+    throw new Error("AGI_DELEGATION_PARENT_INVALID");
+  }
+  // Do not clamp, coerce or silently reset malformed lineage at the DB boundary.
+  const delegationDepth = params.delegation_depth === undefined ? 0 : params.delegation_depth;
+  const delegationFanout = params.delegation_fanout === undefined ? 0 : params.delegation_fanout;
+  if (!Number.isInteger(delegationDepth) || delegationDepth < 0 ||
+      !Number.isInteger(delegationFanout) || delegationFanout < 0 ||
+      delegationFanout > 8) throw new Error("AGI_DELEGATION_COUNTER_INVALID");
   if (delegationDepth > 0 && !parentRunId) throw new Error("AGI_PARENT_RUN_REQUIRED");
   if (delegationDepth >= 8) throw new Error("AGI_DELEGATION_DEPTH_LIMIT");
+  if ((!parentRunId && delegationFanout !== 0) ||
+      (parentRunId && (delegationDepth === 0 || delegationFanout === 0))) {
+    throw new Error("AGI_DELEGATION_LINEAGE_INVALID");
+  }
+  const profile = await loadProfile(params.to_agi);
+  const client = db();
 
   if (params.idempotency_key) {
     const { data: existing, error } = await client

@@ -16,6 +16,7 @@ import {
   buildAgiMcpResultBlock,
   buildAgiNativeMcpTools,
   collectAgiMcpDeferredActions,
+  createRootDelegationBudget,
   executeAgiMcpToolCalls,
   parseAgiMcpEnvelope,
   toLegacyAgiMcpToolCalls,
@@ -323,6 +324,7 @@ export async function runToolEnabledUnifiedNovaChat(params: {
   });
   const allToolResults: AgiMcpToolResult[] = [];
   let verifiedNovaParentRunId: string | null = null;
+  const delegationBudget = createRootDelegationBudget(params.project_id);
 
   for (let followUp = 0; followUp <= maxFollowUps; followUp += 1) {
     const resolvedCalls = freeOnlyChat ? [] : currentNativeCalls.length > 0
@@ -358,6 +360,7 @@ export async function runToolEnabledUnifiedNovaChat(params: {
           project_id: params.project_id,
           allow_actions: Boolean(params.allow_actions),
           parent_run_id: verifiedNovaParentRunId,
+          delegation_budget: delegationBudget,
           source_agi_id: "nova",
           created_by: params.user_id,
           oidc_token: params.oidc_token,

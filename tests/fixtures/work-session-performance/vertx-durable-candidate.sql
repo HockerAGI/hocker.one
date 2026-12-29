@@ -10,9 +10,13 @@ do $$ begin
   end if;
 end $$;
 create role hocker_vertx_txn_lab nologin noinherit nosuperuser nocreatedb nocreaterole nobypassrls;
+-- Separate fixed-argument snapshot/lock owner. PostgreSQL 17 MAINTAIN
+-- permits LOCK TABLE without granting DML. The role is NOLOGIN with no
+-- membership, and the fixed definer never runs maintenance commands.
+create role hocker_vertx_lock_lab nologin noinherit nosuperuser nocreatedb nocreaterole nobypassrls;
 create schema vertx_lab;
 revoke all on schema vertx_lab from public, anon, authenticated, service_role;
-grant usage, create on schema vertx_lab to hocker_vertx_txn_lab;
+grant usage, create on schema vertx_lab to hocker_vertx_txn_lab, hocker_vertx_lock_lab;
 -- The private journal is not a second queue or review store. It only records
 -- the one-use transaction binding, conservatively retaining expired attempts.
 create table vertx_lab.consumption (
@@ -34,15 +38,44 @@ create table vertx_lab.consumption (
 );
 revoke all on table vertx_lab.consumption from public, anon, authenticated, service_role;
 grant select, insert, update on table vertx_lab.consumption to hocker_vertx_txn_lab;
--- NOLOGIN role: no membership is granted. In production this authority must
--- not be service_role, shared Hocker internal keys or a caller-supplied role.
-grant select, update on public.agi_learning_events to hocker_vertx_txn_lab;
-grant select on public.agi_learning_reviews, public.agi_memory_mirror, public.project_members to hocker_vertx_txn_lab;
-grant select, insert, update on public.agi_tasks, public.agi_runs to hocker_vertx_txn_lab;
--- Fixture schema only; independent production privilege/RLS analysis required.
--- UPDATE on events and SELECT on linked tables are needed for the conservative
--- table/row locks below, but the two functions never mutate learning records.
-grant update on public.agi_learning_reviews, public.agi_memory_mirror, public.project_members to hocker_vertx_txn_lab;
+-- Neither role has login, membership, BYPASSRLS or a public RPC. Only the
+-- lock owner needs MAINTAIN privilege (PostgreSQL 17) to acquire the conservative
+-- locks; it has no DML grants and its SELECT-only RLS is defense in depth. The transaction
+-- owner cannot directly access learning/membership tables at all.
+grant select, maintain on public.agi_learning_events, public.agi_learning_reviews,
+  public.agi_memory_mirror, public.project_members, public.agi_tasks,
+  public.agi_runs to hocker_vertx_lock_lab;
+grant select, insert on public.agi_tasks, public.agi_runs to hocker_vertx_txn_lab;
+grant update(status,output,evidence,result_hash,completed_at,updated_at,last_heartbeat_at)
+  on public.agi_tasks to hocker_vertx_txn_lab;
+grant update(status,output,evidence,result_hash,finished_at)
+  on public.agi_runs to hocker_vertx_txn_lab;
+-- These policies apply ONLY to the disposable fixture. Production RLS and
+-- role grants must be separately reconciled; do not copy this DDL as a migration.
+do $$
+declare tab text;
+begin
+  foreach tab in array array['agi_learning_events','agi_learning_reviews','agi_memory_mirror','project_members','agi_tasks','agi_runs'] loop
+    execute format('alter table public.%I enable row level security',tab);
+    execute format('create policy vertx_lab_lock_read on public.%I for select to hocker_vertx_lock_lab using (project_id=%L)',tab,'hocker-one');
+  end loop;
+end $$;
+create policy vertx_lab_task_read on public.agi_tasks for select to hocker_vertx_txn_lab using (project_id='hocker-one');
+create policy vertx_lab_run_read on public.agi_runs for select to hocker_vertx_txn_lab using (project_id='hocker-one');
+create policy vertx_lab_task_insert on public.agi_tasks for insert to hocker_vertx_txn_lab with check (
+  project_id='hocker-one' and agi_id='vertx' and assigned_to='vertx' and status='working'
+  and exists(select 1 from vertx_lab.consumption c where c.task_id=agi_tasks.id and c.reservation_input=agi_tasks.input
+    and c.reservation_payload=agi_tasks.payload and c.consumed_at is null));
+create policy vertx_lab_run_insert on public.agi_runs for insert to hocker_vertx_txn_lab with check (
+  project_id='hocker-one' and agi_id='vertx' and status='running'
+  and exists(select 1 from vertx_lab.consumption c where c.run_id=agi_runs.id and c.task_id=agi_runs.task_id
+    and c.reservation_input=agi_runs.input and c.consumed_at is null));
+create policy vertx_lab_task_update on public.agi_tasks for update to hocker_vertx_txn_lab using (
+  project_id='hocker-one' and agi_id='vertx' and exists(select 1 from vertx_lab.consumption c where c.task_id=agi_tasks.id))
+  with check (project_id='hocker-one' and agi_id='vertx' and exists(select 1 from vertx_lab.consumption c where c.task_id=agi_tasks.id));
+create policy vertx_lab_run_update on public.agi_runs for update to hocker_vertx_txn_lab using (
+  project_id='hocker-one' and agi_id='vertx' and exists(select 1 from vertx_lab.consumption c where c.run_id=agi_runs.id and c.task_id=agi_runs.task_id))
+  with check (project_id='hocker-one' and agi_id='vertx' and exists(select 1 from vertx_lab.consumption c where c.run_id=agi_runs.id and c.task_id=agi_runs.task_id));
 
 -- Canonical JSON serialization for this ASCII-key, integer/string/bool/null
 -- contract. A fixture compares hashes with the released Node contract.
@@ -141,30 +174,49 @@ for each statement execute function vertx_lab.truncate_guard();
 create trigger vertx_lab_run_truncate_guard before truncate on public.agi_runs
 for each statement execute function vertx_lab.truncate_guard();
 
+-- Keep SQL's persisted-text alias detection at least as strict as the
+-- existing TS reserved-input predicate (ECMAScript trim incl. Unicode
+-- whitespace). A marker under any source is conflicting, not only SRE.
+create function vertx_lab.reserved_event_alias(p_key text,p_submitter text,p_evidence jsonb) returns boolean
+language sql immutable set search_path = pg_catalog
+as $$
+  select coalesce(btrim(p_key,U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF') like 'specialist.research.sre-monitoring.renewal.%',false)
+    or coalesce(btrim(p_key,U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF') like 'specialist.research.syntia-refresh.v1.%',false)
+    or coalesce(btrim(p_submitter,U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000\FEFF') in ('specialist-sre-renewal-v1','syntia-source-refresh-v1'),false)
+    or p_evidence#>'{specialist_research,renewal}' is not null
+    or p_evidence#>'{specialist_research,syntia_refresh}' is not null
+$$;
+
 -- Obtain a fresh snapshot only while a deterministic set of table/row locks
 -- exclude concurrent inserts (reviews/aliases/newer sources/extra runs).
 -- In production this coarse locking would need performance review and a
 -- narrower protocol across ALL writers. This lab does not alter prod locks.
 create function vertx_lab.lock_subject() returns jsonb
-language plpgsql security invoker set search_path = pg_catalog
+language plpgsql security definer set search_path = pg_catalog
 as $$
 declare v_event public.agi_learning_events%rowtype;
 declare v_predecessor public.agi_learning_events%rowtype;
 declare v_task public.agi_tasks%rowtype;
 declare v_run public.agi_runs%rowtype;
 begin
-  -- Consistent table-order locks also serialize the absent-row predicates.
+  -- A repeatable-read/serializable transaction may retain a snapshot from
+  -- before lock acquisition. Require READ COMMITTED at the helper boundary.
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'VERTX_ISOLATION_NOT_SUPPORTED'; end if;
+  -- Consistent table-order locks serialize absent-row predicates and block
+  -- writers already holding ROW EXCLUSIVE. They make redundant source row
+  -- locks unnecessary. No claim of production-scale contention readiness.
   lock table public.agi_learning_events, public.agi_learning_reviews,
     public.agi_memory_mirror, public.project_members, public.agi_tasks,
     public.agi_runs in share row exclusive mode;
   select * into strict v_event from public.agi_learning_events
-   where id='c5a04fea-ea01-54ae-8a4a-21c261f69fc7'::uuid for update;
+   where id='c5a04fea-ea01-54ae-8a4a-21c261f69fc7'::uuid;
   select * into strict v_predecessor from public.agi_learning_events
-   where id=(v_event.evidence#>>'{specialist_research,renewal,predecessor_id}')::uuid for update;
+   where id=(v_event.evidence#>>'{specialist_research,renewal,predecessor_id}')::uuid;
   select * into strict v_task from public.agi_tasks
-   where id='5e163aca-bc7f-4a3f-9994-1690abf3f871'::uuid for update;
+   where id='5e163aca-bc7f-4a3f-9994-1690abf3f871'::uuid;
   select * into strict v_run from public.agi_runs
-   where id='f0532101-9e2f-496a-a554-6072ed7f3e2a'::uuid for update;
+   where id='f0532101-9e2f-496a-a554-6072ed7f3e2a'::uuid;
   -- All comparisons reject NULL as well as discrepancies. These are
   -- structural DB checks in addition to the independently verified #552
   -- source semantics and exact server-trusted snapshots, not their replacement.
@@ -210,10 +262,9 @@ begin
     and (select count(*) from public.agi_runs r where r.task_id=v_task.id)=1
     and not exists(select 1 from public.agi_learning_events e where e.project_id='hocker-one' and e.id<>v_event.id and
        (e.canonical_memory_key=v_event.canonical_memory_key or e.source_hash=v_event.source_hash or
-        e.canonical_memory_key like 'specialist.research.sre-monitoring.renewal.%' or
-        e.submitted_by='specialist-sre-renewal-v1' or e.evidence#>'{specialist_research,renewal}' is not null or
-        (e.source_url=v_event.source_url and (e.canonical_memory_key like 'specialist.research.syntia-refresh.v1.%' or
-          e.submitted_by='syntia-source-refresh-v1' or e.evidence#>'{specialist_research,syntia_refresh}' is not null)) or
+        e.id in('ef0e68f9-565c-54b6-80b2-b8997fb34357'::uuid,'9ffcb0b5-3608-535c-86c0-415d397bc6a7'::uuid,
+          '290f262b-fbdd-5510-8788-cb87878d7c3c'::uuid,'77564d75-fbbd-5fd0-81a3-271f0560ad5e'::uuid) or
+        vertx_lab.reserved_event_alias(e.canonical_memory_key,e.submitted_by,e.evidence) or
         (e.source_url=v_event.source_url and e.official_source and e.applies_to_agi_ids && v_event.applies_to_agi_ids and e.created_at>=v_event.created_at)))
     and not exists(select 1 from public.agi_learning_reviews r where r.project_id='hocker-one' and r.learning_event_id in(v_event.id,v_predecessor.id))
     and not exists(select 1 from public.agi_memory_mirror r where r.project_id='hocker-one' and
@@ -388,7 +439,9 @@ end $$;
 -- owner postgres. No live enrollment, signer, route or identity.
 alter function vertx_lab.reserve(jsonb,jsonb,jsonb,text) owner to hocker_vertx_txn_lab;
 alter function vertx_lab.consume(uuid,jsonb,text) owner to hocker_vertx_txn_lab;
-revoke create on schema vertx_lab from hocker_vertx_txn_lab;
+alter function vertx_lab.lock_subject() owner to hocker_vertx_lock_lab;
+revoke create on schema vertx_lab from hocker_vertx_txn_lab, hocker_vertx_lock_lab;
 revoke all on all functions in schema vertx_lab from public, anon, authenticated, service_role;
 grant execute on function vertx_lab.canonical_json(jsonb),vertx_lab.hash_json(jsonb),vertx_lab.transcript_hash(jsonb),vertx_lab.lock_subject() to hocker_vertx_txn_lab;
+grant execute on function vertx_lab.canonical_json(jsonb),vertx_lab.hash_json(jsonb),vertx_lab.reserved_event_alias(text,text,jsonb) to hocker_vertx_lock_lab;
 commit;

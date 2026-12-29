@@ -155,3 +155,51 @@ test("legacy serverless runtime stays available only as rollback/compatibility c
   assert.doesNotMatch(unified, /runUnifiedNovaChat/);
   assert.match(chat, /runToolEnabledUnifiedNovaChat/);
 });
+
+test("direct task reservation rejects malformed or unbound lineage and planned Shadows before queue writes", async () => {
+  const { registerHooks } = await import("node:module");
+  const inserted = [];
+  const client = { from(table) {
+    if (table === "agis") return { select() { return { eq(_, id) { return { async maybeSingle() { return { data: { id, name: id, meta: {} }, error: null }; } }; } }; } };
+    assert.equal(table, "agi_tasks");
+    return { insert(row) { inserted.push(row); return { select() { return { async single() { return { data: { id:"fixture", ...row }, error: null }; } }; } }; } };
+  } };
+  const mocks = {
+    "@/lib/cloudflare-zero-credit-policy": { cloudflareZeroCreditMode: () => true },
+    "@/lib/hocker-agi-canon": { HOCKER_AGI_CANON_VERSION: "fixture" },
+    "@/lib/hocker-agi-operational": {
+      buildCanonicalProfilePrompt: () => "", canonicalAgiId: x => x === "shadows_ia" ? "shadows" : x,
+      isOperationalAgi: x => x !== "shadows", requireCanonicalAgi: id => ({ id, name:id }), routeChatProfile: () => "nova",
+    },
+    "@/lib/supabase-admin": { createAdminSupabase: () => client },
+    "@/lib/agi-stale-backlog-gate": { assertAgiBacklogReviewed: async () => {} },
+    "@/lib/agi-model-providers/types": { normalizeAgiUsage: x => x },
+  };
+  globalThis.__taskLineageTestMocks = mocks;
+  const hook = registerHooks({ resolve(spec, context, next) {
+    if (!mocks[spec]) return next(spec, context);
+    const code = Object.keys(mocks[spec]).map(k =>
+      "export const "+k+"=globalThis.__taskLineageTestMocks["+JSON.stringify(spec)+"]["+JSON.stringify(k)+"];"
+    ).join("\n");
+    return { url:"data:text/javascript,"+encodeURIComponent(code),shortCircuit:true };
+  } });
+  let runtime;
+  try { runtime = await import("../src/lib/serverless-agi-runtime.ts"); }
+  finally { hook.deregister(); delete globalThis.__taskLineageTestMocks; }
+  const base = { project_id:"hocker-one",to_agi:"hostia",subject:"fixture",body:"fixture",intent:"analysis",priority:"normal",write_policy:"read_only",context:{} };
+  const parent = "00000000-0000-4000-8000-000000000011";
+  for (const patch of [{delegation_depth:-1},{delegation_depth:0.5},{delegation_depth:"0"},
+    {delegation_fanout:-1},{delegation_fanout:NaN},{delegation_fanout:1},{delegation_depth:1},
+    {parent_run_id:parent},{parent_run_id:"bad",delegation_depth:1,delegation_fanout:1},
+    {parent_run_id:parent,delegation_depth:1,delegation_fanout:9},
+    {parent_run_id:parent,delegation_depth:8,delegation_fanout:1},
+    {parent_run_id:parent,delegation_depth:1,delegation_fanout:0}]) {
+    await assert.rejects(runtime.createServerlessAgiTask({...base,...patch}), /AGI_DELEGATION|AGI_PARENT_RUN_REQUIRED/);
+  }
+  for (const id of ["shadows","shadows_ia"])
+    await assert.rejects(runtime.createServerlessAgiTask({...base,to_agi:id}),/AGI_PROFILE_NOT_OPERATIONAL/);
+  assert.equal(inserted.length,0);
+  await runtime.createServerlessAgiTask(base);
+  await runtime.createServerlessAgiTask({...base,parent_run_id:parent,delegation_depth:1,delegation_fanout:8});
+  assert.deepEqual(inserted.map(r=>[r.parent_run_id,r.delegation_depth,r.delegation_fanout]),[[null,0,0],[parent,1,8]]);
+});

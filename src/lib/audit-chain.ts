@@ -21,9 +21,15 @@ type AuditFingerprintResult = {
   fingerprint: string;
   valid: boolean;
   last_created_at: string | null;
-  signed_count?: number;
-  legacy_count?: number;
-  first_invalid_seq?: number | null;
+  signed_count: number;
+  legacy_count: number;
+  partial_count: number;
+  rows_checked: number;
+  total_count: number | null;
+  complete: boolean;
+  all_rows_verified: boolean;
+  verification_status: "verified_signed_chain" | "no_signed_evidence" | "incomplete" | "invalid";
+  first_invalid_seq: number | null;
 };
 
 const SELECT_COLUMNS =
@@ -115,12 +121,12 @@ function toChainRow(row: AuditDbRow): AuditChainRow {
   };
 }
 
-async function loadAuditRows(project_id: string, limit = 5000): Promise<AuditDbRow[]> {
+async function loadAuditRows(project_id: string, limit = 5000) {
   const sb = createAdminSupabase();
 
-  const { data, error } = await sb
+  const { data, error, count } = await sb
     .from("audit_logs")
-    .select(SELECT_COLUMNS)
+    .select(SELECT_COLUMNS, { count: "exact" })
     .eq("project_id", project_id)
     .order("created_at", { ascending: true })
     .order("id", { ascending: true })
@@ -130,7 +136,11 @@ async function loadAuditRows(project_id: string, limit = 5000): Promise<AuditDbR
     throw new Error(`No se pudo cargar la cadena de auditoría: ${error.message}`);
   }
 
-  return (data ?? []) as AuditDbRow[];
+  // PostgREST may cap the response below the requested limit. A valid prefix
+  // is not proof of the whole observed chain.
+  const rows = Array.isArray(data) ? data as AuditDbRow[] : [];
+  const totalCount = typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : null;
+  return { rows, totalCount, complete: Array.isArray(data) && totalCount === rows.length };
 }
 
 async function loadChainHead(
@@ -258,119 +268,107 @@ export async function auditTrailEvent(args: {
   });
 }
 
+/** Report the same bounded, verified snapshot as the verifier. A metadata
+ * fingerprint alone is not proof of cryptographic integrity. */
 export async function createAuditFingerprint(
   project_id: string,
 ): Promise<AuditFingerprintResult> {
-  const sb = createAdminSupabase();
-
-  const head = await loadChainHead(project_id);
-
-  const { count, error: countError } = await sb
-    .from("audit_logs")
-    .select("id", { count: "exact", head: true })
-    .eq("project_id", project_id);
-
-  if (countError) {
-    throw new Error(`No se pudo contar la auditoría: ${countError.message}`);
-  }
-
-  const { data: latest, error: latestError } = await sb
-    .from("audit_logs")
-    .select("created_at")
-    .eq("project_id", project_id)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
-
-  if (latestError) {
-    throw new Error(`No se pudo leer la auditoría: ${latestError.message}`);
-  }
-
-  return {
-    project_id,
-    count: count ?? 0,
-    fingerprint: head?.row_hash ?? "GENESIS",
-    valid: true,
-    last_created_at: latest?.created_at ?? null,
-  };
+  return verifyAuditChain(project_id);
 }
 
 /**
- * Verifies the persisted, signed audit chain for a project. Each signed row is
- * re-hashed and its HMAC signature recomputed from the STORED data and compared
- * to the STORED signature (tamper of any field breaks the match), and each row's
- * prev_hash is checked against the previous signed row_hash (deletion/reorder
- * breaks the link). Pre-migration rows without a signature are counted as
- * "legacy" and never cause a false failure.
+ * Cryptographic verification is scoped to signed rows in the complete
+ * observed project snapshot, not a compliance opinion or proof that no
+ * historical tail was ever deleted. Completely unsigned legacy rows are
+ * reported separately and never counted as verified. Partial metadata is
+ * invalid, not legacy. A successful signed chain with unsigned legacy rows
+ * therefore still has all_rows_verified=false.
  */
 export async function verifyAuditChain(
   project_id: string,
   limit = 5000,
-): Promise<AuditFingerprintResult & { rows_checked: number }> {
-  const rows = await loadAuditRows(project_id, limit);
-  const secret = auditSecret();
+): Promise<AuditFingerprintResult> {
+  const { rows, totalCount, complete } = await loadAuditRows(project_id, limit);
 
-  const signed = rows
-    .filter(
-      (row) =>
-        row.signature != null &&
-        row.seq != null &&
-        row.row_hash != null &&
-        row.prev_hash != null,
-    )
-    .sort((a, b) => Number(a.seq) - Number(b.seq));
+  const isLegacy = (row: AuditDbRow) => row.seq === null &&
+    row.prev_hash === null && row.row_hash === null && row.signature === null;
+  const isSigned = (row: AuditDbRow) => row.seq != null &&
+    row.prev_hash != null && row.row_hash != null && row.signature != null;
+  const legacyCount = rows.filter(isLegacy).length;
+  const signed = rows.filter(isSigned).sort((a, b) => Number(a.seq) - Number(b.seq));
+  const partialCount = rows.length - legacyCount - signed.length;
 
-  const legacyCount = rows.length - signed.length;
-
-  let valid = true;
+  let invalid = partialCount > 0 || rows.some(row => row.project_id !== project_id);
   let expectedPrev = "GENESIS";
+  let expectedSeq = 1;
   let fingerprint = "GENESIS";
   let firstInvalidSeq: number | null = null;
-
-  for (const row of signed) {
-    const fields = signingFieldsFromContext(row.context);
-
-    const rowOk = verifyAuditRow({
-      secret,
-      row: {
-        project_id: row.project_id ?? "",
-        seq: Number(row.seq),
-        prev_hash: row.prev_hash as string,
-        row_hash: row.row_hash as string,
-        event_type: fields.event_type,
-        entity_type: fields.entity_type,
-        entity_id: fields.entity_id,
-        actor_type: fields.actor_type,
-        actor_id: fields.actor_id,
-        role: fields.role,
-        action: row.action,
-        severity: fields.severity,
-        payload: fields.payload,
-        created_at: canonicalTimestamp(row.created_at),
-        signature: row.signature as string,
-      },
-    });
-
-    const linkOk = (row.prev_hash as string) === expectedPrev;
-
-    if (!rowOk || !linkOk) {
-      valid = false;
-      if (firstInvalidSeq === null) firstInvalidSeq = Number(row.seq);
+  let rowsChecked = 0;
+  // No integrity result can be asserted for a truncated snapshot. An
+  // entirely unsigned historical snapshot also does not require a signer.
+  if (complete && signed.length > 0) {
+    const secret = auditSecret();
+    for (const row of signed) {
+      const fields = signingFieldsFromContext(row.context);
+      const seq = Number(row.seq);
+      const sequenceOk = Number.isSafeInteger(seq) && seq === expectedSeq &&
+        (typeof row.seq !== "string" || String(seq) === row.seq);
+      let rowOk = false;
+      try {
+        rowOk = sequenceOk && verifyAuditRow({
+          secret,
+          row: {
+            project_id: row.project_id ?? "",
+            seq,
+            prev_hash: row.prev_hash as string,
+            row_hash: row.row_hash as string,
+            event_type: fields.event_type,
+            entity_type: fields.entity_type,
+            entity_id: fields.entity_id,
+            actor_type: fields.actor_type,
+            actor_id: fields.actor_id,
+            role: fields.role,
+            action: row.action,
+            severity: fields.severity,
+            payload: fields.payload,
+            created_at: canonicalTimestamp(row.created_at),
+            signature: row.signature as string,
+          },
+        });
+      } catch {
+        // Malformed stored signed fields must not pass or be downgraded.
+        rowOk = false;
+      }
+      rowsChecked++;
+      if (!rowOk || row.prev_hash !== expectedPrev || row.project_id !== project_id) {
+        invalid = true;
+        if (firstInvalidSeq === null && Number.isSafeInteger(seq)) firstInvalidSeq = seq;
+      }
+      fingerprint = row.row_hash as string;
+      expectedPrev = row.row_hash as string;
+      expectedSeq++;
     }
-
-    fingerprint = row.row_hash as string;
-    expectedPrev = row.row_hash as string;
   }
 
+  const verification_status = !complete ? "incomplete"
+    : invalid ? "invalid"
+    : signed.length === 0 ? "no_signed_evidence"
+    : "verified_signed_chain";
+  const valid = verification_status === "verified_signed_chain";
   return {
     project_id,
     count: rows.length,
+    total_count: totalCount,
+    complete,
     fingerprint,
     valid,
-    last_created_at: rows.at(-1)?.created_at ?? null,
-    rows_checked: signed.length,
+    verification_status,
+    all_rows_verified: valid && legacyCount === 0,
+    last_created_at: complete ? rows.at(-1)?.created_at ?? null : null,
+    rows_checked: rowsChecked,
     signed_count: signed.length,
     legacy_count: legacyCount,
+    partial_count: partialCount,
     first_invalid_seq: firstInvalidSeq,
   };
 }
