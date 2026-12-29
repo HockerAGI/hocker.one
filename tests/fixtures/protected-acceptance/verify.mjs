@@ -403,7 +403,7 @@ try {
   const revocable=await identity("viewer");
   const privateSession={id:randomUUID(),thread_id:randomUUID(),project_id:"hocker-one",agi_id:"nova",user_id:revocable.id,channel:"hocker-one",surface:"nova-chat",summary:"PRIVATE_LOCAL_SUMMARY"};
   checked(await admin.from("agi_sessions").insert(privateSession),"seed local private session");
-  const privateMessage={id:randomUUID(),session_id:privateSession.id,project_id:"hocker-one",agi_id:"nova",role:"user",content:"PRIVATE_LOCAL_MESSAGE"};
+  const privateMessage={id:randomUUID(),session_id:privateSession.id,project_id:"hocker-one",agi_id:"nova",role:"user",content:"PRIVATE_LOCAL_MESSAGE",meta:{}};
   const echo={...privateMessage,id:randomUUID(),role:"assistant",content:"PRIVATE_PRIOR_ECHO",meta:{private_preference_scope:"explicit_request_only"}};
   checked(await admin.from("agi_messages").insert([privateMessage,echo,{...privateMessage,id:randomUUID(),agi_id:"other",content:"WRONG_AGI_PRIVATE"},{...privateMessage,id:randomUUID(),project_id:"other",content:"WRONG_PROJECT_PRIVATE"}]),"seed local scoped messages");
   const scoped={session_id:privateSession.id,project_id:"hocker-one",agi_id:"nova",user_id:revocable.id};
