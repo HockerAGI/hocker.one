@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import { submitSyntiaMemoryProposal } from "@/lib/syntia-memory-write-gate";
-import { createAdminSupabase } from "@/lib/supabase-admin";
 
 type LearningCandidate = {
   title: string;
@@ -63,19 +62,15 @@ export async function extractLearningCandidate(input: {
   trace_id?: string | null;
   target_agi_ids?: string[];
 }): Promise<LearningCandidate | null> {
+  // A private conversation is not shared-learning consent. Even redacted or
+  // compacted text can contain confidential decisions or personal data; never
+  // copy a chat into the shared proposal queue automatically. Explicit reviewed
+  // intake remains separate. Operational task extraction is unchanged here.
+  if (input.assistant_message_id !== undefined) return null;
   const candidate = buildCandidate(input);
-  const learning_processed_at = new Date().toISOString();
-
-  if (!candidate) {
-    if (input.assistant_message_id) {
-      await createAdminSupabase()
-        .from("agi_messages")
-        .update({ learning_processed_at })
-        .eq("id", input.assistant_message_id)
-        .is("learning_processed_at", null);
-    }
-    return null;
-  }
+  // Private conversations remain private (including their learning_processed_at
+  // marker); no database mutation occurs for excluded chat input.
+  if (!candidate) return null;
 
   const traceId = input.trace_id || randomUUID();
   await submitSyntiaMemoryProposal(
@@ -101,13 +96,5 @@ export async function extractLearningCandidate(input: {
     traceId,
   );
 
-  if (input.assistant_message_id) {
-    const { error } = await createAdminSupabase()
-      .from("agi_messages")
-      .update({ learning_processed_at })
-      .eq("id", input.assistant_message_id)
-      .is("learning_processed_at", null);
-    if (error) throw new Error(`AGI_LEARNING_MARK_FAILED: ${error.message}`);
-  }
   return candidate;
 }

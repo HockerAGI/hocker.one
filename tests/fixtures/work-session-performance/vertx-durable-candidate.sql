@@ -10,9 +10,8 @@ do $$ begin
   end if;
 end $$;
 create role hocker_vertx_txn_lab nologin noinherit nosuperuser nocreatedb nocreaterole nobypassrls;
--- Separate fixed-argument snapshot/lock owner. PostgreSQL 17 MAINTAIN
--- permits LOCK TABLE without granting DML. The role is NOLOGIN with no
--- membership, and the fixed definer never runs maintenance commands.
+-- Separate fixed-argument snapshot/lock owner. The coordinated gate needs
+-- only SELECT under RLS; no MAINTAIN/DML, login or membership.
 create role hocker_vertx_lock_lab nologin noinherit nosuperuser nocreatedb nocreaterole nobypassrls;
 create schema vertx_lab;
 revoke all on schema vertx_lab from public, anon, authenticated, service_role;
@@ -38,11 +37,11 @@ create table vertx_lab.consumption (
 );
 revoke all on table vertx_lab.consumption from public, anon, authenticated, service_role;
 grant select, insert, update on table vertx_lab.consumption to hocker_vertx_txn_lab;
--- Neither role has login, membership, BYPASSRLS or a public RPC. Only the
--- lock owner needs MAINTAIN privilege (PostgreSQL 17) to acquire the conservative
--- locks; it has no DML grants and its SELECT-only RLS is defense in depth. The transaction
--- owner cannot directly access learning/membership tables at all.
-grant select, maintain on public.agi_learning_events, public.agi_learning_reviews,
+-- Neither role has login, membership, BYPASSRLS or a public RPC. The
+-- snapshot owner needs SELECT only; the gate uses transaction advisory locks,
+-- so MAINTAIN and DML are removed. The transaction owner cannot directly
+-- access learning/membership tables at all.
+grant select on public.agi_learning_events, public.agi_learning_reviews,
   public.agi_memory_mirror, public.project_members, public.agi_tasks,
   public.agi_runs to hocker_vertx_lock_lab;
 grant select, insert on public.agi_tasks, public.agi_runs to hocker_vertx_txn_lab;
@@ -159,20 +158,63 @@ for each row execute function vertx_lab.row_guard();
 create trigger vertx_lab_run_guard before insert or update or delete on public.agi_runs
 for each row execute function vertx_lab.row_guard();
 
+-- LAB coordination: every ordinary DML writer takes a shared, transaction-
+-- lifetime advisory lock before touching any of the six predicate tables.
+-- A fixed key pair (positive int32, database scoped, dedicated to this lab)
+-- is intentionally global to this one lab subject: unrelated writers can
+-- overlap with each other, but all may be denied briefly during VERTX.
+-- Use TRY rather than wait for ordinary writes: an existing generic RPC can
+-- have acquired a SELECT FOR UPDATE row lock before this trigger, and waiting
+-- for VERTX's exclusive gate would risk a lock-order cycle. Busy is an explicit
+-- rollback/conflict, NOT eligibility or authorization. No automatic retry.
+-- The row fallback and ALWAYS mode also defend against statement-trigger
+-- omission in row-oriented paths; trusted DDL/trigger owners, partitions,
+-- replication and production-wide collision/lock-timeout review remain out
+-- of scope. This is not a migration or an identity/permission activation.
+create function vertx_lab.writer_coordination() returns trigger
+language plpgsql security invoker set search_path = pg_catalog
+as $$
+begin
+  -- Dedicated writes already hold the exclusive gate. Do NOT try to acquire
+  -- a weaker lock behind queued exclusive contenders: verify the actual gate
+  -- and exact NOLOGIN function-owner role instead. No caller-supplied flag.
+  if current_user='hocker_vertx_txn_lab' then
+    if not exists(select 1 from pg_locks where locktype='advisory' and pid=pg_backend_pid()
+      and classid=1447384148::oid and objid=552001::oid and objsubid=2
+      and mode='ExclusiveLock' and granted) then
+      raise exception 'VERTX_COORDINATION_REQUIRED';
+    end if;
+  elsif not pg_try_advisory_xact_lock_shared(1447384148,552001) then
+    raise exception using errcode='55P03',message='VERTX_COORDINATION_BUSY';
+  end if;
+  if tg_level='STATEMENT' then return null; end if;
+  if tg_op='DELETE' then return old; end if;
+  return new;
+end $$;
+
+-- TRUNCATE obtains ACCESS EXCLUSIVE before its statement trigger and cannot
+-- participate in this DML protocol. Deny it unconditionally on predicate
+-- tables; trusted schema maintenance requires a separate quiescence plan.
 create function vertx_lab.truncate_guard() returns trigger
 language plpgsql security invoker set search_path = pg_catalog
 as $$
 begin
-  if exists(select 1 from public.agi_tasks t where t.idempotency_key like 'vertx-sre-durable-receipt-v1:%'
-    or t.input->>'version'='vertx-sre-durable-receipt-v1' or t.payload->>'source'='vertx-sre-durable-receipt-v1') then
-    raise exception 'VERTX_RESERVED_TRUNCATE_DENIED';
-  end if;
-  return null;
+  raise exception 'VERTX_RESERVED_TRUNCATE_DENIED';
 end $$;
-create trigger vertx_lab_task_truncate_guard before truncate on public.agi_tasks
-for each statement execute function vertx_lab.truncate_guard();
-create trigger vertx_lab_run_truncate_guard before truncate on public.agi_runs
-for each statement execute function vertx_lab.truncate_guard();
+do $$
+declare tab text;
+begin
+  foreach tab in array array['agi_learning_events','agi_learning_reviews','agi_memory_mirror','project_members','agi_tasks','agi_runs'] loop
+    execute format('create trigger vertx_lab_coord_statement before insert or update or delete on public.%I for each statement execute function vertx_lab.writer_coordination()',tab);
+    execute format('create trigger vertx_lab_coord_row before insert or update or delete on public.%I for each row execute function vertx_lab.writer_coordination()',tab);
+    execute format('create trigger vertx_lab_truncate_guard before truncate on public.%I for each statement execute function vertx_lab.truncate_guard()',tab);
+    execute format('alter table public.%I enable always trigger vertx_lab_coord_statement',tab);
+    execute format('alter table public.%I enable always trigger vertx_lab_coord_row',tab);
+    execute format('alter table public.%I enable always trigger vertx_lab_truncate_guard',tab);
+  end loop;
+end $$;
+alter table public.agi_tasks enable always trigger vertx_lab_task_guard;
+alter table public.agi_runs enable always trigger vertx_lab_run_guard;
 
 -- Keep SQL's persisted-text alias detection at least as strict as the
 -- existing TS reserved-input predicate (ECMAScript trim incl. Unicode
@@ -187,10 +229,10 @@ as $$
     or p_evidence#>'{specialist_research,syntia_refresh}' is not null
 $$;
 
--- Obtain a fresh snapshot only while a deterministic set of table/row locks
--- exclude concurrent inserts (reviews/aliases/newer sources/extra runs).
--- In production this coarse locking would need performance review and a
--- narrower protocol across ALL writers. This lab does not alter prod locks.
+-- Obtain a fresh snapshot only after the exclusive gate defeats concurrent
+-- shared-writer transactions (including absent-row predicates). The two
+-- dedicated operations must start without a held gate: a prior shared writer
+-- transaction must not upgrade, and a caller-held session lock is not proof.
 create function vertx_lab.lock_subject() returns jsonb
 language plpgsql security definer set search_path = pg_catalog
 as $$
@@ -203,12 +245,16 @@ begin
   -- before lock acquisition. Require READ COMMITTED at the helper boundary.
   if current_setting('transaction_isolation') <> 'read committed' then
     raise exception 'VERTX_ISOLATION_NOT_SUPPORTED'; end if;
-  -- Consistent table-order locks serialize absent-row predicates and block
-  -- writers already holding ROW EXCLUSIVE. They make redundant source row
-  -- locks unnecessary. No claim of production-scale contention readiness.
-  lock table public.agi_learning_events, public.agi_learning_reviews,
-    public.agi_memory_mirror, public.project_members, public.agi_tasks,
-    public.agi_runs in share row exclusive mode;
+  -- pg_locks uses classid/objid for the two-int advisory key and objsubid=2.
+  -- Reject before requesting exclusive: no shared-to-exclusive lock upgrade,
+  -- same-transaction repeat or externally preheld session lock is accepted.
+  if exists(select 1 from pg_locks where locktype='advisory' and pid=pg_backend_pid()
+    and classid=1447384148::oid and objid=552001::oid and objsubid=2 and granted) then
+    raise exception 'VERTX_COORDINATION_PREHELD';
+  end if;
+  perform pg_advisory_xact_lock(1447384148,552001);
+  -- Volatile READ COMMITTED statements below obtain fresh snapshots only after
+  -- earlier writer transactions complete. The gate remains through commit.
   select * into strict v_event from public.agi_learning_events
    where id='c5a04fea-ea01-54ae-8a4a-21c261f69fc7'::uuid;
   select * into strict v_predecessor from public.agi_learning_events

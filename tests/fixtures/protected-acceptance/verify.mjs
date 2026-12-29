@@ -392,6 +392,43 @@ try {
   checked(await admin.from("agi_sessions").update({consent_state:"revoked"}).eq("id",destination.id),"revoke destination");
   assert.equal((await recall(input)).status,"unverified");
   console.log("PASS real PostgREST explicit prior preference: owner isolation, scope, recency, revocation, no provider");
+  // Exercise raw-context boundary with real Auth membership and PostgREST joins.
+  const loadContext=storeExports.loadAgiConversationContext;
+  const contextScope={session_id:own.id,project_id:"hocker-one",agi_id:"nova",user_id:owner.id};
+  assert.ok((await loadContext(contextScope)).recent_messages.length>0);
+  await assert.rejects(loadContext({...contextScope,user_id:null}),/AGI_PRIVATE_SESSION_ACCESS/);
+  await assert.rejects(loadContext({...contextScope,user_id:viewer.id}),/AGI_PRIVATE_SESSION_ACCESS/);
+  await assert.rejects(loadContext({...contextScope,session_id:destination.id}),/AGI_PRIVATE_SESSION_ACCESS/);
+
+  const revocable=await identity("viewer");
+  const privateSession={id:randomUUID(),thread_id:randomUUID(),project_id:"hocker-one",agi_id:"nova",user_id:revocable.id,channel:"hocker-one",surface:"nova-chat",summary:"PRIVATE_LOCAL_SUMMARY"};
+  checked(await admin.from("agi_sessions").insert(privateSession),"seed local private session");
+  const privateMessage={id:randomUUID(),session_id:privateSession.id,project_id:"hocker-one",agi_id:"nova",role:"user",content:"PRIVATE_LOCAL_MESSAGE",meta:{}};
+  const echo={...privateMessage,id:randomUUID(),role:"assistant",content:"PRIVATE_PRIOR_ECHO",meta:{private_preference_scope:"explicit_request_only"}};
+  checked(await admin.from("agi_messages").insert([privateMessage,echo,{...privateMessage,id:randomUUID(),agi_id:"other",content:"WRONG_AGI_PRIVATE"},{...privateMessage,id:randomUUID(),project_id:"other",content:"WRONG_PROJECT_PRIVATE"}]),"seed local scoped messages");
+  const scoped={session_id:privateSession.id,project_id:"hocker-one",agi_id:"nova",user_id:revocable.id};
+  const normal=await loadContext(scoped);
+  assert.equal(normal.summary,"PRIVATE_LOCAL_SUMMARY");
+  assert.deepEqual(Array.from(normal.recent_messages,row=>row.content),["PRIVATE_LOCAL_MESSAGE"]);
+  assert.equal((await loadContext({...scoped,include_prior_recall_replies:true})).recent_messages.length,2);
+  checked(await admin.from("agi_sessions").update({retention_policy:"ephemeral"}).eq("id",privateSession.id),"mark local session ephemeral");
+  await assert.rejects(loadContext(scoped),/AGI_PRIVATE_SESSION_ACCESS/);
+  checked(await admin.from("agi_sessions").update({retention_policy:"durable",consent_state:"revoked"}).eq("id",privateSession.id),"revoke local private session");
+  await assert.rejects(loadContext(scoped),/AGI_PRIVATE_SESSION_ACCESS/);
+  const listAfterRevoke=await get(history,revocable,200,"local revoked history list");
+  assert.ok(!listAfterRevoke.sessions.some(row=>row.id===privateSession.id));
+  checked(await admin.from("agi_sessions").update({consent_state:"authorized"}).eq("id",privateSession.id),"restore disposable local consent for membership predicate");
+  await priorFixture(revocable.id,"Prefiero respuestas breves.","2026-01-01T00:00:00Z");
+  assert.equal((await recall({...scoped,kind:"style"})).status,"found");
+  // Membership deletion is performed ONLY inside the disposable test database;
+  // do not broaden any application service-role grants for this fixture.
+  const revokeMembership=spawnSync("docker",["exec","-i","supabase_db_hocker-acceptance","psql","-X","-v","ON_ERROR_STOP=1","-U","postgres","-d","postgres"],{input:`delete from public.project_members where project_id='hocker-one' and user_id='${revocable.id}';`,encoding:"utf8",timeout:30000});
+  assert.equal(revokeMembership.status,0,"isolated membership deletion");
+  await assert.rejects(loadContext(scoped),/AGI_PRIVATE_SESSION_ACCESS/);
+  assert.equal((await recall({...scoped,kind:"style"})).status,"unverified");
+  await get(history,revocable,403,"actual revoked membership history denied");
+  console.log("PASS real PostgREST private session scope, revoked consent, membership removal and explicit-only recall echo");
+
   // Actual PostgREST join for the new chat-origin source contract; no provider or task writes.
   const delegationContract = {}, delegationSource = {};
   compileFixture("src/lib/nova-chat-delegation-contract.ts",delegationContract,()=>{throw new Error("unexpected import");});

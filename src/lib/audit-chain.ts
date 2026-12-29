@@ -1,5 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { createAdminSupabase } from "@/lib/supabase-admin";
-import { signAuditRow, verifyAuditRow } from "./audit-signature";
+import {
+  AUDIT_SIGNATURE_SCHEMA_KEY,
+  AUDIT_SIGNATURE_SCHEMA_V2,
+  canonicalAuditJson,
+  signAuditRowV2,
+  verifyAuditRow,
+  verifyAuditRowV2,
+} from "./audit-signature";
 import type { AuditActorType, AuditChainRow, AuditSeverity } from "./audit-types";
 
 type AuditDbRow = {
@@ -22,6 +30,11 @@ type AuditFingerprintResult = {
   valid: boolean;
   last_created_at: string | null;
   signed_count: number;
+  v1_signed_count: number;
+  v2_signed_count: number;
+  unknown_signed_schema_count: number;
+  all_rows_content_bound: boolean;
+  external_anchor_verified: false;
   legacy_count: number;
   partial_count: number;
   rows_checked: number;
@@ -55,6 +68,62 @@ function canonicalTimestamp(value: string): string {
   return date.toISOString();
 }
 
+const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const HASH = /^[a-f0-9]{64}$/;
+
+function canonicalBoundTimestamp(value: string): string {
+  // Database serialization may change offset/trailing zeroes. A real change
+  // below millisecond resolution must not be silently truncated by Date.
+  const match = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.(\d{1,6}))?(?:Z|[+-]\d{2}:\d{2})$/.exec(value);
+  if (!match || (match[1] ?? "").slice(3).replaceAll("0", "") !== "") {
+    throw new Error("Invalid V2 audit timestamp precision");
+  }
+  return canonicalTimestamp(value);
+}
+
+function sequenceValue(value: AuditDbRow["seq"]): number | null {
+  if (typeof value !== "number" && typeof value !== "string") return null;
+  const seq = Number(value);
+  return Number.isSafeInteger(seq) && seq > 0 &&
+    (typeof value !== "string" || String(seq) === value) ? seq : null;
+}
+
+function signatureSchema(context: AuditDbRow["context"]): "v1" | "v2" | "unknown" {
+  if (!context || !Object.hasOwn(context, AUDIT_SIGNATURE_SCHEMA_KEY)) return "v1";
+  return context[AUDIT_SIGNATURE_SCHEMA_KEY] === AUDIT_SIGNATURE_SCHEMA_V2 ? "v2" : "unknown";
+}
+
+function verifySignedRow(row: AuditDbRow, projectId: string, secret: string): boolean {
+  const seq = sequenceValue(row.seq);
+  if (seq === null || row.project_id !== projectId ||
+      typeof row.row_hash !== "string" || !HASH.test(row.row_hash) ||
+      typeof row.signature !== "string" || !HASH.test(row.signature) ||
+      typeof row.prev_hash !== "string" ||
+      (seq === 1 ? row.prev_hash !== "GENESIS" : !HASH.test(row.prev_hash))) return false;
+  try {
+    const schema = signatureSchema(row.context);
+    if (schema === "unknown") return false;
+    if (schema === "v2") {
+      if (!UUID.test(row.id) || (row.actor_user_id !== null && !UUID.test(row.actor_user_id)) ||
+          !row.context || typeof row.context !== "object" || Array.isArray(row.context)) return false;
+      return verifyAuditRowV2({ secret, row: {
+        id: row.id, project_id: projectId, actor_user_id: row.actor_user_id,
+        action: row.action, context: row.context,
+        created_at: canonicalBoundTimestamp(row.created_at), seq, prev_hash: row.prev_hash,
+        row_hash: row.row_hash, signature: row.signature,
+      } });
+    }
+    const fields = signingFieldsFromContext(row.context);
+    return verifyAuditRow({ secret, row: {
+      project_id: projectId, seq, prev_hash: row.prev_hash, row_hash: row.row_hash,
+      ...fields, action: row.action, created_at: canonicalTimestamp(row.created_at),
+      signature: row.signature,
+    } });
+  } catch {
+    return false;
+  }
+}
+
 function auditSecret(): string {
   const configured = String(process.env.HOCKER_AUDIT_SECRET ?? "").trim();
   if (configured) return configured;
@@ -66,9 +135,9 @@ function auditSecret(): string {
 }
 
 /**
- * Deterministically derives the signed fields from a row's stored `context`.
- * The SAME derivation runs at write time and at verify time, so a recomputed
- * signature only matches when the stored row is byte-for-byte intact.
+ * V1 derives a limited set of signed fields from the stored context; other
+ * fields were not bound. The same projection is retained for API compatibility.
+ * V2 signs the full decoded JSON context and selected actual database columns.
  */
 function signingFieldsFromContext(context: Record<string, unknown> | null): {
   event_type: string;
@@ -145,12 +214,13 @@ async function loadAuditRows(project_id: string, limit = 5000) {
 
 async function loadChainHead(
   project_id: string,
+  secret: string,
 ): Promise<{ seq: number; row_hash: string } | null> {
   const sb = createAdminSupabase();
 
   const { data, error } = await sb
     .from("audit_logs")
-    .select("seq, row_hash")
+    .select(SELECT_COLUMNS)
     .eq("project_id", project_id)
     .not("seq", "is", null)
     .order("seq", { ascending: false })
@@ -161,9 +231,17 @@ async function loadChainHead(
     throw new Error(`No se pudo leer la cabeza de la cadena de auditoría: ${error.message}`);
   }
 
-  if (!data || data.seq == null || data.row_hash == null) return null;
+  if (!data) return null;
 
-  return { seq: Number(data.seq), row_hash: String(data.row_hash) };
+  // Check the observed predecessor cryptographically before extending it.
+  // This does not assert that its entire ancestry still exists.
+  const row = data as AuditDbRow;
+  const seq = sequenceValue(row.seq);
+  if (seq === null || !verifySignedRow(row, project_id, secret) || row.row_hash === null ||
+      seq === Number.MAX_SAFE_INTEGER) {
+    throw new Error("No se puede continuar una cabeza de auditoría no verificada");
+  }
+  return { seq, row_hash: row.row_hash };
 }
 
 export async function appendAuditRecord(args: {
@@ -174,60 +252,64 @@ export async function appendAuditRecord(args: {
 }): Promise<AuditChainRow> {
   const sb = createAdminSupabase();
   const createdAt = nowIso();
-  const context = args.context ?? {};
-  const fields = signingFieldsFromContext(context);
+  const id = randomUUID();
+  const actorUserId = args.actor_user_id == null ? null : args.actor_user_id.toLowerCase();
+  if (actorUserId !== null && !UUID.test(actorUserId)) throw new Error("actor_user_id inválido para auditoría");
+  const inputContext = args.context ?? {};
+  if (Object.hasOwn(inputContext, AUDIT_SIGNATURE_SCHEMA_KEY)) {
+    throw new Error("El esquema de firma de auditoría lo asigna el servidor");
+  }
+  // Validate and detach the JSON snapshot before any async database work.
+  const normalized = JSON.parse(canonicalAuditJson(inputContext)) as Record<string, unknown>;
+  if (!normalized || typeof normalized !== "object" || Array.isArray(normalized)) throw new Error("Contexto inválido");
+  const context = { ...normalized, [AUDIT_SIGNATURE_SCHEMA_KEY]: AUDIT_SIGNATURE_SCHEMA_V2 };
+  // Ensure the existing receipt projection can be built before attempting a
+  // material write (e.g. an object-valued field with an invalid toString).
+  signingFieldsFromContext(context);
   const secret = auditSecret();
 
   const maxAttempts = 5;
   let lastError = "unknown";
 
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    const head = await loadChainHead(args.project_id);
+    const head = await loadChainHead(args.project_id, secret);
     const seq = (head?.seq ?? 0) + 1;
     const prevHash = head?.row_hash ?? "GENESIS";
 
-    const signed = signAuditRow({
-      secret,
+    const row = {
+      id,
       project_id: args.project_id,
+      actor_user_id: actorUserId,
+      action: args.action,
+      context,
+      created_at: canonicalBoundTimestamp(createdAt),
       seq,
       prev_hash: prevHash,
-      event_type: fields.event_type,
-      entity_type: fields.entity_type,
-      entity_id: fields.entity_id,
-      actor_type: fields.actor_type,
-      actor_id: fields.actor_id,
-      role: fields.role,
-      action: args.action,
-      severity: fields.severity,
-      payload: fields.payload,
-      created_at: canonicalTimestamp(createdAt),
-    });
+    };
+    const signed = signAuditRowV2({ secret, row });
 
     const { data, error } = await sb
       .from("audit_logs")
-      .insert({
-        project_id: args.project_id,
-        actor_user_id: args.actor_user_id ?? null,
-        action: args.action,
-        context,
-        created_at: createdAt,
-        seq,
-        prev_hash: prevHash,
-        row_hash: signed.row_hash,
-        signature: signed.signature,
-      })
+      .insert({ ...row, ...signed })
       .select(SELECT_COLUMNS)
       .single();
 
     if (!error && data) {
-      return toChainRow(data as AuditDbRow);
+      const persisted = data as AuditDbRow;
+      if (persisted.id !== id || persisted.row_hash !== signed.row_hash ||
+          persisted.signature !== signed.signature || !verifySignedRow(persisted, args.project_id, secret)) {
+        // A write may have committed. Do not retry unknown persistence outcomes.
+        throw new Error("Resultado de auditoría incierto: lectura posterior no coincide");
+      }
+      return toChainRow(persisted);
     }
+    if (!error) throw new Error("Resultado de auditoría incierto: falta lectura posterior");
 
     lastError = error?.message ?? "unknown";
 
     // 23505 = unique_violation on (project_id, seq): concurrent writer won the
     // slot. Re-read the head and retry with the next sequence number.
-    if (error?.code === "23505") {
+    if (error.code === "23505" && error.message.includes('"audit_logs_project_seq_uidx"')) {
       continue;
     }
 
@@ -291,12 +373,16 @@ export async function verifyAuditChain(
   const { rows, totalCount, complete } = await loadAuditRows(project_id, limit);
 
   const isLegacy = (row: AuditDbRow) => row.seq === null &&
-    row.prev_hash === null && row.row_hash === null && row.signature === null;
+    row.prev_hash === null && row.row_hash === null && row.signature === null &&
+    signatureSchema(row.context) === "v1";
   const isSigned = (row: AuditDbRow) => row.seq != null &&
     row.prev_hash != null && row.row_hash != null && row.signature != null;
   const legacyCount = rows.filter(isLegacy).length;
   const signed = rows.filter(isSigned).sort((a, b) => Number(a.seq) - Number(b.seq));
   const partialCount = rows.length - legacyCount - signed.length;
+  const v1SignedCount = signed.filter(row => signatureSchema(row.context) === "v1").length;
+  const v2SignedCount = signed.filter(row => signatureSchema(row.context) === "v2").length;
+  const unknownSignedSchemaCount = signed.length - v1SignedCount - v2SignedCount;
 
   let invalid = partialCount > 0 || rows.some(row => row.project_id !== project_id);
   let expectedPrev = "GENESIS";
@@ -309,36 +395,8 @@ export async function verifyAuditChain(
   if (complete && signed.length > 0) {
     const secret = auditSecret();
     for (const row of signed) {
-      const fields = signingFieldsFromContext(row.context);
       const seq = Number(row.seq);
-      const sequenceOk = Number.isSafeInteger(seq) && seq === expectedSeq &&
-        (typeof row.seq !== "string" || String(seq) === row.seq);
-      let rowOk = false;
-      try {
-        rowOk = sequenceOk && verifyAuditRow({
-          secret,
-          row: {
-            project_id: row.project_id ?? "",
-            seq,
-            prev_hash: row.prev_hash as string,
-            row_hash: row.row_hash as string,
-            event_type: fields.event_type,
-            entity_type: fields.entity_type,
-            entity_id: fields.entity_id,
-            actor_type: fields.actor_type,
-            actor_id: fields.actor_id,
-            role: fields.role,
-            action: row.action,
-            severity: fields.severity,
-            payload: fields.payload,
-            created_at: canonicalTimestamp(row.created_at),
-            signature: row.signature as string,
-          },
-        });
-      } catch {
-        // Malformed stored signed fields must not pass or be downgraded.
-        rowOk = false;
-      }
+      const rowOk = sequenceValue(row.seq) === expectedSeq && verifySignedRow(row, project_id, secret);
       rowsChecked++;
       if (!rowOk || row.prev_hash !== expectedPrev || row.project_id !== project_id) {
         invalid = true;
@@ -364,9 +422,17 @@ export async function verifyAuditChain(
     valid,
     verification_status,
     all_rows_verified: valid && legacyCount === 0,
+    // Coverage is over actual columns and decoded JSON values (not the raw
+    // JSONB wire lexemes or a claim that authenticated actor IDs were checked).
+    all_rows_content_bound: valid && v2SignedCount === rows.length,
+    // Local signatures do not supply a checkpoint held by independent storage.
+    external_anchor_verified: false,
     last_created_at: complete ? rows.at(-1)?.created_at ?? null : null,
     rows_checked: rowsChecked,
     signed_count: signed.length,
+    v1_signed_count: v1SignedCount,
+    v2_signed_count: v2SignedCount,
+    unknown_signed_schema_count: unknownSignedSchemaCount,
     legacy_count: legacyCount,
     partial_count: partialCount,
     first_invalid_seq: firstInvalidSeq,

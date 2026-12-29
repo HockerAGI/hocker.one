@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { AGI_CERTIFICATION_VERSION, AGI_TOOL_EVAL_VERSION } from "@/lib/agi-certification";
 import { executeGitHubReadOperation } from "@/lib/github-runtime-executor";
-import { canonicalAgiId } from "@/lib/hocker-agi-operational";
+import { requireOperationalAgiId } from "@/lib/hocker-agi-operational";
 import { createAdminSupabase, getAdminSupabaseUrl } from "@/lib/supabase-admin";
 
 import { HOSTIA_INFRA_TOOLS, assertBoundedInfrastructureAssignment, readBoundedInfrastructure, type HostiaInfraTool, type HostiaInfrastructureObservation } from "./hostia-infra-observation.ts";
@@ -206,7 +206,7 @@ export async function runAgiReadOnlyToolProbe(input: {
   actor_user_id: string;
 }): Promise<AgiReadToolProbeResult> {
   const projectId = "hocker-one" as const;
-  const agiId = canonicalAgiId(input.agi_id);
+  const agiId = requireOperationalAgiId(input.agi_id);
   const toolKey = String(input.tool_key).trim().toLowerCase();
 
   if (toolKey === "ai_gateway") {

@@ -1,3 +1,4 @@
+import { AgiPrivateSessionAccessError, assertAgiPrivateThreadAccess } from "@/lib/agi-session-store";
 import { novaProtectedAvailability, NOVA_PROTECTED_UNAVAILABLE } from "@/lib/nova-environment";
 import { z } from "zod";
 import { getRuntimeToolCatalog } from "@/lib/agi-runtime-core";
@@ -203,8 +204,13 @@ export async function POST(req: Request): Promise<Response> {
           }));
           controller.enqueue(sse("done", { ok: true }));
           return;
-        } catch {
-          // Do not send a free-only request to an uncertified dedicated runtime.
+        } catch (error) {
+          // A denied or indeterminate private context is not a provider failure.
+          if (error instanceof AgiPrivateSessionAccessError) {
+            controller.enqueue(sse("error",{ok:false,error:"No se pudo verificar el acceso a esta conversación."}));
+            controller.enqueue(sse("done",{ok:false}));
+            return;
+          }
         }
 
         // The streaming endpoint must enforce the same strict financial policy
@@ -224,6 +230,13 @@ export async function POST(req: Request): Promise<Response> {
           return;
         }
 
+        try {
+          await assertAgiPrivateThreadAccess({project_id:chatCtx.project_id,thread_id:parsed.data.thread_id,user_id:chatCtx.user.id});
+        } catch {
+          controller.enqueue(sse("error",{ok:false,error:"No se pudo verificar el acceso a esta conversación."}));
+          controller.enqueue(sse("done",{ok:false}));
+          return;
+        }
         const upstream = await fetch(`${baseUrl}/api/v1/chat/stream`, {
           method: "POST",
           headers: {

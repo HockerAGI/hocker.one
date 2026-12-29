@@ -24,6 +24,7 @@ import {
 } from "@/lib/agi-mcp-runtime";
 import {
   appendAgiMessage,
+  assertAgiPrivateSessionAccess,
   checkpointNovaPrivatePreference,
   ensureAgiSession,
   loadAgiConversationContext,
@@ -184,6 +185,8 @@ export async function runToolEnabledUnifiedNovaChat(params: {
     surface: "nova-chat",
   });
 
+  const privateScope = {session_id:session.session_id, project_id:params.project_id, agi_id:"nova", user_id:params.user_id};
+  await assertAgiPrivateSessionAccess(privateScope);
   const userMessage = await appendAgiMessage({
     session_id: session.session_id,
     project_id: params.project_id,
@@ -223,6 +226,7 @@ export async function runToolEnabledUnifiedNovaChat(params: {
       scoped_cloudflare_free_only: true, model_requests: 0, verified_execution: false,
       private_preference_source_id: answer.sourceId, context_evidence_refs: evidence,
       owner_gate_only: true};
+    await assertAgiPrivateSessionAccess(privateScope);
     const localAssistant = await appendAgiMessage({session_id: session.session_id, project_id: params.project_id,
       agi_id: "nova", message_key: traceId + ":assistant", role: "assistant", content: answer.reply,
       trace_id: traceId, meta: readMeta});
@@ -230,6 +234,7 @@ export async function runToolEnabledUnifiedNovaChat(params: {
     try {
       legacySync = await syncAgiTurnToLegacyNova({session_id: session.session_id, user_message_id: userMessage.id, assistant_message_id: localAssistant.id});
     } catch { legacySync = {state: "pending_reconcile", canonical_persistence_intact: true}; }
+    await assertAgiPrivateSessionAccess(privateScope);
     return {ok: true, project_id: params.project_id, thread_id: threadId, session_id: session.session_id,
       reply: answer.reply, intent: "general", agi_id: "nova", actions: [], trace_id: traceId,
       provider: null, model: null, citations: [],
@@ -301,6 +306,8 @@ export async function runToolEnabledUnifiedNovaChat(params: {
   }
   const baseMessages: AgiModelMessage[] = freeOnlyChat ? fitFreeNovaMessages(assembledMessages) : assembledMessages;
 
+  const assertContextStillEligible = () => assertAgiPrivateSessionAccess({...privateScope,expected_revision:context.session_revision});
+  await assertContextStillEligible();
   const first = await completeAgi({
     messages: baseMessages,
     timeout_ms: engineeringTask ? INITIAL_MCP_TIMEOUT_MS : 40_000,
@@ -327,6 +334,7 @@ export async function runToolEnabledUnifiedNovaChat(params: {
   const delegationBudget = createRootDelegationBudget(params.project_id);
 
   for (let followUp = 0; followUp <= maxFollowUps; followUp += 1) {
+    await assertContextStillEligible();
     const resolvedCalls = freeOnlyChat ? [] : currentNativeCalls.length > 0
       ? toLegacyAgiMcpToolCalls(currentNativeCalls)
       : currentEnvelope.tool_calls;
@@ -355,6 +363,7 @@ export async function runToolEnabledUnifiedNovaChat(params: {
         }
       }
     }
+    await assertContextStillEligible();
     const roundResults = resolvedCalls.length
       ? await executeAgiMcpToolCalls(resolvedCalls, {
           project_id: params.project_id,
@@ -409,6 +418,7 @@ export async function runToolEnabledUnifiedNovaChat(params: {
       { role: "user", content: buildAgiMcpResultBlock(roundResults) },
     ];
 
+    await assertContextStillEligible();
     finalCompletion = await completeAgi({
       messages: followUpMessages,
       timeout_ms: FOLLOW_UP_MCP_TIMEOUT_MS,
@@ -438,6 +448,7 @@ export async function runToolEnabledUnifiedNovaChat(params: {
   }
 
   const deferredActions = collectAgiMcpDeferredActions(toolResults);
+  await assertContextStillEligible();
   const assistantMessage = await appendAgiMessage({
     session_id: session.session_id,
     project_id: params.project_id,
@@ -508,6 +519,7 @@ export async function runToolEnabledUnifiedNovaChat(params: {
     // Learning extraction must never roll back a persisted conversation.
   }
 
+  await assertAgiPrivateSessionAccess(privateScope);
   return {
     ok: true,
     project_id: params.project_id,

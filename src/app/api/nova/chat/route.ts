@@ -17,7 +17,7 @@ import {
   shouldAnswerCapabilitiesLocally,
 } from "@/lib/hocker-tool-router";
 import { log } from "@/lib/logger";
-import { persistDedicatedNovaFallbackTurn } from "@/lib/agi-session-store";
+import { AgiPrivateSessionAccessError, assertAgiPrivateThreadAccess, persistDedicatedNovaFallbackTurn } from "@/lib/agi-session-store";
 import { runToolEnabledUnifiedNovaChat, decideNovaChatRoutes } from "@/lib/unified-nova-chat-runtime";
 
 export const runtime = "nodejs";
@@ -432,6 +432,11 @@ export async function POST(req: Request): Promise<Response> {
       200,
     );
   } catch (localError) {
+    if (localError instanceof AgiPrivateSessionAccessError) {
+      return NextResponse.json({ok:false,error:"No se pudo verificar el acceso a esta conversación.",
+        meta:{runtime_primary:"hocker-one-unified",dedicated_fallback_used:false}},
+        {status:localError.status,headers:{"Cache-Control":"no-store"}});
+    }
     log.error("NOVA unified runtime failure", {
       route: "/api/nova/chat",
       detail: localError instanceof Error ? localError.message.slice(0, 240) : "unknown",
@@ -464,6 +469,14 @@ export async function POST(req: Request): Promise<Response> {
       },
       { status: 503, headers: { "Cache-Control": "no-store, max-age=0" } },
     );
+  }
+
+  try {
+    await assertAgiPrivateThreadAccess({project_id:chatCtx.project_id,thread_id:requestThreadId,user_id:chatCtx.user.id});
+  } catch {
+    return NextResponse.json({ok:false,error:"No se pudo verificar el acceso a esta conversación.",
+      meta:{runtime_primary:"hocker-one-unified",dedicated_fallback_used:false}},
+      {status:503,headers:{"Cache-Control":"no-store"}});
   }
 
   const controller = new AbortController();

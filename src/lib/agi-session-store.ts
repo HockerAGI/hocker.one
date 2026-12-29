@@ -28,6 +28,7 @@ export type AgiConversationContext = {
   recent_messages: AgiConversationMessage[];
   private_preference_context?: PrivatePreferenceContext;
   meta: JsonRecord;
+  session_revision: string;
 };
 
 export type EnsureAgiSessionInput = {
@@ -61,6 +62,8 @@ export type LoadAgiConversationContextInput = {
   agi_id: string;
   user_id?: string | null;
   limit?: number;
+  // Explicit historical UI may show a prior reply; do not feed that cross-chat echo into ordinary inference.
+  include_prior_recall_replies?: boolean;
 };
 
 export type UpdateAgiSessionSummaryInput = {
@@ -85,6 +88,79 @@ function record(value: unknown): JsonRecord {
     : {};
 }
 
+type SessionScope = Pick<LoadAgiConversationContextInput, "session_id" | "project_id" | "agi_id" | "user_id">;
+type PrivateSessionRow = {
+  id: string; thread_id: string; project_id: string; agi_id: string; user_id: string | null;
+  tenant_id: string | null; summary: string | null; meta: JsonRecord; consent_state: string;
+  retention_policy: string; status: string; updated_at: string;
+};
+const PRIVATE_ROLES = new Set(["owner", "admin", "operator", "viewer"]);
+
+export class AgiPrivateSessionAccessError extends Error {
+  readonly status: number;
+  constructor(unverified = false) {
+    super(unverified ? "AGI_PRIVATE_SESSION_ACCESS_UNVERIFIED" : "AGI_PRIVATE_SESSION_ACCESS_DENIED");
+    this.name = "AgiPrivateSessionAccessError";
+    this.status = unverified ? 503 : 403;
+  }
+}
+
+export async function assertAgiPrivateProjectMembership(
+  input: {project_id: string; user_id?: string | null}, client = db(),
+): Promise<void> {
+  if (!input.project_id || !input.user_id) throw new AgiPrivateSessionAccessError();
+  const {data, error} = await client.from("project_members").select("role")
+    .eq("project_id", input.project_id).eq("user_id", input.user_id).maybeSingle<{role: string}>();
+  if (error) throw new AgiPrivateSessionAccessError(true);
+  if (!data || !PRIVATE_ROLES.has(data.role)) throw new AgiPrivateSessionAccessError();
+}
+
+function eligiblePrivateSession(row: PrivateSessionRow | null, input: SessionScope): row is PrivateSessionRow {
+  return !!row && !!input.user_id && row.id === input.session_id &&
+    row.project_id === input.project_id && row.agi_id === input.agi_id &&
+    row.user_id === input.user_id && row.tenant_id === null &&
+    row.consent_state === "authorized" && row.retention_policy === "durable" && row.status === "active";
+}
+
+// project_id is the currently verified membership boundary. Additional tenant
+// identity has no verified binding in this runtime; do not silently assume it.
+async function readPrivateSession(input: SessionScope, client = db()): Promise<PrivateSessionRow> {
+  await assertAgiPrivateProjectMembership(input, client);
+  const {data: session, error} = await client.from("agi_sessions")
+    .select("id,thread_id,project_id,agi_id,user_id,tenant_id,summary,meta,consent_state,retention_policy,status,updated_at")
+    .eq("id", input.session_id).eq("project_id", input.project_id).eq("agi_id", input.agi_id)
+    .eq("user_id", input.user_id!).is("tenant_id", null)
+    .eq("consent_state", "authorized").eq("retention_policy", "durable").eq("status", "active")
+    .maybeSingle<PrivateSessionRow>();
+  if (error) throw new AgiPrivateSessionAccessError(true);
+  if (!eligiblePrivateSession(session, input)) throw new AgiPrivateSessionAccessError();
+  return session;
+}
+
+/** Recheck the session and current project membership at the point of use.
+ * No distributed lock is claimed: a later revocation cannot recall sent data. */
+export async function assertAgiPrivateSessionAccess(input: SessionScope & {expected_revision?: string}): Promise<void> {
+  const client = db();
+  const session = await readPrivateSession(input, client);
+  if (input.expected_revision !== undefined && session.updated_at !== input.expected_revision) {
+    throw new AgiPrivateSessionAccessError(true);
+  }
+  await assertAgiPrivateProjectMembership(input, client);
+}
+
+/** A compatibility fallback must not bypass the canonical private thread.
+ * A missing/unverified binding does not authorize an upstream history lookup. */
+export async function assertAgiPrivateThreadAccess(input: {project_id:string; thread_id?:string | null; user_id:string}): Promise<void> {
+  const client = db();
+  await assertAgiPrivateProjectMembership(input, client);
+  if (!input.thread_id) throw new AgiPrivateSessionAccessError(true);
+  const existing = await client.from("agi_sessions").select("id")
+    .eq("thread_id", input.thread_id).eq("project_id", input.project_id).eq("agi_id", "nova")
+    .eq("user_id", input.user_id).maybeSingle<{id:string}>();
+  if (existing.error || !existing.data) throw new AgiPrivateSessionAccessError(true);
+  await assertAgiPrivateSessionAccess({...input, agi_id:"nova",session_id:existing.data.id});
+}
+
 function errorCode(error: unknown): string {
   if (!(error instanceof Error)) return "AGI_LEGACY_SYNC_FAILED";
   const rawCode = error.message.split(":")[0] ?? "AGI_LEGACY_SYNC_FAILED";
@@ -92,6 +168,16 @@ function errorCode(error: unknown): string {
 }
 
 export async function ensureAgiSession(input: EnsureAgiSessionInput): Promise<AgiSessionRef> {
+  const client = db();
+  await assertAgiPrivateProjectMembership(input, client);
+  const existing = await client.from("agi_sessions")
+    .select("id,thread_id,project_id,agi_id,user_id,tenant_id,consent_state,retention_policy,status")
+    .eq("thread_id", input.thread_id).eq("project_id", input.project_id).eq("agi_id", input.agi_id)
+    .maybeSingle<PrivateSessionRow>();
+  if (existing.error) throw new AgiPrivateSessionAccessError(true);
+  if (existing.data && !eligiblePrivateSession(existing.data, {...input, session_id: existing.data.id})) {
+    throw new AgiPrivateSessionAccessError();
+  }
   const { data, error } = await rpcDb().rpc<Array<{ session_id: string; thread_id: string }>>(
     "ensure_agi_session",
     {
@@ -107,8 +193,10 @@ export async function ensureAgiSession(input: EnsureAgiSessionInput): Promise<Ag
 
   const row = data?.[0];
   if (error || !row?.session_id || !row?.thread_id) {
-    throw new Error(`AGI_SESSION_ENSURE_FAILED: ${error?.message ?? "empty_result"}`);
+    // A failed ensure is not permission to bypass the private store through a fallback.
+    throw new AgiPrivateSessionAccessError(true);
   }
+  await assertAgiPrivateSessionAccess({...input, session_id: row.session_id});
   return row;
 }
 
@@ -239,57 +327,44 @@ export async function loadAgiConversationContext(
   input: LoadAgiConversationContextInput,
 ): Promise<AgiConversationContext> {
   const client = db();
-  const { data: session, error: sessionError } = await client
-    .from("agi_sessions")
-    .select("id,thread_id,project_id,agi_id,user_id,summary,meta,consent_state,retention_policy,status")
-    .eq("id", input.session_id)
-    .eq("project_id", input.project_id)
-    .eq("agi_id", input.agi_id)
-    .maybeSingle<{
-      id: string;
-      thread_id: string;
-      project_id: string;
-      agi_id: string;
-      user_id: string | null;
-      summary: string | null;
-      meta: JsonRecord;
-      consent_state: string;
-      retention_policy: string;
-      status: string;
-    }>();
-
-  if (sessionError || !session) {
-    throw new Error(`AGI_SESSION_READ_FAILED: ${sessionError?.message ?? "not_found"}`);
-  }
-  if (input.user_id && session.user_id && input.user_id !== session.user_id) {
-    throw new Error("AGI_SESSION_ACCESS_DENIED");
-  }
-
+  const session = await readPrivateSession(input, client);
   const limit = Math.max(1, Math.min(input.limit ?? 24, 60));
-  const { data: rows, error: messagesError } = await client
-    .from("agi_messages")
-    .select("id,role,content,created_at")
-    .eq("session_id", input.session_id)
-    .order("created_at", { ascending: false })
-    .limit(limit);
+  const {data: rows, error: messagesError} = await client.from("agi_messages")
+    .select("id,role,content,created_at,meta,source:agi_sessions!inner(id)")
+    .eq("session_id", input.session_id).eq("project_id", input.project_id).eq("agi_id", input.agi_id)
+    .eq("source.id", session.id).eq("source.project_id", input.project_id).eq("source.agi_id", input.agi_id)
+    .eq("source.user_id", input.user_id!).is("source.tenant_id", null)
+    .eq("source.consent_state", "authorized").eq("source.retention_policy", "durable").eq("source.status", "active")
+    .order("created_at", {ascending: false}).limit(limit);
+  if (messagesError) throw new AgiPrivateSessionAccessError(true);
+  const rawRows = (rows ?? []) as unknown as Array<AgiConversationMessage & {meta: JsonRecord}>;
+  const recent = rawRows.filter(row => input.include_prior_recall_replies ||
+    record(row.meta).private_preference_scope !== "explicit_request_only")
+    .map(({id, role, content, created_at}) => ({id, role, content, created_at})).reverse();
 
-  if (messagesError) {
-    throw new Error(`AGI_MESSAGE_READ_FAILED: ${messagesError.message}`);
-  }
-
-  const recent = ((rows ?? []) as Array<AgiConversationMessage>).reverse();
   let privatePreferenceContext: PrivatePreferenceContext = {text: "", ids: [], answers: {}};
-  if (input.agi_id === "nova" && input.user_id && session.user_id === input.user_id &&
-      session.consent_state === "authorized" && session.retention_policy === "durable" && session.status === "active") {
+  if (input.agi_id === "nova" && input.user_id && session.user_id === input.user_id) {
     const refs = preferenceRefs(record(session.meta)[PRIVATE_PREFERENCE_KEY]);
     const ids = Object.values(refs);
     if (ids.length) {
-      const {data: sources, error: sourceError} = await client.from("agi_messages").select("id,content")
+      const {data: sources, error: sourceError} = await client.from("agi_messages")
+        .select("id,content,source:agi_sessions!inner(id)")
         .eq("session_id", session.id).eq("project_id", input.project_id).eq("agi_id", input.agi_id)
-        .eq("role", "user").in("id", ids);
+        .eq("role", "user").in("id", ids)
+        .eq("source.id", session.id).eq("source.project_id", input.project_id).eq("source.agi_id", input.agi_id)
+        .eq("source.user_id", input.user_id).is("source.tenant_id", null)
+        .eq("source.consent_state", "authorized").eq("source.retention_policy", "durable").eq("source.status", "active");
       if (!sourceError && sources) privatePreferenceContext = preferenceContext(refs, sources);
     }
   }
+  // Fail closed on consent/ownership changes during the message read, including
+  // changes to the summary or preference metadata, not only an initial route gate.
+  const current = await readPrivateSession(input, client);
+  if (session.updated_at !== current.updated_at || session.summary !== current.summary ||
+      JSON.stringify(record(session.meta)) !== JSON.stringify(record(current.meta))) {
+    throw new AgiPrivateSessionAccessError(true);
+  }
+  await assertAgiPrivateProjectMembership(input, client);
   return {
     session_id: session.id,
     thread_id: session.thread_id,
@@ -300,6 +375,7 @@ export async function loadAgiConversationContext(
     recent_messages: recent,
     private_preference_context: privatePreferenceContext,
     meta: record(session.meta),
+    session_revision: session.updated_at,
   };
 }
 
@@ -337,9 +413,10 @@ export async function checkpointNovaPrivatePreference(input: {
 }): Promise<boolean> {
   if (!input.user_id || input.project_id !== "hocker-one") return false;
   const client = db();
+  try { await assertAgiPrivateProjectMembership(input, client); } catch { return false; }
   const {data: session, error} = await client.from("agi_sessions").select("meta,updated_at")
     .eq("id", input.session_id).eq("project_id", input.project_id).eq("agi_id", "nova")
-    .eq("user_id", input.user_id).eq("consent_state", "authorized").eq("retention_policy", "durable")
+    .eq("user_id", input.user_id).eq("consent_state", "authorized").eq("retention_policy", "durable").is("tenant_id", null)
     .eq("status", "active").maybeSingle<{meta: JsonRecord; updated_at: string}>();
   if (error || !session) return false;
   const {data: source, error: sourceError} = await client.from("agi_messages").select("id,content")
@@ -350,12 +427,16 @@ export async function checkpointNovaPrivatePreference(input: {
   if (!kind) return false;
   const meta = record(session.meta);
   const refs = preferenceRefs(meta[PRIVATE_PREFERENCE_KEY]);
-  if (refs[kind] === source.id) return true;
+  try { await assertAgiPrivateProjectMembership(input, client); } catch { return false; }
+  if (refs[kind] === source.id) {
+    try { await assertAgiPrivateSessionAccess({...input, agi_id: "nova", expected_revision: session.updated_at}); } catch { return false; }
+    return true;
+  }
   // Compare-and-set: do not clobber concurrently changed session metadata.
   const {data: updated, error: updateError} = await client.from("agi_sessions")
     .update({meta: {...meta, [PRIVATE_PREFERENCE_KEY]: {...refs, [kind]: source.id}}, updated_at: new Date().toISOString()})
     .eq("id", input.session_id).eq("project_id", input.project_id).eq("agi_id", "nova")
-    .eq("user_id", input.user_id).eq("consent_state", "authorized").eq("retention_policy", "durable")
+    .eq("user_id", input.user_id).eq("consent_state", "authorized").eq("retention_policy", "durable").is("tenant_id", null)
     .eq("status", "active").eq("updated_at", session.updated_at).select("id").maybeSingle();
   return !updateError && Boolean(updated);
 }
@@ -369,36 +450,60 @@ export async function readPriorNovaPrivatePreference(input: {
 }): Promise<PriorPreferenceResult> {
   if (!input.user_id || input.project_id !== "hocker-one") return priorPreferenceUnavailable();
   const client = db();
-  const destination = await client.from("agi_sessions").select("id")
+  const readDestination = () => client.from("agi_sessions").select("id,updated_at")
     .eq("id", input.session_id).eq("project_id", input.project_id).eq("agi_id", "nova")
-    .eq("user_id", input.user_id).eq("channel", "hocker-one").eq("surface", "nova-chat")
+    .eq("user_id", input.user_id).eq("channel", "hocker-one").eq("surface", "nova-chat").is("tenant_id", null)
     .eq("status", "active").eq("consent_state", "authorized").eq("retention_policy", "durable").maybeSingle();
-  if (destination.error || !destination.data) return priorPreferenceUnavailable();
-  // Bound the query, and fail closed rather than pretending that a partial scan is complete.
+  // Bound the query, fail closed on a partial or changed discovery set.
   const cap = 100;
-  const eligible = await client.from("agi_sessions").select("id,meta")
+  const readEligible = () => client.from("agi_sessions").select("id,meta,updated_at")
     .eq("project_id", input.project_id).eq("agi_id", "nova").eq("user_id", input.user_id)
-    .eq("channel", "hocker-one").eq("surface", "nova-chat").eq("status", "active")
+    .eq("channel", "hocker-one").eq("surface", "nova-chat").eq("status", "active").is("tenant_id", null)
     .eq("consent_state", "authorized").eq("retention_policy", "durable")
     .neq("id", input.session_id).limit(cap + 1);
-  if (eligible.error || !eligible.data || eligible.data.length > cap) return priorPreferenceUnavailable();
-  const candidates = eligible.data.flatMap(row => {
-    const id = preferenceRefs(record(row.meta)[PRIVATE_PREFERENCE_KEY])[input.kind];
-    return id ? [{session_id: row.id as string, id}] : [];
-  });
-  if (!candidates.length) return selectPriorPreference(input.kind, [], []);
-  // Revalidate ownership, source reference and consent in the actual message read,
-  // not just the earlier reference-discovery result.
-  const sources = await client.from("agi_messages")
-    .select("id,session_id,content,created_at,source:agi_sessions!inner(id,meta)")
-    .eq("project_id", input.project_id).eq("agi_id", "nova").eq("role", "user")
-    .in("id", candidates.map(x => x.id))
-    .eq("source.project_id", input.project_id).eq("source.agi_id", "nova")
-    .eq("source.user_id", input.user_id).eq("source.channel", "hocker-one").eq("source.surface", "nova-chat")
-    .eq("source.status", "active").eq("source.consent_state", "authorized").eq("source.retention_policy", "durable");
-  if (sources.error || !sources.data) return priorPreferenceUnavailable();
-  const rows = (sources.data as unknown as Array<PriorPreferenceSource & {source: {id: string; meta: JsonRecord} | null}>)
-    .filter(row => row.source !== null && row.source.id === row.session_id &&
-      preferenceRefs(record(row.source.meta)[PRIVATE_PREFERENCE_KEY])[input.kind] === row.id);
-  return selectPriorPreference(input.kind, candidates, rows);
+  type Eligible = {id: string; meta: JsonRecord; updated_at: string};
+  const manifest = (data: Eligible[]) => data.map(row => ({
+    session_id: row.id, id: preferenceRefs(record(row.meta)[PRIVATE_PREFERENCE_KEY])[input.kind] ?? null,
+    revision: row.updated_at,
+  })).sort((a,b)=>a.session_id.localeCompare(b.session_id));
+  try {
+    await assertAgiPrivateProjectMembership(input, client);
+    const destination = await readDestination();
+    if (destination.error || !destination.data) return priorPreferenceUnavailable();
+    const eligible = await readEligible();
+    if (eligible.error || !eligible.data || eligible.data.length > cap) return priorPreferenceUnavailable();
+    const initial = manifest(eligible.data as Eligible[]);
+    const candidates = initial.flatMap(row => row.id ? [{session_id:row.session_id,id:row.id}] : []);
+    let rows: PriorPreferenceSource[] = [];
+    if (candidates.length) {
+      // Revalidate source ownership, exact reference and consent in the content read.
+      const sources = await client.from("agi_messages")
+        .select("id,session_id,content,created_at,source:agi_sessions!inner(id,meta,updated_at)")
+        .eq("project_id", input.project_id).eq("agi_id", "nova").eq("role", "user")
+        .in("id", candidates.map(x => x.id))
+        .eq("source.project_id", input.project_id).eq("source.agi_id", "nova")
+        .eq("source.user_id", input.user_id).eq("source.channel", "hocker-one").eq("source.surface", "nova-chat")
+        .is("source.tenant_id", null).eq("source.status", "active")
+        .eq("source.consent_state", "authorized").eq("source.retention_policy", "durable");
+      if (sources.error || !sources.data) return priorPreferenceUnavailable();
+      rows = (sources.data as unknown as Array<PriorPreferenceSource & {source: {id: string; meta: JsonRecord; updated_at: string} | null}>)
+        .filter(row => row.source !== null && row.source.id === row.session_id &&
+          preferenceRefs(record(row.source.meta)[PRIVATE_PREFERENCE_KEY])[input.kind] === row.id &&
+          initial.some(item => item.session_id === row.session_id && item.revision === row.source?.updated_at));
+    }
+    // Destination, all discovered source references and current membership must
+    // still be eligible after content was retrieved. Never substitute an older
+    // preference when a concurrent change makes the read indeterminate.
+    const latest = await readEligible();
+    if (latest.error || !latest.data || latest.data.length > cap ||
+        JSON.stringify(manifest(latest.data as Eligible[])) !== JSON.stringify(initial)) return priorPreferenceUnavailable();
+    const currentDestination = await readDestination();
+    if (currentDestination.error || !currentDestination.data ||
+        currentDestination.data.id !== destination.data.id ||
+        currentDestination.data.updated_at !== destination.data.updated_at) return priorPreferenceUnavailable();
+    await assertAgiPrivateProjectMembership(input, client);
+    return selectPriorPreference(input.kind, candidates, rows);
+  } catch {
+    return priorPreferenceUnavailable();
+  }
 }

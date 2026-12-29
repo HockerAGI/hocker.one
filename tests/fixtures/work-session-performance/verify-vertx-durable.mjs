@@ -158,6 +158,23 @@ const reserve=f=>sql(reserveStmt(f)).then(parse),consume=f=>sql(consumeStmt(f)).
 async function journal(){
   return parse(await sql(`select jsonb_build_object('reservations',(select count(*) from vertx_lab.consumption),'consumed',(select count(*) from vertx_lab.consumption where consumed_at is not null),'tasks',(select count(*) from public.agi_tasks where agi_id='vertx'),'runs',(select count(*) from public.agi_runs where agi_id='vertx'),'reviews',(select count(*) from public.agi_learning_reviews),'mirrors',(select count(*) from public.agi_memory_mirror))::text;`));
 }
+const predicateTables=["agi_learning_events","agi_learning_reviews","agi_memory_mirror","project_members","agi_tasks","agi_runs"];
+const coordinationKeys="1447384148,552001";
+async function requireMarker(s,marker){
+  for(let n=0;n<100&&!s.out().includes(marker);n++)await delay(30);
+  assert.ok(s.out().includes(marker),"database session marker not observed: "+marker);
+}
+async function requireWait(event,fn){
+  for(let n=0;n<75;n++){
+    if(await sql("select exists(select 1 from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid() and wait_event_type='Lock' and "+event+" and query like "+quote("select vertx_lab."+fn+"(%")+");")==="t")return;
+    await delay(40);
+  }
+  assert.fail(fn+" did not wait on the expected real PostgreSQL lock");
+}
+async function settleSession(s,command="rollback;\n"){
+  if(!s.child.stdin.writableEnded)s.child.stdin.end(command);
+  await s.done;
+}
 const unchanged={reservations:1,consumed:0,tasks:1,runs:1,reviews:0,mirrors:0};
 const empty={...unchanged,reservations:0,tasks:0,runs:0};
 try {
@@ -178,16 +195,71 @@ try {
     await assert.rejects(sql(`set role hocker_vertx_txn_lab; select * from public.${table};`),/permission denied/);
     assert.equal(await sql(`select has_table_privilege('hocker_vertx_txn_lab','public.${table}','UPDATE');`),"f");
     assert.equal(await sql(`select has_table_privilege('hocker_vertx_lock_lab','public.${table}','UPDATE');`),"f");
-    assert.equal(await sql(`select has_table_privilege('hocker_vertx_lock_lab','public.${table}','MAINTAIN');`),"t");
+    assert.equal(await sql(`select has_table_privilege('hocker_vertx_lock_lab','public.${table}','MAINTAIN');`),"f");
   }
   assert.equal(await sql(`set role hocker_vertx_lock_lab; select count(*) from public.agi_learning_events;`),"2");
   await assert.rejects(sql(`set role hocker_vertx_lock_lab; update public.agi_learning_events set status='approved' where id=${uuid(proposal)} returning id;`),/permission denied/);
   await assert.rejects(sql(`set role hocker_vertx_lock_lab; update public.project_members set role='admin' returning id;`),/permission denied/);
-  assert.equal(await sql(`set role hocker_vertx_txn_lab; update public.agi_tasks set status='failed' where id=${uuid(syntiaTask)} returning id;`),"");
+  await assert.rejects(sql(`set role hocker_vertx_txn_lab; update public.agi_tasks set status='failed' where id=${uuid(syntiaTask)} returning id;`),/VERTX_COORDINATION_REQUIRED/);
+  // Superuser fixture explicitly holds the correct exclusive key and SET ROLE
+  // to exercise the underlying data policy independently. In normal operation
+  // NOLOGIN txn role is only entered by the fixed security-definer functions.
+  assert.equal(await sql(`begin; do $$ begin perform pg_advisory_xact_lock(${coordinationKeys}); end $$; set role hocker_vertx_txn_lab; update public.agi_tasks set status='failed' where id=${uuid(syntiaTask)} returning id; rollback;`),"");
   await assert.rejects(sql(`set role hocker_vertx_txn_lab; update public.agi_tasks set input='{}' where id=${uuid(syntiaTask)};`),/permission denied/);
   await assert.rejects(sql(consumeStmt(f,"set role hocker_vertx_lock_lab;")),/permission denied/);
   await assert.rejects(sql("set role hocker_vertx_lock_lab; select * from vertx_lab.consumption;"),/permission denied/);
   assert.deepEqual(await snapshot(),f.expected);
+  // New protocol coverage: each real fixture relation has ALWAYS statement,
+  // row and truncate triggers. Lock owner needs no DML or MAINTAIN on any.
+  for(const table of predicateTables){
+    assert.equal(await sql(`select count(*) from pg_trigger where tgrelid='public.${table}'::regclass and tgname in ('vertx_lab_coord_statement','vertx_lab_coord_row','vertx_lab_truncate_guard') and tgenabled='A';`),"3");
+    for(const privilege of ["INSERT","UPDATE","DELETE","TRUNCATE","MAINTAIN"]){
+      assert.equal(await sql(`select has_table_privilege('hocker_vertx_lock_lab','public.${table}','${privilege}');`),"f");
+    }
+    await assert.rejects(sql(`truncate public.${table} cascade;`),/VERTX_RESERVED_TRUNCATE_DENIED/);
+  }
+  // A generic or externally preheld advisory lock cannot be converted into
+  // dedicated authority; this also rejects a shared-to-exclusive upgrade.
+  await assert.rejects(sql(reserveStmt(f,`begin; update public.agi_learning_events set status=status where id=${uuid(proposal)};`)),/VERTX_COORDINATION_PREHELD/);
+  await assert.rejects(sql(reserveStmt(f,`begin; do $$ begin perform pg_advisory_lock(${coordinationKeys}); end $$;`)),/VERTX_COORDINATION_PREHELD/);
+  assert.deepEqual(await journal(),empty);
+  // Hold the exclusive key exactly as the fixed VERTX helper does. Every
+  // ordinary predicate-table writer fails closed BEFORE DML, even zero-row
+  // statements. A privileged replica-mode fixture must not bypass ALWAYS.
+  const exclusive=session();
+  try {
+    exclusive.child.stdin.write(`set statement_timeout='25s'; begin; select pg_advisory_xact_lock(${coordinationKeys}); select 'GATE_EXCLUSIVE';\n`);
+    await requireMarker(exclusive,"GATE_EXCLUSIVE");
+    for(const table of predicateTables){
+      await assert.rejects(sql(`delete from public.${table} where false;`),/VERTX_COORDINATION_BUSY/);
+    }
+    await assert.rejects(sql(`set session_replication_role='replica'; update public.agi_learning_events set status='rejected' where id=${uuid(proposal)};`),/VERTX_COORDINATION_BUSY/);
+    await assert.rejects(sql(`insert into public.agi_learning_reviews(project_id,learning_event_id) values('hocker-one',${uuid(proposal)});`),/VERTX_COORDINATION_BUSY/);
+    assert.deepEqual(await snapshot(),f.expected);
+    assert.deepEqual(await journal(),empty);
+  } finally { await settleSession(exclusive); }
+  // Ordinary writers can overlap each other. A genuinely uncommitted review
+  // insertion must stall VERTX; after commit its fresh snapshot sees the
+  // phantom and rejects before writing. This is distinct from preexisting
+  // review/alias denial; the actual wait is observed via pg_stat_activity.
+  const writer=session();
+  let pendingReserve;
+  try {
+    writer.child.stdin.write(`set statement_timeout='25s'; begin; insert into public.agi_learning_reviews(project_id,learning_event_id) values('hocker-one',${uuid(proposal)}); select 'WRITER_SHARED';\n`);
+    await requireMarker(writer,"WRITER_SHARED");
+    assert.equal(await sql("select count(*) from pg_locks where locktype='advisory' and classid=1447384148::oid and objid=552001::oid and objsubid=2 and mode='ShareLock' and granted;"),"1");
+    assert.equal(await sql(`update public.agi_learning_events set status=status where id=${uuid(proposal)} returning status;`),"pending_review");
+    assert.deepEqual(await journal(),empty);
+    pendingReserve=reserve(f);pendingReserve.catch(()=>{});
+    await requireWait("wait_event='advisory'","reserve");
+    await settleSession(writer,"commit;\n");
+    await assert.rejects(pendingReserve,/VERTX_SUBJECT_INELIGIBLE/);
+    assert.deepEqual(await journal(),{...empty,reviews:1});
+  } finally { await settleSession(writer).catch(()=>{}); if(pendingReserve)await pendingReserve.catch(()=>{}); }
+  await sql("delete from public.agi_learning_reviews;");
+  assert.deepEqual(await journal(),empty);
+  assert.deepEqual(await snapshot(),f.expected);
+  console.log("PASS coordinated statement/row writer gates on all six predicate tables, overlap, fresh phantom rejection, no MAINTAIN/lock upgrade/truncate/replica bypass");
   // Exact alias predicate parity: even whitespace-wrapped reserved markers
   // and contradictory SYNTIA refresh markers on another source must block.
   // None of these rows matches the source, exact hash, or key of the proposal;
@@ -239,6 +311,7 @@ try {
   await assert.rejects(sql(`set role service_role; update public.agi_tasks set input='{}',payload='{}',idempotency_key=null where id=${task};`),/VERTX_DEDICATED_TRANSACTION_REQUIRED/);
   await assert.rejects(sql(`set role service_role; update public.agi_runs set status='completed' where id=${run};`),/VERTX_DEDICATED_TRANSACTION_REQUIRED/);
   await assert.rejects(sql(`set role service_role; delete from public.agi_runs where id=${run};`),/VERTX_DEDICATED_TRANSACTION_REQUIRED/);
+  await assert.rejects(sql(`set session_replication_role=replica; set role service_role; update public.agi_tasks set status='failed' where id=${task};`),/VERTX_DEDICATED_TRANSACTION_REQUIRED/);
   await assert.rejects(sql(`set role service_role; truncate public.agi_runs;`),/VERTX_RESERVED_TRUNCATE_DENIED/);
   await assert.rejects(sql(consumeStmt(active,"set role service_role;")),/permission denied/);
   // No global VERTX exclusion: an unrelated ordinary task can be edited.
@@ -274,6 +347,27 @@ try {
   await assert.rejects(consume(active),/VERTX_CONSUMED/);
   await assert.rejects(reserve(await fixture()),/VERTX_CONFLICT_OR_REPLAY/);
   console.log("PASS lab transaction: privileges, exact input, concurrent reservation/consume, generic write denial, rollback, terminal readback");
+  // Actual pre-locking writer (as used by several existing owner/inventory
+  // RPCs): it owns the reserved task row before VERTX enters. Consume gets
+  // the exclusive coordination gate and waits on that row; the ordinary
+  // writer's subsequent DML must fail BUSY immediately rather than wait on
+  // the gate while holding the required row. Its rollback lets consume finish.
+  await setup();
+  const prelocked=await fixture();
+  await reserve(prelocked);
+  const rowLocker=session();
+  let pendingConsume;
+  try {
+    rowLocker.child.stdin.write(`set statement_timeout='25s'; begin; set role service_role; select id from public.agi_tasks where id=${uuid(prelocked.challenge.reviewer_task_id)} for update; select 'TASK_ROW_LOCKED';\n`);
+    await requireMarker(rowLocker,"TASK_ROW_LOCKED");
+    pendingConsume=consume(prelocked);pendingConsume.catch(()=>{});
+    await requireWait("wait_event in ('transactionid','tuple')","consume");
+    rowLocker.child.stdin.end(`update public.agi_tasks set status='failed' where id=${uuid(prelocked.challenge.reviewer_task_id)}; commit;\n`);
+    await assert.rejects(rowLocker.done,/VERTX_COORDINATION_BUSY/);
+    await pendingConsume;
+    assert.deepEqual(await journal(),{...unchanged,consumed:1});
+  } finally { await settleSession(rowLocker).catch(()=>{}); if(pendingConsume)await pendingConsume.catch(()=>{}); }
+  console.log("PASS prelocked generic task writer fails BUSY, rolls back, VERTX consumes once without advisory-row lock cycle");
   // Delayed LOCK test: explicitly block *before* expiry, release AFTER it.
   // Rebuild a disposable DB instead of resetting or deleting reserved rows.
   await setup();
@@ -289,7 +383,7 @@ try {
   const pending=consume(delayed);pending.then(()=>settled=true,()=>settled=true);pending.catch(()=>{});
   // Observe the actual database lock wait (not an arbitrary sleep alone).
   let waiting=false;for(let n=0;n<50&&!waiting;n++){
-    waiting=await sql("select exists(select 1 from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid() and wait_event_type='Lock' and query like 'select vertx_lab.consume(%');")==="t";
+    waiting=await sql("select exists(select 1 from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid() and wait_event_type='Lock' and wait_event='advisory' and query like 'select vertx_lab.consume(%');")==="t";
     if(!waiting)await delay(40);
   }
   assert.ok(waiting,"consume did not wait on actual PostgreSQL lock");

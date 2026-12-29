@@ -1,9 +1,11 @@
 import { cloudflareZeroCreditMode } from "@/lib/cloudflare-zero-credit-policy";
 import { createHash, randomUUID } from "node:crypto";
-import { HOCKER_AGI_CANON_VERSION, type HockerAgiCanonRecord } from "@/lib/hocker-agi-canon";
+import { HOCKER_AGI_CANON_VERSION, HOCKER_AGI_IDS, type HockerAgiCanonRecord } from "@/lib/hocker-agi-canon";
 import {
   buildCanonicalProfilePrompt,
-  canonicalAgiId,
+  resolveCanonicalAgiId,
+  requireClaimedAgiId,
+  requireOperationalAgiId,
   isOperationalAgi,
   requireCanonicalAgi,
   routeChatProfile,
@@ -124,8 +126,7 @@ function gatewayCredentials(runtimeOidcToken?: string | null): GatewayCredential
 }
 
 async function loadProfile(rawId: string): Promise<AgiProfile> {
-  const agiId = canonicalAgiId(rawId);
-  const canon = requireCanonicalAgi(agiId);
+  const canon = requireCanonicalAgi(rawId);
   const status = canon.id === "shadows" ? "planned" : "active";
   if (status === "planned" || !isOperationalAgi(canon.id)) {
     throw new Error(`AGI_PROFILE_NOT_OPERATIONAL: ${canon.id}`);
@@ -323,12 +324,12 @@ export async function runServerlessAgiWorkerOnce(params: {
   requested_by?: string | null;
   oidc_token?: string | null;
 }): Promise<JsonRecord> {
+  const assignedAgi = params.assigned_agi == null ? null : requireOperationalAgiId(params.assigned_agi);
   // Never claim a task that would need an unapproved paid model.
   if (cloudflareZeroCreditMode()) return { ok: false, processed: false, reason: "ZERO_CREDIT_SERVERLESS_WORKER_PAUSED" };
   // Defense in depth for the legacy callable worker, even if not routed by UI.
   await assertAgiBacklogReviewed(params.project_id);
   const workerId = `hocker-one-serverless:${process.env.VERCEL_REGION || "unknown"}:${randomUUID()}`;
-  const assignedAgi = params.assigned_agi ? canonicalAgiId(params.assigned_agi) : null;
 
   const { data: claimed, error: claimError } = await rpcDb().rpc<AgiTask[]>(
     "claim_next_agi_task",
@@ -352,9 +353,10 @@ export async function runServerlessAgiWorkerOnce(params: {
     };
   }
 
+  if (task.project_id !== params.project_id) throw new Error("AGI_CLAIM_PROJECT_MISMATCH");
   let runId: string | null = null;
   try {
-    const profile = await loadProfile(task.agi_id || task.assigned_to || assignedAgi || "nova");
+    const profile = await loadProfile(requireClaimedAgiId(task, assignedAgi));
     const model = gatewayModel();
     runId = await insertRun({
       task,
@@ -455,7 +457,7 @@ export async function runServerlessAgiWorkerOnce(params: {
         canon_version: HOCKER_AGI_CANON_VERSION,
         worker_id: workerId,
         task_id: task.id,
-        agi_id: canonicalAgiId(task.agi_id),
+        agi_id: resolveCanonicalAgiId(task.agi_id),
         failed_at: new Date().toISOString(),
         error_code: message.split(":")[0],
       },
@@ -499,7 +501,7 @@ export async function runServerlessAgiWorkerOnce(params: {
       processed: true,
       canon_version: HOCKER_AGI_CANON_VERSION,
       worker_id: workerId,
-      task: { id: task.id, agi_id: canonicalAgiId(task.agi_id) },
+      task: { id: task.id, agi_id: resolveCanonicalAgiId(task.agi_id) },
       run_id: runId,
       error: message,
       evidence: failureEvidence,
@@ -545,12 +547,18 @@ export async function createServerlessAgiTask(params: {
   if (params.idempotency_key) {
     const { data: existing, error } = await client
       .from("agi_tasks")
-      .select("id,project_id,agi_id,title,status,created_at")
+      .select("id,project_id,agi_id,assigned_to,title,status,created_at")
       .eq("project_id", params.project_id)
       .eq("idempotency_key", params.idempotency_key)
       .maybeSingle();
     if (error) throw new Error(`AGI_IDEMPOTENCY_LOOKUP_FAILED: ${error.message}`);
-    if (existing) return { ok: true, created: false, task_id: existing.id, task: existing };
+    if (existing) {
+      if (existing.project_id !== params.project_id || existing.agi_id !== profile.id ||
+          (existing.assigned_to != null && existing.assigned_to !== profile.id)) {
+        throw new Error("AGI_IDEMPOTENCY_IDENTITY_CONFLICT");
+      }
+      return { ok: true, created: false, task_id: existing.id, task: existing };
+    }
   }
 
   const { data, error } = await client
@@ -703,20 +711,20 @@ export async function getServerlessAgiWorkerStatus(
       }
     : null;
   const configured = serverlessGatewayConfigured(oidcToken);
+  const registryRows = (registryResult.data ?? []) as Array<{ id: string; meta: JsonRecord }>;
+  const profiles = registryRows.flatMap((profile) => {
+    const id = resolveCanonicalAgiId(profile.id);
+    if (!id || profile.id !== id) return [];
+    return [{ id, status: id === "shadows" ? "planned" : String(asRecord(profile.meta).status ?? "active") }];
+  });
+  const registryComplete = profiles.length === registryRows.length &&
+    profiles.length === HOCKER_AGI_IDS.length && new Set(profiles.map((profile) => profile.id)).size === HOCKER_AGI_IDS.length;
   const schemaReady =
     !queuedResult.error &&
     !workingResult.error &&
     !recentRunsResult.error &&
-    !registryResult.error;
-  const profiles = ((registryResult.data ?? []) as Array<{ id: string; meta: JsonRecord }>).map(
-    (profile) => ({
-      id: canonicalAgiId(profile.id),
-      status:
-        canonicalAgiId(profile.id) === "shadows"
-          ? "planned"
-          : String(asRecord(profile.meta).status ?? "active"),
-    }),
-  );
+    !registryResult.error &&
+    registryComplete;
 
   return {
     ok: true,
@@ -727,6 +735,7 @@ export async function getServerlessAgiWorkerStatus(
     provider: "vercel-ai-gateway",
     provider_configured: configured,
     schema_ready: schemaReady,
+    registry_identity_complete: registryComplete,
     ready: configured && schemaReady,
     canonical_profiles: profiles.length,
     operational_profiles: profiles.filter((profile) => profile.id !== "shadows").length,
