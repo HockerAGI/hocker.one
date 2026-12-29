@@ -4,7 +4,7 @@ import { HOCKER_AGI_CANON, HOCKER_AGI_CANON_VERSION, HOCKER_AGI_IDS } from "@/li
 import {
   HOCKER_AGI_ALIASES,
   agiToolKeys,
-  canonicalAgiId,
+  requireCanonicalAgiId,
   canonicalAgiMeta,
   canonicalAgentRows,
 } from "@/lib/hocker-agi-operational";
@@ -557,7 +557,7 @@ function buildAgiActionIdempotencyKey(input: {
 }): string {
   const source = stableJson({
     project_id: input.project_id,
-    agi_id: canonicalAgiId(input.agi_id),
+    agi_id: requireCanonicalAgiId(input.agi_id),
     tool_key: input.tool_key ?? null,
     action_type: input.action_type,
     title: input.title,
@@ -665,15 +665,15 @@ export async function syncAgiRuntimeCatalog(
 
     const toolByKey = new Map(effectiveTools.map((tool) => [tool.tool_key, tool]));
     const agentTools = agents.flatMap((agent) =>
-      agiToolKeys(canonicalAgiId(agent.agi_id)).map((tool_key) => {
+      agiToolKeys(requireCanonicalAgiId(agent.agi_id)).map((tool_key) => {
         const tool = toolByKey.get(tool_key);
-        const boundedInfra = project_id === "hocker-one" && canonicalAgiId(agent.agi_id) === "hostia" && (tool_key === "vercel" || tool_key === "cloudflare");
+        const boundedInfra = project_id === "hocker-one" && requireCanonicalAgiId(agent.agi_id) === "hostia" && (tool_key === "vercel" || tool_key === "cloudflare");
         // Bounded infrastructure must not be executable through the general catalog.
-        const planned = canonicalAgiId(agent.agi_id) === "shadows" || boundedInfra;
+        const planned = requireCanonicalAgiId(agent.agi_id) === "shadows" || boundedInfra;
 
         return {
           project_id,
-          agi_id: canonicalAgiId(agent.agi_id),
+          agi_id: requireCanonicalAgiId(agent.agi_id),
           tool_key,
           permission_level: agent.agi_id === "nova" ? "admin_guarded" : "read_guarded",
           enabled: Boolean(tool?.execution_enabled && !planned),
@@ -870,11 +870,11 @@ export async function enqueueAgiAction(input: {
   requires_approval?: boolean;
   created_by?: string | null;
 }) {
-  const sb = getAdminSupabase();
-  const agiId = canonicalAgiId(input.agi_id);
+  const agiId = requireCanonicalAgiId(input.agi_id);
   if (agiId === "shadows") {
     throw new Error("SHADOWS_ACTION_BLOCKED_UNTIL_EPHEMERAL_SANDBOX");
   }
+  const sb = getAdminSupabase();
 
   const dryRun = input.dry_run ?? true;
   const requiresApproval = input.requires_approval ?? true;

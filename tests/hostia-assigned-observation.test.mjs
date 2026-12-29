@@ -23,11 +23,11 @@ globalThis.hostiaDeps={
   createAdminSupabase:()=>({from}),
   getAdminSupabaseUrl:()=>effectiveUrl,
   executeGitHubReadOperation:async (op,input,signal)=>{calls.push({op,input});assert.ok(signal instanceof AbortSignal);return {repository:repo,default_branch:"main",private:true,pushed_at:"2026-12-19T12:00:00Z",unused:"not forwarded"}},
-  canonicalAgiId:x=>x,AGI_CERTIFICATION_VERSION:"fixture",AGI_TOOL_EVAL_VERSION:"fixture"
+  requireOperationalAgiId:x=>x,AGI_CERTIFICATION_VERSION:"fixture",AGI_TOOL_EVAL_VERSION:"fixture"
 };
 const mock=names=>"data:text/javascript,"+encodeURIComponent(names.map(n=>"export const "+n+"=globalThis.hostiaDeps."+n+";").join("\n"));
 registerHooks({resolve(spec,ctx,next){
-  const names={"@/lib/supabase-admin":["createAdminSupabase","getAdminSupabaseUrl"],"@/lib/github-runtime-executor":["executeGitHubReadOperation"],"@/lib/hocker-agi-operational":["canonicalAgiId"],"@/lib/agi-certification":["AGI_CERTIFICATION_VERSION","AGI_TOOL_EVAL_VERSION"]}[spec];
+  const names={"@/lib/supabase-admin":["createAdminSupabase","getAdminSupabaseUrl"],"@/lib/github-runtime-executor":["executeGitHubReadOperation"],"@/lib/hocker-agi-operational":["requireOperationalAgiId"],"@/lib/agi-certification":["AGI_CERTIFICATION_VERSION","AGI_TOOL_EVAL_VERSION"]}[spec];
   return names?{url:mock(names),shortCircuit:true}:next(spec,ctx);
 }});
 const {assertHostiaInspectionAssignments,readHostiaAssignedObservation}=await import("../src/lib/agi-read-tool-runtime.ts");

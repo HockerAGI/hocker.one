@@ -10,6 +10,7 @@ import { getMcpRegistry } from "@/lib/mcp/mcp-registry";
 import { hasGitHubRuntimeToken } from "@/lib/github-runtime-executor";
 import { NOVA_GITHUB_PROPOSAL_TOOL, parseNovaGithubCodeProposal, serializeNovaGithubProposalArgs } from "@/lib/nova-github-proposal";
 import { normalizeGitHubListCommitsArguments } from "@/lib/mcp/mcp-github-read-arguments";
+import { resolveCanonicalAgiId } from "@/lib/hocker-agi-operational";
 import { createServerlessAgiTask } from "@/lib/serverless-agi-runtime";
 import {
   inspectNovaDelegationReadiness,
@@ -301,7 +302,7 @@ export async function executeAgiMcpToolCalls(
 
   for (const call of calls.slice(0, MAX_TOOL_CALLS)) {
     if (call.provider === "agi" && call.tool === "delegate") {
-      const target = String(call.args.agi_id ?? "").trim();
+      const target = resolveCanonicalAgiId(call.args.agi_id);
       const subject = String(call.args.subject ?? "").trim();
       const body = String(call.args.body ?? "").trim();
       const parentRunId = String(options.parent_run_id ?? "").trim() || null;
@@ -325,6 +326,11 @@ export async function executeAgiMcpToolCalls(
       }
       if (!target || !subject || !body) {
         results.push({ id: call.id, name: call.qualified_name, executed: false, needs_approval: false, result: { ok: false, error: "AGI_DELEGATION_FIELDS_REQUIRED" } });
+        continue;
+      }
+      if (target === "shadows") {
+        results.push({ id: call.id, name: call.qualified_name, executed: false,
+          needs_approval: false, result: { ok: false, error: "AGI_PROFILE_NOT_OPERATIONAL: shadows" } });
         continue;
       }
       // Native schema omits these fields. Legacy envelopes may send numeric

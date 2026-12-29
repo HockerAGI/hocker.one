@@ -166,10 +166,11 @@ test("direct task reservation rejects malformed or unbound lineage and planned S
   } };
   const mocks = {
     "@/lib/cloudflare-zero-credit-policy": { cloudflareZeroCreditMode: () => true },
-    "@/lib/hocker-agi-canon": { HOCKER_AGI_CANON_VERSION: "fixture" },
+    "@/lib/hocker-agi-canon": { HOCKER_AGI_CANON_VERSION: "fixture", HOCKER_AGI_IDS:["hostia","shadows"] },
     "@/lib/hocker-agi-operational": {
-      buildCanonicalProfilePrompt: () => "", canonicalAgiId: x => x === "shadows_ia" ? "shadows" : x,
-      isOperationalAgi: x => x !== "shadows", requireCanonicalAgi: id => ({ id, name:id }), routeChatProfile: () => "nova",
+      buildCanonicalProfilePrompt: () => "", resolveCanonicalAgiId: x => x === "shadows_ia" ? "shadows" : x,
+      requireClaimedAgiId:x=>x.agi_id, requireOperationalAgiId:x=>x,
+      isOperationalAgi: x => x !== "shadows", requireCanonicalAgi: id => ({ id:id === "shadows_ia" ? "shadows" : id, name:id }), routeChatProfile: () => "nova",
     },
     "@/lib/supabase-admin": { createAdminSupabase: () => client },
     "@/lib/agi-stale-backlog-gate": { assertAgiBacklogReviewed: async () => {} },

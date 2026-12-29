@@ -6,7 +6,9 @@ import { requireOwnerAal2Api } from "@/lib/owner-session-gate";
 import { HOCKER_AGI_CANON_VERSION, type HockerAgiCanonRecord } from "@/lib/hocker-agi-canon";
 import {
   buildCanonicalProfilePrompt,
-  canonicalAgiId,
+  resolveCanonicalAgiId,
+  requireClaimedAgiId,
+  requireOperationalAgiId,
   isOperationalAgi,
   requireCanonicalAgi,
 } from "@/lib/hocker-agi-operational";
@@ -66,8 +68,7 @@ function safeError(error: unknown): string {
 }
 
 async function loadProfile(rawId: string): Promise<AgiProfile> {
-  const agiId = canonicalAgiId(rawId);
-  const canon = requireCanonicalAgi(agiId);
+  const canon = requireCanonicalAgi(rawId);
   if (canon.id === "shadows" || !isOperationalAgi(canon.id)) {
     throw new Error(`AGI_PROFILE_NOT_OPERATIONAL: ${canon.id}`);
   }
@@ -181,6 +182,7 @@ export async function runUnifiedAgiWorkerOnce(params: {
   oidc_token?: string | null;
   free_only_hostia_canary?: boolean;
 }): Promise<JsonRecord> {
+  const requestedAgi = params.assigned_agi == null ? null : requireOperationalAgiId(params.assigned_agi);
   // Count-only guard before ANY claim RPC, including runtime tokens and run-once.
   await assertAgiBacklogReviewed(params.project_id);
   const freeOnlyHostia = params.free_only_hostia_canary === true;
@@ -191,8 +193,10 @@ export async function runUnifiedAgiWorkerOnce(params: {
     }
   }
   const workerId = `hocker-one-unified:${process.env.VERCEL_REGION || "unknown"}:${randomUUID()}`;
-  const assignedAgi = freeOnlyHostia ? "hostia"
-    : params.assigned_agi ? canonicalAgiId(params.assigned_agi) : null;
+  if (freeOnlyHostia && requestedAgi !== null && requestedAgi !== "hostia") {
+    throw new Error("AGI_CLAIM_IDENTITY_MISMATCH");
+  }
+  const assignedAgi = freeOnlyHostia ? "hostia" : requestedAgi;
   let task: AgiTask | undefined;
   if (freeOnlyHostia) {
     // One exact task INSERT with a unique one-time key and worker lock.
@@ -224,9 +228,10 @@ export async function runUnifiedAgiWorkerOnce(params: {
     };
   }
 
+  if (task.project_id !== params.project_id) throw new Error("AGI_CLAIM_PROJECT_MISMATCH");
   let runId: string | null = null;
   try {
-    const profile = await loadProfile(task.agi_id || task.assigned_to || assignedAgi || "nova");
+    const profile = await loadProfile(requireClaimedAgiId(task, assignedAgi));
     const inputHash = sha256({
       task_id: task.id,
       agi_id: profile.id,
@@ -425,7 +430,7 @@ export async function runUnifiedAgiWorkerOnce(params: {
         canon_version: HOCKER_AGI_CANON_VERSION,
         worker_id: workerId,
         task_id: task.id,
-        agi_id: canonicalAgiId(task.agi_id),
+        agi_id: resolveCanonicalAgiId(task.agi_id),
         failed_at: new Date().toISOString(),
         error_code: message.split(":")[0],
       },
@@ -457,7 +462,7 @@ export async function runUnifiedAgiWorkerOnce(params: {
       processed: true,
       canon_version: HOCKER_AGI_CANON_VERSION,
       worker_id: workerId,
-      task: { id: task.id, agi_id: canonicalAgiId(task.agi_id) },
+      task: { id: task.id, agi_id: resolveCanonicalAgiId(task.agi_id) },
       run_id: runId,
       error: message,
       evidence: failureEvidence,

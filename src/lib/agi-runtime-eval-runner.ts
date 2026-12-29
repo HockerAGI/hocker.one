@@ -19,7 +19,7 @@ import { completeAgi } from "@/lib/agi-model-router";
 import {
   buildCanonicalProfilePrompt,
   requireCanonicalAgi,
-  canonicalAgiId,
+  requireCanonicalAgiId,
 } from "@/lib/hocker-agi-operational";
 import { createAdminSupabase } from "@/lib/supabase-admin";
 
@@ -661,7 +661,7 @@ export async function runAgiEvalSuite(args: {
   oidc_token?: string | null;
 }): Promise<AgiEvalRunResult> {
   const projectId = "hocker-one" as const;
-  const agiId = canonicalAgiId(args.agi_id);
+  const agiId = requireCanonicalAgiId(args.agi_id);
   const suite = getAgiEvalSuite(agiId);
   if (!suite || suite.agi_id !== agiId) {
     throw new Error(`AGI_EVAL_SUITE_NOT_FOUND: ${agiId}`);

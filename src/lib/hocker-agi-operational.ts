@@ -164,12 +164,39 @@ const CHAT_PROFILE_RULES: ReadonlyArray<{
   },
 ];
 
-function normalizedKey(value: unknown): string {
-  return String(value ?? "")
-    .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, "_")
-    .replace(/[^a-z0-9_]/g, "");
+/** Resolve only a declared canonical ID/alias. Do not drop punctuation or
+ * coerce objects/arrays into a different AGI. Unknown input is not NOVA. */
+export function resolveCanonicalAgiId(value: unknown): HockerAgiId | null {
+  if (typeof value !== "string") return null;
+  const raw = value.trim().toLowerCase();
+  if (!/^[a-z][a-z0-9]*(?:[ _-][a-z0-9]+)*$/.test(raw)) return null;
+  const key = raw.replace(/[ -]/g, "_");
+  if (isHockerAgiId(key)) return key;
+  return Object.hasOwn(HOCKER_AGI_ALIASES, key) ? HOCKER_AGI_ALIASES[key] ?? null : null;
+}
+
+export function requireCanonicalAgiId(value: unknown): HockerAgiId {
+  const id = resolveCanonicalAgiId(value);
+  if (!id) throw new Error("AGI_PROFILE_ID_INVALID");
+  return id;
+}
+
+/** Explicit execution identity; planned Shadows may be evaluated separately,
+ * but must never be selected for a normal worker claim. */
+export function requireOperationalAgiId(value: unknown): HockerAgiId {
+  const id = requireCanonicalAgiId(value);
+  if (id === "shadows") throw new Error("AGI_PROFILE_NOT_OPERATIONAL: shadows");
+  return id;
+}
+
+/** DB identity is authoritative: no fallback to assigned_to/request/NOVA.
+ * A mismatched assignment must be failed before a run or provider call. */
+export function requireClaimedAgiId(task: { agi_id: unknown; assigned_to?: unknown }, requested: HockerAgiId | null): HockerAgiId {
+  const id = requireOperationalAgiId(task.agi_id);
+  if (task.agi_id !== id ||
+      (task.assigned_to != null && task.assigned_to !== id) ||
+      (requested !== null && requested !== id)) throw new Error("AGI_CLAIM_IDENTITY_MISMATCH");
+  return id;
 }
 
 function unique(values: readonly string[]): string[] {
@@ -177,21 +204,20 @@ function unique(values: readonly string[]): string[] {
 }
 
 export function canonicalAgiId(value: unknown, fallback: HockerAgiId = "nova"): HockerAgiId {
-  const key = normalizedKey(value);
-  if (!key) return fallback;
-  if (isHockerAgiId(key)) return key;
-  return HOCKER_AGI_ALIASES[key] ?? fallback;
+  // Legacy display/routing convenience only. Explicit work uses requireCanonicalAgiId.
+  return resolveCanonicalAgiId(value) ?? fallback;
 }
 
 export function requireCanonicalAgi(value: unknown): HockerAgiCanonRecord {
-  const id = canonicalAgiId(value);
+  const id = requireCanonicalAgiId(value);
   const agi = getHockerAgiCanon(id);
   if (!agi) throw new Error(`AGI_PROFILE_NOT_FOUND: ${id}`);
   return agi;
 }
 
 export function isOperationalAgi(value: unknown): boolean {
-  return canonicalAgiId(value) !== "shadows";
+  const id = resolveCanonicalAgiId(value);
+  return id !== null && id !== "shadows";
 }
 
 export function agiRegistryStatus(id: HockerAgiId): "active" | "guarded" | "planned" {

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { enqueueAgiAction } from "@/lib/agi-runtime-core";
+import { resolveCanonicalAgiId } from "@/lib/hocker-agi-operational";
 import { listAgiActions } from "@/lib/agi-action-execution";
 import { json, parseBody, parseQuery, requireProjectRole, toApiError } from "@/app/api/_lib";
 
@@ -68,9 +69,11 @@ export async function POST(req: Request): Promise<Response> {
     const parsed = ActionSchema.parse(body) as RuntimeActionInput;
     const ctx = await requireProjectRole(parsed.project_id, ["owner", "admin", "operator"]);
 
+    const agiId = resolveCanonicalAgiId(parsed.agi_id);
+    if (!agiId) return json({ok:false,error:"AGI_PROFILE_ID_INVALID"},400);
     const item = await enqueueAgiAction({
       project_id: ctx.project_id,
-      agi_id: parsed.agi_id,
+      agi_id: agiId,
       tool_key: parsed.tool_key ?? null,
       action_type: parsed.action_type,
       title: parsed.title,

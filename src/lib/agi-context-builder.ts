@@ -1,5 +1,5 @@
 import { buildCanonicalProfilePrompt, requireCanonicalAgi } from "@/lib/hocker-agi-operational";
-import { loadAgiConversationContext } from "@/lib/agi-session-store";
+import { assertAgiPrivateSessionAccess, loadAgiConversationContext } from "@/lib/agi-session-store";
 import { createAdminSupabase } from "@/lib/supabase-admin";
 import { resolveApprovedMemoryIds } from "@/lib/agi-memory-approval-read";
 import type { MirrorPolicyRow } from "@/lib/agi-memory-policy";
@@ -83,7 +83,7 @@ export async function buildAgiInferenceContext(input: {
   operational_context?: JsonRecord;
   context_budget?: number;
   strict_system_budget?: number;
-}): Promise<{ system: string; messages: ChatMessage[]; evidence_refs: string[] }> {
+}): Promise<{ system: string; messages: ChatMessage[]; evidence_refs: string[]; session_revision: string }> {
   const canon = requireCanonicalAgi(input.agi_id);
   const conversation = await loadAgiConversationContext({
     session_id: input.session_id,
@@ -178,7 +178,9 @@ export async function buildAgiInferenceContext(input: {
   const messages = selectedNewestFirst.reverse();
 
   evidence_refs.push(`session:${conversation.session_id}`, `thread:${conversation.thread_id}`);
+  await assertAgiPrivateSessionAccess({...input, agi_id: canon.id, expected_revision: conversation.session_revision});
   return {
+    session_revision: conversation.session_revision,
     system: systemParts.filter(Boolean).join("\n\n"),
     messages,
     evidence_refs: [...new Set(evidence_refs)],

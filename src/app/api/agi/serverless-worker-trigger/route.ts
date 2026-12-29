@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
 import { createAdminSupabase } from "@/lib/supabase-admin";
 import { runUnifiedAgiWorkerOnce } from "@/lib/unified-agi-runtime";
+import { resolveCanonicalAgiId } from "@/lib/hocker-agi-operational";
 import { AGI_STALE_BACKLOG_BLOCK_CODE, AGI_STALE_BACKLOG_READ_ERROR } from "@/lib/agi-stale-backlog-gate";
 
 export const runtime = "nodejs";
@@ -91,7 +92,13 @@ async function execute(req: Request): Promise<Response> {
   }
 
   const url = new URL(req.url);
-  const assignedAgi = String(url.searchParams.get("agi") ?? "").trim() || null;
+  const suppliedAgis = url.searchParams.getAll("agi");
+  const assignedAgi = suppliedAgis.length === 1 ? resolveCanonicalAgiId(suppliedAgis[0]) : null;
+  if (suppliedAgis.length > 0 && (!assignedAgi || assignedAgi === "shadows")) {
+    return NextResponse.json({ ok: false, error: "AGI_PROFILE_ID_INVALID" }, {
+      status: 400, headers: { "Cache-Control": "no-store, max-age=0" },
+    });
+  }
   try {
     const result = await runUnifiedAgiWorkerOnce({
       project_id: token.project_id,
