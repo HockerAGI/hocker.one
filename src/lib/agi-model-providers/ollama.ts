@@ -1,6 +1,7 @@
 import {
   AgiProviderError,
   envValue,
+  deriveAgiUsageFromComponents,
   timeoutMs,
   type AgiCompletionInput,
   type AgiModelProvider,
@@ -51,8 +52,6 @@ export const ollamaProvider: AgiModelProvider = {
       }
       const text = String(payload.message?.content ?? "").trim();
       if (!text) throw new AgiProviderError("Ollama devolvió respuesta vacía", { code: "OLLAMA_EMPTY_RESPONSE" });
-      const tokensIn = payload.prompt_eval_count ?? null;
-      const tokensOut = payload.eval_count ?? null;
       return {
         route: "ollama",
         provider: "ollama",
@@ -60,11 +59,7 @@ export const ollamaProvider: AgiModelProvider = {
         text,
         tool_calls: [],
         web_citations: [],
-        usage: {
-          tokens_in: tokensIn,
-          tokens_out: tokensOut,
-          total_tokens: tokensIn !== null && tokensOut !== null ? tokensIn + tokensOut : null,
-        },
+        usage: deriveAgiUsageFromComponents(payload.prompt_eval_count, payload.eval_count),
       };
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {

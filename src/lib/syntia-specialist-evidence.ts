@@ -216,7 +216,7 @@ export function pickUnseenProposals(proposals:ReturnType<typeof buildCuratedProp
 export const SRE_RENEWAL_VERSION="specialist-sre-renewal-v1";
 export const SYNTIA_SOURCE_REFRESH_VERSION="syntia-source-refresh-v1";
 const SYNTIA_REFRESH_KEY="specialist.research.syntia-refresh.v1.";
-const SYNTIA_REFRESH_PROPOSAL_IDS = new Set(["ef0e68f9-565c-54b6-80b2-b8997fb34357","9ffcb0b5-3608-535c-86c0-415d397bc6a7","290f262b-fbdd-5510-8788-cb87878d7c3c"]);
+const SYNTIA_REFRESH_PROPOSAL_IDS = new Set(["ef0e68f9-565c-54b6-80b2-b8997fb34357","9ffcb0b5-3608-535c-86c0-415d397bc6a7","290f262b-fbdd-5510-8788-cb87878d7c3c","77564d75-fbbd-5fd0-81a3-271f0560ad5e"]);
 export const SRE_RENEWAL_PROPOSAL_ID="c5a04fea-ea01-54ae-8a4a-21c261f69fc7";
 export function isReservedSreRenewalInput(input:Row){
   // Match the legacy and generic persistence coercion, including JSON arrays;
@@ -378,15 +378,31 @@ const SYNTIA_REFRESH_NOTES=[
     summary:"Separar los permisos de operación de la tabla y las políticas que limitan filas. Verificar ambos controles para cada tabla expuesta; una credencial administrativa puede omitir RLS y debe permanecer en el servidor.",
     risk_note:"No ampliar permisos para que una prueba pase. Evaluar con identidades aisladas y negar acceso ajeno; ninguna fuente autoriza cambiar producción."},
 ] as const;
+// A separately consulted missing source for HOSTIA. Keeping its own date
+// preserves earlier note identities and expiry; this is a read-side draft only.
+const HOSTIA_REFRESH_OBSERVED_AT="2026-12-29T00:40:08.201Z";
+const HOSTIA_REFRESH_NOTE={
+  source_id:"vercel-observability",predecessor:false,
+  revision:"Vercel Observability (2026-12-16); Runtime Logs (2026-10-15); Observability Plus (2026-12-08)",
+  reference_url:"https://vercel.com/docs/observability",
+  summary:"La observabilidad base está incluida en todos los planes. Hobby conserva datos de observabilidad durante 12 horas, pero los registros de ejecución solo una hora. Un intervalo sin grupos de error no demuestra tráfico, tasa de errores ni disponibilidad histórica; vincular el despliegue, periodo y denominador antes de concluir.",
+  risk_note:"No activar Observability Plus: requiere Pro o Enterprise y tiene coste medido. Consultar los límites oficiales de Runtime Logs (https://vercel.com/docs/logs/runtime) y Observability Plus (https://vercel.com/docs/observability/observability-plus). No persistir registros brutos, ampliar permisos ni atribuir una muestra a toda la infraestructura.",
+} as const;
 export function buildSyntiaSourceRefreshDrafts(rows:EvidenceRows,now=Date.now()){
-  if(!Number.isFinite(now)||time(SYNTIA_REFRESH_OBSERVED_AT)>now)return [];
-  return SYNTIA_REFRESH_NOTES.flatMap(note=>{
+  if(!Number.isFinite(now))return [];
+  const observations=[
+    ...SYNTIA_REFRESH_NOTES.map(note=>({note,observedAt:SYNTIA_REFRESH_OBSERVED_AT,requiredTarget:"syntia"})),
+    {note:HOSTIA_REFRESH_NOTE,observedAt:HOSTIA_REFRESH_OBSERVED_AT,requiredTarget:"hostia"},
+  ];
+  return observations.flatMap(({note,observedAt,requiredTarget})=>{
+    if(time(observedAt)>now)return [];
     const source=catalog.get(note.source_id);
     if(!source)return [];
     const targets=Object.entries(AGI_SPECIALIST_REVIEW_PLAN).filter(([,plan])=>plan.sources.includes(note.source_id));
     const applies_to_agi_ids=targets.map(([agi])=>agi);
-    if(!applies_to_agi_ids.includes("syntia"))return [];
-    const expires_at=new Date(time(SYNTIA_REFRESH_OBSERVED_AT)+Math.min(...targets.map(([,plan])=>plan.maximum_age_days))*DAY).toISOString();
+    if(!applies_to_agi_ids.includes(requiredTarget)||
+      (requiredTarget==="hostia"&&applies_to_agi_ids.length!==1))return [];
+    const expires_at=new Date(time(observedAt)+Math.min(...targets.map(([,plan])=>plan.maximum_age_days))*DAY).toISOString();
     if(time(expires_at)<=now)return [];
     const events=rows.events.filter(e=>scope(e)&&e.source_url===source.url);
     const conflicts=(id:string,hash:string,key:string)=>rows.memories.some(m=>scope(m)&&(m.learning_event_id===id||m.source_hash===hash||m.canonical_memory_key===key));
@@ -401,25 +417,30 @@ export function buildSyntiaSourceRefreshDrafts(rows:EvidenceRows,now=Date.now())
         asRow(asRow(event.evidence).specialist_research).approved!==false||
         !Array.isArray(event.suggested_targets)||JSON.stringify([...event.suggested_targets].sort())!==JSON.stringify([...original.suggested_targets].sort())||
         time(event.valid_from)!==time(original.valid_from)||time(event.expires_at)!==time(original.expires_at)||
-        time(event.created_at)>=time(event.expires_at)||time(event.expires_at)>time(SYNTIA_REFRESH_OBSERVED_AT)||
+        time(event.created_at)>=time(event.expires_at)||time(event.expires_at)>time(observedAt)||
         rows.reviews.some(r=>scope(r)&&r.learning_event_id===event.id)||conflicts(original.proposal_id,original.source_hash,original.canonical_memory_key))return [];
       const digest=specialistProposalDigest(event,now);
       if(!digest||digest!==specialistProposalDigest({...original,created_at:event.created_at},now))return [];
       predecessor_id=original.proposal_id;predecessor_digest=digest;
     }else if(events.length||rows.memories.some(m=>scope(m)&&m.source_url===source.url))return [];
-    const identity=fingerprint([SYNTIA_SOURCE_REFRESH_VERSION,note,source.url,SYNTIA_REFRESH_OBSERVED_AT,expires_at,applies_to_agi_ids,predecessor_id,predecessor_digest]);
+    // A contradictory alias claiming this newly-observed source is a conflict
+    // too, rather than grounds to treat a prior record as missing.
+    if(requiredTarget==="hostia"&&(rows.events.some(e=>scope(e)&&asRow(asRow(e.evidence).specialist_research).source_id===note.source_id)||
+      rows.memories.some(m=>scope(m)&&asRow(asRow(asRow(m.memory_payload).evidence).specialist_research).source_id===note.source_id)))return [];
+    const identity=fingerprint([SYNTIA_SOURCE_REFRESH_VERSION,note,source.url,observedAt,expires_at,applies_to_agi_ids,predecessor_id,predecessor_digest]);
     const proposal_id=fixedId(identity),canonical_memory_key=SYNTIA_REFRESH_KEY+note.source_id+"."+identity;
     if(!SYNTIA_REFRESH_PROPOSAL_IDS.has(proposal_id)||rows.events.some(e=>scope(e)&&(e.id===proposal_id||e.source_hash===identity||e.canonical_memory_key===canonical_memory_key))||
-      conflicts(proposal_id,identity,canonical_memory_key))return [];
+      conflicts(proposal_id,identity,canonical_memory_key)||
+      (requiredTarget==="hostia"&&rows.reviews.some(r=>scope(r)&&r.learning_event_id===proposal_id)))return [];
     return [{
       project_id:SPECIALIST_PROJECT,source_agi_id:"syntia",learning_title:"Fuente oficial para revisión: "+source.title,
       learning_summary:note.summary,learning_category:"specialist_research",update_type:"policy_update",
       source_type:"official_source",source_name:source.authority,source_url:source.url,official_source:true,
       proposal_id,source_hash:identity,canonical_memory_key,applies_to_agi_ids,suggested_targets:applies_to_agi_ids,
       risk_level:"medium",action_scope:"recommendation",confidence_score:3,freshness_score:5,
-      valid_from:SYNTIA_REFRESH_OBSERVED_AT,expires_at,requires_owner_approval:true,prevents_error:false,
+      valid_from:observedAt,expires_at,requires_owner_approval:true,prevents_error:false,
       retention_tier:"warm",submitted_by:SYNTIA_SOURCE_REFRESH_VERSION,
-      evidence:{specialist_research:{version:SPECIALIST_EVIDENCE_VERSION,source_id:note.source_id,consulted_at:SYNTIA_REFRESH_OBSERVED_AT,
+      evidence:{specialist_research:{version:SPECIALIST_EVIDENCE_VERSION,source_id:note.source_id,consulted_at:observedAt,
         revision:note.revision,risk_note:note.risk_note,provenance:"operator_assisted_primary_source_review",approved:false,
         syntia_refresh:{version:SYNTIA_SOURCE_REFRESH_VERSION,predecessor_id,predecessor_digest,reference_url:note.reference_url,
           note_fingerprint:identity,authorizes_publication:false}}},

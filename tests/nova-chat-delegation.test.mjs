@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
-import { isNovaChatDelegationConfirmation, chatDelegationSameOrigin, chatDelegationKey, isChatDelegationSource } from "../src/lib/nova-chat-delegation-contract.ts";
+import { isNovaChatDelegationConfirmation, chatDelegationSameOrigin, chatDelegationKey, isChatDelegationSource, isBoundDelegationTrace } from "../src/lib/nova-chat-delegation-contract.ts";
 const read = path => readFile(new URL("../"+path, import.meta.url),"utf8");
 test("requires the single affirmative bounded confirmation", () => {
   assert.equal(isNovaChatDelegationConfirmation("Confirmo delegar una revisión de solo lectura a HOSTIA."), true);
@@ -33,8 +33,8 @@ test("chat intercept is before general inference, with default-disabled, canonic
   assert.match(s,/parentOut\.chat_source_sha256 !== chatSourceHash/);
   assert.match(s,/proof\.chat_source_sha256 !== chatSourceHash/);
   assert.match(s,/keyFor\(input.step, input.chatSource\)/);
-  assert.match(s,/const parent = await performStep\("nova", ownerId, undefined, undefined, source\)/);
-  assert.match(s,/const child = await performStep\("hostia", ownerId, parent.run_id, parent.result_hash, source\)/);
+  assert.match(s,/const parent = await performStep\("nova", ownerId, source\.trace_id, undefined, undefined, source\)/);
+  assert.match(s,/const child = await performStep\("hostia", ownerId, source\.trace_id, parent.run_id, parent.result_hash, source\)/);
   assert.match(h,/await requireOwnerAal2Api\(PROJECT\)/);
   assert.match(h,/await appendAgiMessage/);
   assert.match(h,/await runOneChatNovaHostiaDelegation/);
@@ -42,5 +42,16 @@ test("chat intercept is before general inference, with default-disabled, canonic
   for(const route of [r,stream]) {
     assert.ok(route.indexOf("if (isNovaChatDelegationConfirmation") < route.indexOf("await runToolEnabledUnifiedNovaChat"));
     assert.match(route,/const result = await chatDelegationResponse/);
+  }
+});
+
+test("delegation traces must bind the exact generated UUID across durable task and run", () => {
+  const id="8ea7cc58-1c6f-4dec-8ded-d2f1ed0eaa92", other="8ea7cc58-1c6f-4dec-8ded-d2f1ed0eaa93";
+  assert.equal(isBoundDelegationTrace(id,id,id),true);
+  for(const pair of [[null,id],[id,null],[other,id],[id,other],["",id],[id,""],[undefined,id],[id,undefined],[id.toUpperCase(),id],[id,id.toUpperCase()],[{trace_id:id},id]]) {
+    assert.equal(isBoundDelegationTrace(id,...pair),false);
+  }
+  for(const invalid of [null,undefined,"","trace","00000000-0000-0000-0000-000000000000",id.toUpperCase(),id+" "]) {
+    assert.equal(isBoundDelegationTrace(invalid,invalid,invalid),false);
   }
 });

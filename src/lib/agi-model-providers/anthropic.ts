@@ -1,6 +1,7 @@
 import {
   AgiProviderError,
   envValue,
+  deriveAgiUsageFromComponents,
   timeoutMs,
   type AgiCompletionInput,
   type AgiModelProvider,
@@ -132,8 +133,6 @@ export const anthropicDirectProvider: AgiModelProvider = {
         .join("\n")
         .trim();
       if (!text && toolCalls.length === 0) throw new AgiProviderError("Anthropic devolvió respuesta vacía", { code: "ANTHROPIC_EMPTY_RESPONSE" });
-      const tokensIn = payload.usage?.input_tokens ?? null;
-      const tokensOut = payload.usage?.output_tokens ?? null;
       return {
         route: "anthropic-direct",
         provider: "anthropic",
@@ -141,11 +140,7 @@ export const anthropicDirectProvider: AgiModelProvider = {
         text,
         tool_calls: toolCalls,
         web_citations: webCitations,
-        usage: {
-          tokens_in: tokensIn,
-          tokens_out: tokensOut,
-          total_tokens: tokensIn !== null && tokensOut !== null ? tokensIn + tokensOut : null,
-        },
+        usage: deriveAgiUsageFromComponents(payload.usage?.input_tokens, payload.usage?.output_tokens),
       };
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {
