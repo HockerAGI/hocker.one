@@ -11,7 +11,7 @@ Recomendaciones para despliegues en Vercel / producción.
 - Variables obligatorias (Production, Server-only in Vercel env):
   - SUPABASE_URL
   - SUPABASE_SERVICE_ROLE_KEY (server-only)
-  - HOCKER_AUDIT_SECRET (o SUPABASE_SERVICE_ROLE_KEY como respaldo)
+  - HOCKER_AUDIT_SECRET (clave dedicada exclusivamente al servidor para firmar auditoría; nunca usar SUPABASE_SERVICE_ROLE_KEY como respaldo. Sin clave válida no se firma ni se declara integridad criptográfica; no firmar retrospectivamente datos históricos).
   - HOCKER_GITHUB_TOKEN (si se usan operaciones GitHub automatizadas)
   - VERCEL_TOKEN, VERCEL_PROJECT_ID (opcional para integraciones)
 - Nunca expongas SUPABASE_SERVICE_ROLE_KEY en variables `NEXT_PUBLIC_*`.
@@ -44,4 +44,4 @@ vercel --prod
 
 ---
 
-Hice cambios mínimos de código previamente para resolver errores de TypeScript que bloqueban la build en Vercel (tipado seguro en acumuladores `reduce`). Si encuentras algún fallo en build, ejecútalos localmente con los comandos arriba y pásame el log; corregiré lo restante y haré push directo a `main`.
+Hice cambios mínimos de código previamente para resolver errores de TypeScript que bloqueban la build en Vercel (tipado seguro en acumuladores `reduce`). Si encuentras algún fallo en build, ejecútalos localmente con los comandos arriba y conserva el log. Evalúa las correcciones en una rama con PR y pruebas aplicables sobre el SHA exacto; nunca hagas push directo a `main`. Tras integración verificada en producción, actualiza la continuidad existente según `AGENTS.md`.
