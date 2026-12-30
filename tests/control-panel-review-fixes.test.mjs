@@ -29,8 +29,13 @@ test("NOVA chat preserves its thread and fails closed when approval state is unr
   assert.match(source, /unreadableQueueLock/);
   assert.match(source, /can_start_new_task: false/);
   assert.match(source, /Aprobaciones sin verificar/);
-  assert.match(source, /payloadText === "\[DONE\]"/);
-  assert.match(source, /catch \{\s*if \(eventName === "message"\)/s);
+  // The final-only parser now lives in a shared helper. The old assertions
+  // required accepting an incomplete/raw provider payload as assistant text.
+  const helpers = await read("src/components/nova-chat-helpers.ts");
+  assert.match(source, /createNovaFinalStream\(readableError\)/);
+  assert.match(source, /const outcome = stream\.finish\(Boolean\(buffer\.trim\(\)\)\);\s*appendNovaText\(novaMessageId, outcome\.content\);/s);
+  assert.match(helpers, /catch \{ fail\(\); return null; \}/);
+  assert.match(helpers, /if \(error \|\| truncated \|\| !terminal \|\| !result\) throw new Error/);
 });
 
 test("operational metrics use canonical blocking statuses and an exact 24-hour count", async () => {
