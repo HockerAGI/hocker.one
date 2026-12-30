@@ -364,12 +364,24 @@ export async function submitSyntiaMemoryProposal(input: MemoryGateInput, traceId
     .select("id,status,source_hash,canonical_memory_key")
     .single();
 
+  const writeFailure = (stage: string, failure?: {code?: string} | null, dedupLookup = false) => {
+    const busy = failure?.code === "55P03";
+    return {
+      ok: false as const, status: null, trace_id: traceId, executed: false, published: false,
+      http_status: busy ? 409 : 500,
+      reason: busy ? "memory_write_conflict" : "failed_to_submit_memory_proposal",
+      stage, retry_automatically: false,
+      reconciliation_required: !busy && !dedupLookup,
+      preflight,
+    };
+  };
+
   if (error) {
     // Idempotencia real: si el índice único de propuestas vivas dispara una
     // colisión (envío concurrente con el mismo source_hash), no es un fallo.
     // Recuperamos la propuesta viva existente y registramos que se vio de nuevo.
     if (!serverOptions?.immutableFixedId && (error as { code?: string }).code === "23505") {
-      const { data: existing } = await db
+      const { data: existing, error: existingError } = await db
         .from("agi_learning_events")
         .select("id,status,source_hash,canonical_memory_key,times_seen,submitted_by,evidence")
         .eq("project_id", draft.project_id)
@@ -379,14 +391,20 @@ export async function submitSyntiaMemoryProposal(input: MemoryGateInput, traceId
         .limit(1)
         .maybeSingle();
 
+      if (existingError) return writeFailure("dedup_lookup", existingError, true);
       if (existing?.id && !isReservedSreRenewalInput(existing)) {
-        await db
+        const { data: seen, error: seenError } = await db
           .from("agi_learning_events")
           .update({
             times_seen: Number(existing.times_seen || 1) + 1,
             last_seen_at: new Date().toISOString(),
           })
-          .eq("id", existing.id);
+          .eq("project_id", draft.project_id)
+          .eq("source_hash", draft.source_hash)
+          .in("status", ["pending_review", "approved"])
+          .eq("id", existing.id).select("id").maybeSingle();
+        if (seenError || seen?.id !== existing.id)
+          return writeFailure("record_deduplicated_seen", seenError);
 
         await auditEvent({
           projectId: draft.project_id,
@@ -422,15 +440,9 @@ export async function submitSyntiaMemoryProposal(input: MemoryGateInput, traceId
       }
     }
 
-    return {
-      ok: false,
-      trace_id: traceId,
-      executed: false,
-      reason: "failed_to_submit_memory_proposal",
-      error: error.message,
-      preflight,
-    };
+    return writeFailure("insert_learning", error);
   }
+  if (!data?.id) return writeFailure("insert_learning");
 
   await auditEvent({
     projectId: draft.project_id,

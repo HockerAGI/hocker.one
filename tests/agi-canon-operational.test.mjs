@@ -80,11 +80,27 @@ test("AI Gateway remains partial until a real healthy integration check exists",
   assert.match(source, /Inferencia real verificada y registrada/);
 });
 
-test("serverless worker executes canonical prompts and complete routing", async () => {
-  const source = await read("src/lib/serverless-agi-runtime.ts");
+test("serverless worker executes canonical prompts and active NOVA chat uses complete canonical routing", async () => {
+  const [source, chat, jsonRoute, streamRoute] = await Promise.all([
+    read("src/lib/serverless-agi-runtime.ts"),
+    read("src/lib/unified-nova-chat-runtime.ts"),
+    read("src/app/api/nova/chat/route.ts"),
+    read("src/app/api/nova/chat/stream/route.ts"),
+  ]);
 
-  assert.match(source, /buildCanonicalProfilePrompt/);
-  assert.match(source, /routeChatProfile/);
+  assert.match(source, /buildCanonicalProfilePrompt\(profile\.canon\)/);
+  assert.match(chat, /const selectedProfileId = routeChatProfile\(params\.message\)/);
+  assert.match(chat, /const specialist = requireCanonicalAgi\(selectedProfileId\)/);
+  assert.match(chat, /buildCanonicalProfilePrompt\(specialist\)/);
+  for (const route of [jsonRoute, streamRoute]) {
+    assert.match(route, /await runToolEnabledUnifiedNovaChat\(/);
+    assert.doesNotMatch(route, /runServerlessNovaChat/);
+  }
+  const dormant = source.slice(source.indexOf("export async function runServerlessNovaChat("))
+    .replace(/\/\/[^\n]*/g, "");
+  assert.match(dormant, /NOVA_CHAT_AUTH_REQUIRED/);
+  assert.match(dormant, /throw new Error\("NOVA_LEGACY_CHAT_DISABLED_USE_CANONICAL_RUNTIME"\)/);
+  assert.doesNotMatch(dormant, /routeChatProfile\(|callServerlessAgiModel\(|\b(?:db|rpcDb|fetch)\(|\.(?:from|rpc|insert|update)\(/);
   assert.match(source, /canon_version: HOCKER_AGI_CANON_VERSION/);
   assert.match(source, /AGI_PROFILE_NOT_OPERATIONAL/);
   assert.match(source, /status === "planned"/);

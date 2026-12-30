@@ -130,14 +130,14 @@ test("known high/moderate audit floors are pinned across the lockfile", async ()
   assertUuidAuditFloor(lockfile.packages ?? {});
 });
 
-test("tar is pinned beyond GHSA-25mm-r35j-6hgm and usable from Capacitor CLI", async () => {
+test("tar is pinned beyond the vulnerable <=8.2.0 range and usable from Capacitor CLI", async () => {
   const manifest = await readJson("package.json");
   const lockfile = await readJson("package-lock.json");
-  assert.equal(manifest.overrides?.tar, "8.0.4");
+  assert.equal(manifest.overrides?.tar, "8.2.3");
   const tarEntries = Object.entries(lockfile.packages ?? {}).filter(([path]) => path.endsWith("node_modules/tar"));
   assert.ok(tarEntries.length > 0);
   for (const [path, metadata] of tarEntries) {
-    assert.equal(metadata.version, "8.0.4", path);
+    assert.equal(metadata.version, "8.2.3", path);
   }
   const { createRequire } = await import("node:module");
   const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
@@ -162,6 +162,22 @@ test("tar is pinned beyond GHSA-25mm-r35j-6hgm and usable from Capacitor CLI", a
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("minimatch uses patched 11.0.25 with its compatible brace expansion and remains usable by glob", async () => {
+  const manifest = await readJson("package.json");
+  const lockfile = await readJson("package-lock.json");
+  assert.equal(manifest.overrides?.minimatch?.["."], "11.0.25");
+  assert.equal(manifest.overrides?.minimatch?.["brace-expansion"], "5.1.6");
+  const entries = Object.entries(lockfile.packages ?? {}).filter(([path]) => path.endsWith("node_modules/minimatch"));
+  assert.ok(entries.length > 0);
+  for (const [path, metadata] of entries) assert.equal(metadata.version, "11.0.25", path);
+  const { createRequire } = await import("node:module");
+  const require = createRequire(import.meta.url);
+  const globRequire = createRequire(require.resolve("glob"));
+  const { minimatch } = globRequire("minimatch");
+  assert.equal(minimatch("src/lib/verify.ts", "**/*.{ts,tsx}"), true);
+  assert.equal(minimatch("src/lib/verify.js", "**/*.{ts,tsx}"), false);
 });
 
 test("Axios and the CSS selector parser use the exact patched releases", async () => {

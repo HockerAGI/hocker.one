@@ -29,3 +29,179 @@ test("legacy non-publication reviews retain the existing service gate", async ()
   assert.match(route, /effectiveActor[\s\S]*= gate\.actor/);
   assert.match(route, /type EffectiveReviewActor = "owner" \| "internal" \| "session_owner" \| "unknown"/);
 });
+
+// Real API and memory gate code, with only deployment/DB boundaries stubbed.
+// SQLSTATE 55P03 is a known rejected statement, not a signal to replay an
+// entire sequence of separately committed PostgREST requests.
+test("predicate writer BUSY and unconfirmed readback stop before further writes", async () => {
+  const { registerHooks } = await import("node:module");
+  const busy = { code: "55P03", message: "fixture lock unavailable" };
+  const unique = { code: "23505", message: "fixture duplicate" };
+  const unknown = { code: "XX000", message: "fixture unknown failure" };
+  const fixture = { steps: [], calls: [] };
+  const db = { from(table) {
+    let verb = "select";
+    const predicates = [];
+    const query = {
+      select() { return query; }, insert() { verb = "insert"; return query; },
+      update() { verb = "update"; return query; },
+      eq(column, value) { predicates.push([column, value]); return query; },
+      in() { return query; }, or() { return query; }, limit() { return query; },
+      order() { return query; }, maybeSingle() { return query; }, single() { return query; },
+      then(resolve, reject) {
+        try {
+          const step = fixture.steps.shift();
+          fixture.calls.push([table, verb, predicates]);
+          assert.ok(step, "unexpected DB call after stop: " + table + "/" + verb);
+          assert.deepEqual([table, verb], step.slice(0, 2));
+          resolve({ data: step[2], error: step[3] ?? null });
+        } catch (error) { reject(error); }
+      },
+    };
+    return query;
+  } };
+  const mocks = {
+    "next/server": { NextRequest: Request, NextResponse: Response },
+    "@/lib/supabase-admin": { createAdminSupabase: () => db },
+    "@/lib/hocker-agi-canon": {
+      HOCKER_AGI_CANON: [{ id: "nova", name: "NOVA" }, { id: "syntia", name: "SYNTIA" }],
+      isHockerAgiId: id => ["nova", "syntia"].includes(id),
+    },
+    "@/lib/hocker-owner-api-gate": { requireOwnerOrInternal: () => null },
+    "@/lib/syntia-specialist-evidence": {
+      isReservedSreRenewalInput: () => false, isReservedSreRenewalProposal: () => false,
+      reservedSreReviewDenial: () => null, specialistProposalDigest: () => null,
+      hasSpecialistSyntiaApproval: () => false,
+    },
+    "@/lib/syntia-review-pilot": { readSyntiaReviewPilot: async () => { throw new Error("unexpected model/pilot"); } },
+  };
+  globalThis.__predicateWriterFixture = mocks;
+  const hook = registerHooks({ resolve(specifier, context, next) {
+    if (specifier === "@/lib/hocker-memory-mirror" || specifier === "@/lib/syntia-memory-write-gate")
+      return { url: new URL("../src/lib/" + specifier.split("/").at(-1) + ".ts", import.meta.url).href, shortCircuit: true };
+    if (!mocks[specifier]) return next(specifier, context);
+    const source = Object.keys(mocks[specifier]).map(key => "export const " + key +
+      "=globalThis.__predicateWriterFixture[" + JSON.stringify(specifier) + "][" + JSON.stringify(key) + "];").join("\n");
+    return { url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true };
+  } });
+  let legacy, gate, writeRoute;
+  try {
+    legacy = await import("../src/app/api/agi/learning/submit/route.ts");
+    gate = await import("../src/lib/syntia-memory-review-gate.ts");
+    writeRoute = await import("../src/app/api/agi/runtime/memory/write-gate/route.ts");
+  } finally { hook.deregister(); delete globalThis.__predicateWriterFixture; }
+  const input = { project_id: "hocker-one", source_agi_id: "nova", title: "Scoped evidence", summary: "Fixture only",
+    source_hash: "a".repeat(64), canonical_memory_key: "fixture.evidence" };
+  const req = body => new Request("https://fixture.invalid/api", { method: "POST", body: JSON.stringify(body) });
+  const learning = { id: "learning", project_id: "hocker-one", source_agi_id: "nova", learning_title: "Scoped evidence",
+    learning_summary: "Fixture only", learning_category: "general", source_hash: input.source_hash,
+    canonical_memory_key: input.canonical_memory_key, status: "pending_review", times_seen: 1 };
+  const seen = { id: "learning", times_seen: 1 };
+  const start = [["agi_learning_events", "select", learning]];
+  const prepare = steps => { fixture.steps = steps.slice(); fixture.calls = []; };
+  function done() { assert.equal(fixture.steps.length, 0, "unused scripted calls"); }
+  async function legacyCase(steps) {
+    prepare(steps);
+    const response = await legacy.POST(req(input)); done();
+    return { status: response.status, body: await response.json() };
+  }
+  let result = await legacyCase([...start, ["agi_learning_events", "update", null, busy]]);
+  assert.equal(result.status, 409);
+  assert.equal(result.body.ok, false); assert.equal(result.body.reason, "memory_write_conflict");
+  assert.equal(result.body.retry_automatically, false); assert.equal(result.body.reconciliation_required, false);
+  assert.deepEqual(result.body.confirmed, { learning_seen: false, memory_touched: 0, feed_touched: 0 });
+  assert.ok(fixture.calls[1][2].some(p => p[0] === "project_id" && p[1] === "hocker-one"));
+
+  result = await legacyCase([...start, ["agi_learning_events", "update", seen],
+    ["agi_memory_mirror", "select", [{ id: "mirror", times_seen: 1 }]], ["agi_memory_mirror", "update", null, busy]]);
+  assert.equal(result.status, 409); assert.equal(result.body.stage, "record_memory_seen");
+  assert.equal(result.body.reconciliation_required, true);
+  assert.deepEqual(result.body.confirmed, { learning_seen: true, memory_touched: 0, feed_touched: 0 });
+  result = await legacyCase([...start, ["agi_learning_events", "update", null]]);
+  assert.equal(result.status, 500); assert.equal(result.body.reconciliation_required, true);
+  result = await legacyCase([...start, ["agi_learning_events", "update", seen],
+    ["agi_memory_mirror", "select", [{ id: "mirror", times_seen: 1 }]], ["agi_memory_mirror", "update", { id: "mirror" }],
+    ["agi_update_feed", "select", [{ id: "feed", times_seen: 1 }]], ["agi_update_feed", "update", { id: "feed" }],
+    ["events", "insert", null]]);
+  assert.equal(result.status, 200); assert.equal(result.body.ok, true);
+  assert.equal(result.body.memory_touched, 1); assert.equal(result.body.feed_touched, 1);
+
+  // The guarded proposal path distinguishes a known uniqueness race from an
+  // independently rejected/unknown dedup touch and does not audit success.
+  const preflight = [["agi_learning_events", "select", []], ["agi_memory_mirror", "select", []]];
+  const writeCase = async steps => {
+    prepare(steps); const response = await writeRoute.POST(req({ ...input, action: "submit_proposal" })); done();
+    return { status: response.status, body: await response.json() };
+  };
+  result = await writeCase([...preflight, ["agi_learning_events", "insert", null, busy]]);
+  assert.equal(result.status, 409); assert.equal(result.body.stage, "insert_learning");
+  assert.equal(result.body.ok, false); assert.equal(result.body.status, null);
+  assert.equal(result.body.retry_automatically, false); assert.equal(result.body.reconciliation_required, false);
+  const racePrefix = [...preflight, ["agi_learning_events", "insert", null, unique], ["agi_learning_events", "select", learning]];
+  result = await writeCase([...racePrefix, ["agi_learning_events", "update", null, busy]]);
+  assert.equal(result.status, 409); assert.equal(result.body.stage, "record_deduplicated_seen");
+  result = await writeCase([...racePrefix, ["agi_learning_events", "update", null, unknown]]);
+  assert.equal(result.status, 500); assert.equal(result.body.reconciliation_required, true);
+  result = await writeCase([...racePrefix, ["agi_learning_events", "update", seen], ["events", "insert", null]]);
+  assert.equal(result.status, 200); assert.equal(result.body.deduplicated, true);
+
+  const reviewInput = { project_id: "hocker-one", learning_event_id: "learning", decision: "approved", publish_to_memory: true };
+  const reviewCase = async (steps, extra = {}) => {
+    prepare(steps); const response = await gate.decideSyntiaMemoryReview({ ...reviewInput, ...extra }, "session_owner", "fixture-trace"); done();
+    return response;
+  };
+  const reviewPrefix = [...start, ["agi_learning_reviews", "insert", { id: "review" }]];
+  const memoryPrefix = [...reviewPrefix, ["agi_memory_mirror", "select", { id: "mirror", times_seen: 1 }]];
+  let review = await reviewCase([...start, ["agi_learning_reviews", "insert", null, busy]]);
+  assert.equal(review.http_status, 409); assert.equal(review.stage, "insert_review");
+  assert.equal(review.ok, false); assert.equal(review.status, null);
+  assert.equal(review.reconciliation_required, false); assert.equal(review.retry_automatically, false);
+  review = await reviewCase([...memoryPrefix, ["agi_memory_mirror", "update", null, busy]]);
+  assert.equal(review.http_status, 409); assert.equal(review.stage, "update_memory");
+  assert.equal(review.review_id, "review"); assert.equal(review.publication_state, "unconfirmed");
+  assert.equal(review.reconciliation_required, true);
+  const mirrored = [...memoryPrefix, ["agi_memory_mirror", "update", { id: "mirror" }]];
+  const absentFeed = [...mirrored, ["agi_update_feed", "select", null]];
+  for (const [steps, stage, status] of [
+    [[...mirrored, ["agi_update_feed", "select", null, busy]], "lookup_feed", 409],
+    [[...mirrored, ["agi_update_feed", "select", null, unknown]], "lookup_feed", 500],
+    [[...mirrored, ["agi_update_feed", "select", { id: "feed", memory_mirror_id: "other" }]], "lookup_feed", 500],
+    [[...absentFeed, ["agi_update_feed", "insert", null, busy]], "insert_feed", 409],
+    [[...absentFeed, ["agi_update_feed", "insert", null, unknown]], "insert_feed", 500],
+    [[...absentFeed, ["agi_update_feed", "insert", null]], "insert_feed", 500],
+    [[...absentFeed, ["agi_update_feed", "insert", { id: "feed", memory_mirror_id: "other" }]], "insert_feed", 500],
+    [[...absentFeed, ["agi_update_feed", "insert", null, unique], ["agi_update_feed", "select", null]], "dedup_lookup_feed", 500],
+    [[...absentFeed, ["agi_update_feed", "insert", null, unique], ["agi_update_feed", "select", null, busy]], "dedup_lookup_feed", 409],
+    [[...absentFeed, ["agi_update_feed", "insert", null, unique], ["agi_update_feed", "select", { id: "feed", memory_mirror_id: "other" }]], "dedup_lookup_feed", 500],
+  ]) {
+    review = await reviewCase(steps);
+    assert.equal(review.http_status, status); assert.equal(review.stage, stage);
+    assert.equal(review.publication_state, "unconfirmed"); assert.equal(review.reconciliation_required, true);
+    assert.equal(review.retry_automatically, false); assert.deepEqual(review.confirmed_feed_agi_ids, []);
+  }
+  review = await reviewCase([...absentFeed, ["agi_update_feed", "insert", { id: "feed", memory_mirror_id: "mirror" }],
+    ["agi_update_feed", "select", null, busy]], { target_agi_ids: ["nova", "syntia"] });
+  assert.equal(review.http_status, 409); assert.equal(review.stage, "lookup_feed");
+  assert.deepEqual(review.confirmed_feed_agi_ids, ["nova"]);
+  const terminal = [["agi_learning_events", "update", { id: "learning", status: "approved" }], ["events", "insert", null]];
+  review = await reviewCase([...absentFeed, ["agi_update_feed", "insert", { id: "feed", memory_mirror_id: "mirror" }], ...terminal]);
+  assert.equal(review.http_status, 200); assert.equal(review.feed_created, true);
+  assert.deepEqual(review.confirmed_feed_agi_ids, ["nova"]);
+  review = await reviewCase([...absentFeed, ["agi_update_feed", "insert", null, unique],
+    ["agi_update_feed", "select", { id: "feed", memory_mirror_id: "mirror" }], ...terminal]);
+  assert.equal(review.http_status, 200); assert.equal(review.feed_created, false);
+  assert.deepEqual(review.confirmed_feed_agi_ids, ["nova"]);
+  const recheck = fixture.calls.findLast(row => row[0] === "agi_update_feed");
+  assert.deepEqual(recheck[2], [["project_id", "hocker-one"], ["agi_id", "nova"], ["canonical_memory_key", "fixture.evidence"]]);
+  review = await reviewCase([...mirrored, ["agi_update_feed", "select", { id: "feed", memory_mirror_id: "mirror" }],
+    ["agi_learning_events", "update", null, busy]]);
+  assert.equal(review.http_status, 409); assert.equal(review.stage, "update_learning_status");
+  assert.equal(review.review_id, "review"); assert.equal(review.memory_mirror_id, "mirror");
+  assert.equal(review.ok, false); assert.equal(review.retry_automatically, false);
+  assert.deepEqual(review.confirmed_feed_agi_ids, ["nova"]);
+  review = await reviewCase([...reviewPrefix, ["agi_learning_events", "update", null]], { decision: "blocked", publish_to_memory: false });
+  assert.equal(review.http_status, 500); assert.equal(review.reconciliation_required, true);
+  review = await reviewCase([...mirrored, ["agi_update_feed", "select", { id: "feed", memory_mirror_id: "mirror" }],
+    ["agi_learning_events", "update", { id: "learning", status: "approved" }], ["events", "insert", null]]);
+  assert.equal(review.http_status, 200); assert.equal(review.published, true);
+});

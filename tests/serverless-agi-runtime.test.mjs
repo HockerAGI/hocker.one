@@ -145,13 +145,15 @@ test("verified run startup and completion remain service-only atomic contracts",
   assert.match(completeMigration, /VERIFIED_RUN_NOT_OWNED_OR_INCOMPLETE/);
 });
 
-test("legacy serverless runtime stays available only as rollback/compatibility code", async () => {
+test("legacy worker stays as rollback code, but dormant legacy chat cannot bypass canonical private context", async () => {
   const legacy = await read("src/lib/serverless-agi-runtime.ts");
   const unified = await read("src/lib/unified-agi-runtime.ts");
   const chat = await read("src/lib/unified-nova-chat-runtime.ts");
 
   assert.match(legacy, /runServerlessAgiWorkerOnce/);
   assert.match(legacy, /runServerlessNovaChat/);
+  assert.match(legacy, /NOVA_LEGACY_CHAT_DISABLED_USE_CANONICAL_RUNTIME/);
+  assert.doesNotMatch(legacy, /from\("nova_messages"\)|persist_serverless_nova_chat/);
   assert.doesNotMatch(unified, /runUnifiedNovaChat/);
   assert.match(chat, /runToolEnabledUnifiedNovaChat/);
 });
@@ -159,7 +161,9 @@ test("legacy serverless runtime stays available only as rollback/compatibility c
 test("direct task reservation rejects malformed or unbound lineage and planned Shadows before queue writes", async () => {
   const { registerHooks } = await import("node:module");
   const inserted = [];
+  const queried = [];
   const client = { from(table) {
+    queried.push(table);
     if (table === "agis") return { select() { return { eq(_, id) { return { async maybeSingle() { return { data: { id, name: id, meta: {} }, error: null }; } }; } }; } };
     assert.equal(table, "agi_tasks");
     return { insert(row) { inserted.push(row); return { select() { return { async single() { return { data: { id:"fixture", ...row }, error: null }; } }; } }; } };
@@ -187,6 +191,10 @@ test("direct task reservation rejects malformed or unbound lineage and planned S
   let runtime;
   try { runtime = await import("../src/lib/serverless-agi-runtime.ts"); }
   finally { hook.deregister(); delete globalThis.__taskLineageTestMocks; }
+  await assert.rejects(runtime.runServerlessNovaChat({
+    project_id:"hocker-one",thread_id:"fixture",message:"private fixture",user_id:"fixture-user"
+  }),/NOVA_LEGACY_CHAT_DISABLED_USE_CANONICAL_RUNTIME/);
+  assert.deepEqual(queried,[],"dormant legacy chat fails before any read or write");
   const base = { project_id:"hocker-one",to_agi:"hostia",subject:"fixture",body:"fixture",intent:"analysis",priority:"normal",write_policy:"read_only",context:{} };
   const parent = "00000000-0000-4000-8000-000000000011";
   for (const patch of [{delegation_depth:-1},{delegation_depth:0.5},{delegation_depth:"0"},

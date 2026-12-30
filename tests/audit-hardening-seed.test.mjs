@@ -107,9 +107,10 @@ function signedRow(seq, prev_hash="GENESIS", action="fixture action") {
     actor_type: "system", actor_id: null, role: "nova", action, severity: "info",
     payload: {}, created_at }) };
 }
-async function inspect(rows, count=rows.length, { fingerprint=false, limit=5000 }={}) {
+async function inspect(rows, count=rows.length, { fingerprint=false, limit=5000, secret=TEST_SECRET }={}) {
   const previous = process.env.HOCKER_AUDIT_SECRET;
-  process.env.HOCKER_AUDIT_SECRET = TEST_SECRET;
+  if (secret === null) delete process.env.HOCKER_AUDIT_SECRET;
+  else process.env.HOCKER_AUDIT_SECRET = secret;
   fixture = { rows, count }; calls.length = 0;
   try {
     return await (fingerprint ? createAuditFingerprint("hocker-one") : verifyAuditChain("hocker-one", limit));
@@ -333,4 +334,93 @@ test("JURIX retries only the known sequence conflict, preserving new UUID and ve
     await assert.rejects(appendAuditRecord(auditInput));
     assert.equal(inserts.length,1);
   },{insertErrors:[{code:"23505",message:'duplicate key value violates unique constraint "audit_logs_pkey"'}]});
+});
+
+test("JURIX reports unavailable verification separately from unsigned history and does not require a key for read-only metadata", async()=>{
+  const first=signedRow(1), second=signedRow(2,first.row_hash);
+  for (const secret of [null,"   "]) {
+    for (const fingerprint of [false,true]) {
+      const result=await inspect([first,second],2,{secret,fingerprint});
+      assert.equal(result.signing_key_configured,false);
+      assert.equal(result.verification_status,"signing_key_unconfigured");
+      assert.equal(result.valid,false);
+      assert.equal(result.rows_checked,0);
+      assert.equal(result.signed_count,2);
+      assert.equal(result.all_rows_verified,false);
+      assert.equal(result.all_rows_content_bound,false);
+      assert.equal(result.external_anchor_verified,false);
+      assert.equal(result.checkpoint_candidate,null);
+      assert.equal(result.fingerprint,"GENESIS");
+    }
+    const unsigned=await inspect([legacyRow()],1,{secret});
+    assert.equal(unsigned.signing_key_configured,false);
+    assert.equal(unsigned.verification_status,"no_signed_evidence");
+    assert.equal(unsigned.checkpoint_candidate,null);
+    const truncated=await inspect([first],2,{secret});
+    assert.equal(truncated.verification_status,"incomplete");
+    assert.equal(truncated.checkpoint_candidate,null);
+    for (const rows of [
+      [{...first,signature:null}],
+      [{...first,signature:"malformed"}],
+      [signedRow(2)],
+      [first,signedRow(2,"GENESIS")],
+      [{...first,context:{[versionMarker]:"unknown"}}],
+    ]) {
+      const bad=await inspect(rows,rows.length,{secret});
+      assert.equal(bad.verification_status,"invalid");
+      assert.equal(bad.rows_checked,0);
+      assert.equal(bad.checkpoint_candidate,null);
+    }
+  }
+  const missingKey=process.env.HOCKER_AUDIT_SECRET;
+  fixture={rows:[],count:0}; inserts.length=0; calls.length=0;
+  try{
+    delete process.env.HOCKER_AUDIT_SECRET;
+    await assert.rejects(appendAuditRecord(auditInput), /HOCKER_AUDIT_SECRET/);
+    assert.equal(inserts.length,0);
+    assert.equal(calls.length,0);
+  } finally {
+    if (missingKey === undefined) delete process.env.HOCKER_AUDIT_SECRET;
+    else process.env.HOCKER_AUDIT_SECRET=missingKey;
+  }
+});
+
+test("JURIX exposes only a locally verified checkpoint candidate and never endorses an invalid observed tail",async()=>{
+  const first=signedRow(1), second=signedRow(2,first.row_hash);
+  const valid=await inspect([legacyRow(),second,first]);
+  assert.equal(valid.signing_key_configured,true);
+  assert.deepEqual(valid.checkpoint_candidate,{
+    schema:"hocker.audit.checkpoint-candidate/v1",project_id:"hocker-one",seq:2,row_hash:second.row_hash,
+  });
+  assert.equal(valid.fingerprint,second.row_hash);
+  assert.equal(valid.external_anchor_verified,false);
+  assert.equal(valid.all_rows_content_bound,false);
+  assert.equal(valid.all_rows_verified,false);
+  for (const result of [
+    await inspect([first,{...second,action:"modified"}]),
+    await inspect([first,second],2,{secret:"wrong configured key"}),
+    await inspect([first],2),
+    await inspect([]),
+  ]) {
+    assert.equal(result.signing_key_configured,true);
+    assert.equal(result.valid,false);
+    assert.equal(result.checkpoint_candidate,null);
+    assert.equal(result.fingerprint,"GENESIS");
+    assert.equal(result.external_anchor_verified,false);
+  }
+  const v2=await withAppendFixture([first,second],async()=>{
+    await appendAuditRecord(auditInput);
+    return fixture.rows[2];
+  });
+  const verified=await inspect([first,v2,second]);
+  assert.deepEqual(verified.checkpoint_candidate,{
+    schema:"hocker.audit.checkpoint-candidate/v1",project_id:"hocker-one",seq:3,row_hash:v2.row_hash,
+  });
+  assert.equal(verified.external_anchor_verified,false);
+  // Without independently retained checkpoints, deletion of a fully valid tail
+  // remains locally indistinguishable from an earlier valid history.
+  const prior=await inspect([first,second]);
+  assert.equal(prior.valid,true);
+  assert.equal(prior.checkpoint_candidate.seq,2);
+  assert.equal(prior.external_anchor_verified,false);
 });

@@ -23,10 +23,21 @@ type AuditDbRow = {
   signature: string | null;
 };
 
+type AuditCheckpointCandidate = {
+  schema: "hocker.audit.checkpoint-candidate/v1";
+  project_id: string;
+  seq: number;
+  row_hash: string;
+};
+
 type AuditFingerprintResult = {
   project_id: string;
   count: number;
+  // Compatibility sentinel "GENESIS" means no verified fingerprint when
+  // checkpoint_candidate is null; it is not an assertion of an empty history.
   fingerprint: string;
+  checkpoint_candidate: AuditCheckpointCandidate | null;
+  signing_key_configured: boolean;
   valid: boolean;
   last_created_at: string | null;
   signed_count: number;
@@ -41,7 +52,7 @@ type AuditFingerprintResult = {
   total_count: number | null;
   complete: boolean;
   all_rows_verified: boolean;
-  verification_status: "verified_signed_chain" | "no_signed_evidence" | "incomplete" | "invalid";
+  verification_status: "verified_signed_chain" | "no_signed_evidence" | "signing_key_unconfigured" | "incomplete" | "invalid";
   first_invalid_seq: number | null;
 };
 
@@ -93,9 +104,12 @@ function signatureSchema(context: AuditDbRow["context"]): "v1" | "v2" | "unknown
   return context[AUDIT_SIGNATURE_SCHEMA_KEY] === AUDIT_SIGNATURE_SCHEMA_V2 ? "v2" : "unknown";
 }
 
-function verifySignedRow(row: AuditDbRow, projectId: string, secret: string): boolean {
+// Validate the envelope independently of the HMAC key. A missing key
+// cannot make malformed metadata, unsupported schemas or a broken link valid.
+function signedEnvelopeValid(row: AuditDbRow, projectId: string): boolean {
   const seq = sequenceValue(row.seq);
   if (seq === null || row.project_id !== projectId ||
+      typeof row.action !== "string" ||
       typeof row.row_hash !== "string" || !HASH.test(row.row_hash) ||
       typeof row.signature !== "string" || !HASH.test(row.signature) ||
       typeof row.prev_hash !== "string" ||
@@ -103,6 +117,25 @@ function verifySignedRow(row: AuditDbRow, projectId: string, secret: string): bo
   try {
     const schema = signatureSchema(row.context);
     if (schema === "unknown") return false;
+    if (schema === "v2") {
+      if (!UUID.test(row.id) || (row.actor_user_id !== null && !UUID.test(row.actor_user_id)) ||
+          !row.context || typeof row.context !== "object" || Array.isArray(row.context)) return false;
+      canonicalBoundTimestamp(row.created_at);
+    } else {
+      canonicalTimestamp(row.created_at);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function verifySignedRow(row: AuditDbRow, projectId: string, secret: string): boolean {
+  const seq = sequenceValue(row.seq);
+  if (seq === null || !signedEnvelopeValid(row, projectId) ||
+      row.row_hash === null || row.signature === null || row.prev_hash === null) return false;
+  try {
+    const schema = signatureSchema(row.context);
     if (schema === "v2") {
       if (!UUID.test(row.id) || (row.actor_user_id !== null && !UUID.test(row.actor_user_id)) ||
           !row.context || typeof row.context !== "object" || Array.isArray(row.context)) return false;
@@ -124,8 +157,12 @@ function verifySignedRow(row: AuditDbRow, projectId: string, secret: string): bo
   }
 }
 
+function configuredAuditSecret(): string | null {
+  return String(process.env.HOCKER_AUDIT_SECRET ?? "").trim() || null;
+}
+
 function auditSecret(): string {
-  const configured = String(process.env.HOCKER_AUDIT_SECRET ?? "").trim();
+  const configured = configuredAuditSecret();
   if (configured) return configured;
 
   throw new Error(
@@ -387,22 +424,26 @@ export async function verifyAuditChain(
   let invalid = partialCount > 0 || rows.some(row => row.project_id !== project_id);
   let expectedPrev = "GENESIS";
   let expectedSeq = 1;
-  let fingerprint = "GENESIS";
   let firstInvalidSeq: number | null = null;
   let rowsChecked = 0;
-  // No integrity result can be asserted for a truncated snapshot. An
-  // entirely unsigned historical snapshot also does not require a signer.
+  const secret = configuredAuditSecret();
+  // On an incomplete snapshot no integrity claim is possible. With a missing
+  // key, inspect structural continuity but record zero cryptographic checks.
+  // The writer still requires the key before any material write.
   if (complete && signed.length > 0) {
-    const secret = auditSecret();
     for (const row of signed) {
       const seq = Number(row.seq);
-      const rowOk = sequenceValue(row.seq) === expectedSeq && verifySignedRow(row, project_id, secret);
-      rowsChecked++;
-      if (!rowOk || row.prev_hash !== expectedPrev || row.project_id !== project_id) {
+      const envelopeOk = sequenceValue(row.seq) === expectedSeq &&
+        signedEnvelopeValid(row, project_id) && row.prev_hash === expectedPrev;
+      let signatureOk = true;
+      if (secret !== null) {
+        rowsChecked++;
+        signatureOk = verifySignedRow(row, project_id, secret);
+      }
+      if (!envelopeOk || !signatureOk) {
         invalid = true;
         if (firstInvalidSeq === null && Number.isSafeInteger(seq)) firstInvalidSeq = seq;
       }
-      fingerprint = row.row_hash as string;
       expectedPrev = row.row_hash as string;
       expectedSeq++;
     }
@@ -411,14 +452,28 @@ export async function verifyAuditChain(
   const verification_status = !complete ? "incomplete"
     : invalid ? "invalid"
     : signed.length === 0 ? "no_signed_evidence"
+    : secret === null ? "signing_key_unconfigured"
     : "verified_signed_chain";
   const valid = verification_status === "verified_signed_chain";
+  // A verified local signed head is a candidate for an independently retained
+  // checkpoint. It commits only to the verified signed sequence (V1 coverage
+  // remains limited). It is NOT an independently authenticated/immutable
+  // anchor, a trusted timestamp or a proof that the observed tail is complete
+  // in time. Never export an unverified row_hash as a fingerprint.
+  const checkpointCandidate: AuditCheckpointCandidate | null = valid ? {
+    schema: "hocker.audit.checkpoint-candidate/v1",
+    project_id,
+    seq: expectedSeq - 1,
+    row_hash: expectedPrev,
+  } : null;
   return {
     project_id,
     count: rows.length,
     total_count: totalCount,
     complete,
-    fingerprint,
+    fingerprint: checkpointCandidate?.row_hash ?? "GENESIS",
+    checkpoint_candidate: checkpointCandidate,
+    signing_key_configured: secret !== null,
     valid,
     verification_status,
     all_rows_verified: valid && legacyCount === 0,

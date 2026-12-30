@@ -55,7 +55,8 @@ export async function POST(req: NextRequest) {
   }
 
   if (action === "submit_proposal") {
-    return NextResponse.json(await submitSyntiaMemoryProposal(input, traceId));
+    const result = await submitSyntiaMemoryProposal(input, traceId);
+    return NextResponse.json(result, { status: "http_status" in result ? Number(result.http_status || 200) : 200 });
   }
 
   if (action === "curated_handoff") {

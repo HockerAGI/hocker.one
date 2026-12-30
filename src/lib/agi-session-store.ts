@@ -148,9 +148,17 @@ export async function assertAgiPrivateSessionAccess(input: SessionScope & {expec
   await assertAgiPrivateProjectMembership(input, client);
 }
 
+type PrivateThreadScope = {project_id: string; thread_id?: string | null; user_id: string};
+export type AgiPrivateThreadBinding = {session_id: string; session_revision: string};
+
 /** A compatibility fallback must not bypass the canonical private thread.
- * A missing/unverified binding does not authorize an upstream history lookup. */
-export async function assertAgiPrivateThreadAccess(input: {project_id:string; thread_id?:string | null; user_id:string}): Promise<void> {
+ * Rechecking the original binding after upstream inference prevents a reply
+ * from a revoked, recreated or concurrently changed conversation from being
+ * imported or returned. Deliberate appends change the revision: recheck its
+ * exact session identity and eligibility after those appends. */
+export async function assertAgiPrivateThreadAccess(input: PrivateThreadScope & {
+  expected_binding?: {session_id: string; session_revision?: string};
+}): Promise<AgiPrivateThreadBinding> {
   const client = db();
   await assertAgiPrivateProjectMembership(input, client);
   if (!input.thread_id) throw new AgiPrivateSessionAccessError(true);
@@ -158,7 +166,15 @@ export async function assertAgiPrivateThreadAccess(input: {project_id:string; th
     .eq("thread_id", input.thread_id).eq("project_id", input.project_id).eq("agi_id", "nova")
     .eq("user_id", input.user_id).maybeSingle<{id:string}>();
   if (existing.error || !existing.data) throw new AgiPrivateSessionAccessError(true);
-  await assertAgiPrivateSessionAccess({...input, agi_id:"nova",session_id:existing.data.id});
+  const session = await readPrivateSession({...input, agi_id:"nova", session_id:existing.data.id}, client);
+  if (session.thread_id !== input.thread_id || !session.updated_at ||
+      (input.expected_binding && (input.expected_binding.session_id !== session.id ||
+       (input.expected_binding.session_revision !== undefined &&
+        input.expected_binding.session_revision !== session.updated_at)))) {
+    throw new AgiPrivateSessionAccessError(true);
+  }
+  await assertAgiPrivateProjectMembership(input, client);
+  return {session_id: session.id, session_revision: session.updated_at};
 }
 
 function errorCode(error: unknown): string {
@@ -262,16 +278,13 @@ export async function persistDedicatedNovaFallbackTurn(input: {
   provider?: string | null;
   model?: string | null;
   meta?: JsonRecord;
+  binding: AgiPrivateThreadBinding;
 }): Promise<{ session_id: string; user_message_id: string; assistant_message_id: string }> {
-  const session = await ensureAgiSession({
-    thread_id: input.thread_id,
-    project_id: input.project_id,
-    user_id: input.user_id,
-    agi_id: "nova",
-    title: input.user_message.slice(0, 120),
-    channel: "hocker-one",
-    surface: "nova-chat",
-  });
+  if (!input.binding?.session_id || !input.binding.session_revision) {
+    throw new AgiPrivateSessionAccessError(true);
+  }
+  const threadScope = {thread_id:input.thread_id, project_id:input.project_id, user_id:input.user_id};
+  const session = await assertAgiPrivateThreadAccess({...threadScope, expected_binding:input.binding});
 
   const user = await appendAgiMessage({
     session_id: session.session_id,
@@ -286,6 +299,11 @@ export async function persistDedicatedNovaFallbackTurn(input: {
       imported_from_dedicated_fallback: true,
     },
   });
+
+  // The app's own user-message append may have changed the revision. It is
+  // not authority to attach an assistant message to a different session.
+  const sameSession = {session_id: session.session_id};
+  await assertAgiPrivateThreadAccess({...threadScope, expected_binding:sameSession});
 
   // Do not pass provider/model into appendAgiMessage here: the dedicated runtime already
   // recorded its own usage. The AFTER INSERT trigger must link both exact legacy rows before
@@ -307,12 +325,14 @@ export async function persistDedicatedNovaFallbackTurn(input: {
     },
   });
 
+  await assertAgiPrivateThreadAccess({...threadScope, expected_binding:sameSession});
   const { error: messageError } = await db()
     .from("agi_messages")
     .update({ provider: input.provider ?? null, model: input.model ?? null })
     .eq("id", assistant.id)
     .eq("session_id", session.session_id);
   if (messageError) throw new Error(`AGI_FALLBACK_MESSAGE_TELEMETRY_FAILED: ${messageError.message}`);
+  await assertAgiPrivateThreadAccess({...threadScope, expected_binding:sameSession});
 
   // Do not overwrite legacy_sync_state here. The database trigger owns the exact invariant
   // and has already set `external_fallback_linked` or aborted the assistant insert.

@@ -1,4 +1,5 @@
-import { AgiPrivateSessionAccessError, assertAgiPrivateThreadAccess } from "@/lib/agi-session-store";
+import { AgiPrivateSessionAccessError, assertAgiPrivateThreadAccess, persistDedicatedNovaFallbackTurn } from "@/lib/agi-session-store";
+import { randomUUID } from "node:crypto";
 import { novaProtectedAvailability, NOVA_PROTECTED_UNAVAILABLE } from "@/lib/nova-environment";
 import { z } from "zod";
 import { getRuntimeToolCatalog } from "@/lib/agi-runtime-core";
@@ -27,6 +28,10 @@ const StreamChatSchema = z.object({
 type NovaChatResponse = {
   ok?: boolean;
   reply?: string;
+  project_id?: string;
+  thread_id?: string;
+  provider?: string;
+  model?: string;
   error?: string;
   trace_id?: string | null;
   actions?: unknown[];
@@ -47,8 +52,12 @@ function getNovaKey(): string {
   return String(process.env.NOVA_ORCHESTRATOR_KEY ?? "").trim();
 }
 
-function safeContext(body: z.infer<typeof StreamChatSchema>, productionGateContext: Record<string, unknown>) {
-  const capabilitiesContract = buildNovaChatCapabilitiesContext(String(body.message ?? ""), body.project_id);
+function safeContext(
+  body: z.infer<typeof StreamChatSchema>,
+  productionGateContext: Record<string, unknown>,
+  scope: {project_id:string; thread_id:string; user_id:string; user_email:string | null; trace_id:string},
+) {
+  const capabilitiesContract = buildNovaChatCapabilitiesContext(String(body.message ?? ""), scope.project_id);
   const upstreamRuntimeContext = buildNovaUpstreamRuntimeContext(capabilitiesContract, productionGateContext);
   const tools = getRuntimeToolCatalog().map((tool) => ({
     tool_key: tool.tool_key,
@@ -63,6 +72,10 @@ function safeContext(body: z.infer<typeof StreamChatSchema>, productionGateConte
 
   return {
     ...body,
+    project_id: scope.project_id,
+    thread_id: scope.thread_id,
+    user_id: scope.user_id,
+    user_email: scope.user_email,
     mode: "auto",
     allow_actions: false,
     tools_requested: [],
@@ -74,43 +87,10 @@ function safeContext(body: z.infer<typeof StreamChatSchema>, productionGateConte
         integrations: tools,
         rule: "No iniciar tareas nuevas con cola pendiente. No ejecutar acciones sensibles sin Owner Gate, pruebas, auditoría y autorización final.",
         ...upstreamRuntimeContext,
+        request_trace_id: scope.trace_id,
       },
     },
   };
-}
-
-async function emitFallbackChat(
-  controller: ReadableStreamDefaultController<Uint8Array>,
-  payload: z.infer<typeof StreamChatSchema>,
-  productionGateContext: Record<string, unknown>,
-) {
-  const baseUrl = getNovaBaseUrl();
-  const key = getNovaKey();
-  const res = await fetch(`${baseUrl}/api/v1/chat`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${key}`,
-      "X-Hocker-Source": "hocker.one.realtime-production-gate-fallback",
-    },
-    body: JSON.stringify(safeContext(payload, productionGateContext)),
-    cache: "no-store",
-  });
-
-  const data = (await res.json().catch(() => ({}))) as NovaChatResponse;
-  if (!res.ok || data.error) {
-    controller.enqueue(sse("error", { ok: false, error: data.error ?? `NOVA HTTP ${res.status}`, trace_id: data.trace_id ?? null }));
-    return;
-  }
-
-  controller.enqueue(sse("message", {
-    ok: true,
-    type: "final",
-    content: data.reply ?? "",
-    actions: [],
-    meta: { ...(data.meta ?? {}), ...productionGateContext },
-    transport: "single_response",
-  }));
 }
 
 export async function POST(req: Request): Promise<Response> {
@@ -142,6 +122,8 @@ export async function POST(req: Request): Promise<Response> {
       controller.enqueue(sse("done",{ok:true})); controller.close();
     }}),{headers:{"Content-Type":"text/event-stream","Cache-Control":"no-store"}});
   }
+  const requestThreadId = parsed.data.thread_id ?? randomUUID();
+  const requestTraceId = randomUUID();
   const queueLock = await getAgiQueueLock(chatCtx.project_id);
   const productionGateContext = buildNovaProductionGateContext(queueLock);
 
@@ -184,7 +166,7 @@ export async function POST(req: Request): Promise<Response> {
         try {
           const local = await runToolEnabledUnifiedNovaChat({
             project_id: chatCtx.project_id,
-            thread_id: parsed.data.thread_id,
+            thread_id: requestThreadId,
             message: parsed.data.message,
             user_id: chatCtx.user.id,
             user_email: chatCtx.user.email ?? null,
@@ -192,6 +174,7 @@ export async function POST(req: Request): Promise<Response> {
             allow_actions: false,
             tools_requested: parsed.data.tools_requested,
             oidc_token: req.headers.get("x-vercel-oidc-token"),
+            trace_id: requestTraceId,
           });
           controller.enqueue(sse("message", {
             ok: true,
@@ -230,36 +213,55 @@ export async function POST(req: Request): Promise<Response> {
           return;
         }
 
-        try {
-          await assertAgiPrivateThreadAccess({project_id:chatCtx.project_id,thread_id:parsed.data.thread_id,user_id:chatCtx.user.id});
-        } catch {
-          controller.enqueue(sse("error",{ok:false,error:"No se pudo verificar el acceso a esta conversación."}));
-          controller.enqueue(sse("done",{ok:false}));
-          return;
-        }
-        const upstream = await fetch(`${baseUrl}/api/v1/chat/stream`, {
+        // A remote SSE stream cannot be verified or linked to a canonical turn
+        // before it emits arbitrary chunks. Do not forward that stream, or
+        // replay a failed streaming POST as a second request. Use exactly one
+        // trace-bound dedicated JSON response and deliver it as final SSE only
+        // after the same private-session checks and canonical import as chat.
+        const fallbackScope = {project_id:chatCtx.project_id, thread_id:requestThreadId, user_id:chatCtx.user.id};
+        const fallbackBinding = await assertAgiPrivateThreadAccess(fallbackScope);
+        const upstream = await fetch(`${baseUrl}/api/v1/chat`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            Accept: "text/event-stream",
             Authorization: `Bearer ${key}`,
-            "X-Hocker-Source": "hocker.one.realtime-production-gate",
+            "X-Hocker-Source": "hocker.one.realtime-production-gate-fallback",
           },
-          body: JSON.stringify(safeContext(parsed.data, productionGateContext)),
+          body: JSON.stringify(safeContext(parsed.data, productionGateContext, {
+            ...fallbackScope, user_email:chatCtx.user.email ?? null, trace_id:requestTraceId,
+          })),
           signal: abort.signal,
           cache: "no-store",
-        }).catch(() => null);
+        });
 
-        const upstreamType = upstream?.headers.get("content-type") || "";
-        if (upstream?.ok && upstream.body && upstreamType.includes("text/event-stream")) {
-          for await (const chunk of upstream.body as unknown as AsyncIterable<Uint8Array>) {
-            // Check if client disconnected mid-stream
-            if (clientSignal.aborted) break;
-            controller.enqueue(chunk);
-          }
-        } else {
-          await emitFallbackChat(controller, parsed.data, productionGateContext);
+        const data = (await upstream.json().catch(() => ({}))) as NovaChatResponse;
+        if (!upstream.ok || data.ok !== true || typeof data.reply !== "string" || !data.reply.trim() ||
+            (data.thread_id && data.thread_id !== requestThreadId) ||
+            (data.project_id && data.project_id !== chatCtx.project_id)) {
+          controller.enqueue(sse("error", {ok:false,error:"NOVA no pudo completar la solicitud con las rutas disponibles."}));
+          controller.enqueue(sse("done", {ok:false}));
+          return;
         }
+        if (clientSignal.aborted) return;
+        await assertAgiPrivateThreadAccess({...fallbackScope, expected_binding:fallbackBinding});
+        await persistDedicatedNovaFallbackTurn({
+          ...fallbackScope,
+          binding:fallbackBinding,
+          user_message:parsed.data.message,
+          assistant_message:data.reply,
+          request_trace_id:requestTraceId,
+          provider:data.provider ?? null,
+          model:data.model ?? null,
+          meta:{dedicated_trace_id:data.trace_id ?? null, imported_at:new Date().toISOString()},
+        });
+        await assertAgiPrivateThreadAccess({...fallbackScope, expected_binding:{session_id:fallbackBinding.session_id}});
+        if (clientSignal.aborted) return;
+        controller.enqueue(sse("message", {
+          ok:true, type:"final", content:data.reply, actions:[],
+          meta:{...productionGateContext, dedicated_fallback_used:true, fallback_memory_imported:true,
+            request_trace_id:requestTraceId},
+          transport:"single_response",
+        }));
 
         controller.enqueue(sse("done", { ok: true }));
       } catch (error) {
@@ -269,7 +271,9 @@ export async function POST(req: Request): Promise<Response> {
           // Client left, no need to send error events
           return;
         }
-        controller.enqueue(sse("error", { ok: false, error: isTimeout ? "Timeout: NOVA excedió 55s." : error instanceof Error ? error.message : "Fallo realtime con NOVA." }));
+        controller.enqueue(sse("error", { ok: false, error: error instanceof AgiPrivateSessionAccessError
+          ? "No se pudo verificar el acceso a esta conversación."
+          : isTimeout ? "Timeout: NOVA excedió 55s." : "Fallo realtime con NOVA." }));
         controller.enqueue(sse("done", { ok: false }));
       } finally {
         clearTimeout(timeout);

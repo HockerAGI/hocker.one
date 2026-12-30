@@ -63,16 +63,36 @@ test("NUMIA token evidence validates untrusted provider counts without inventing
   assert.deepEqual(deriveAgiUsageFromComponents(2_147_483_647, 1), { tokens_in: 2_147_483_647, tokens_out: 1, total_tokens: null });
 });
 
-test("NUMIA usage boundary is used on the central router and legacy serverless path before persistence", async () => {
-  const router = await read("src/lib/agi-model-router.ts");
-  const legacy = await read("src/lib/serverless-agi-runtime.ts");
-  const persistence = await read("supabase/migrations/20260803010205_atomic_serverless_nova_chat_persistence.sql");
+test("NUMIA usage boundary is used on the central router, worker and canonical chat before persistence", async () => {
+  const [router, legacy, runtime, store, persistence, historicalPersistence] = await Promise.all([
+    read("src/lib/agi-model-router.ts"),
+    read("src/lib/serverless-agi-runtime.ts"),
+    read("src/lib/unified-nova-chat-runtime.ts"),
+    read("src/lib/agi-session-store.ts"),
+    read("supabase/migrations/20260816215830_unified_agi_sessions.sql"),
+    read("supabase/migrations/20260803010205_atomic_serverless_nova_chat_persistence.sql"),
+  ]);
   assert.match(router, /return \{ \.\.\.result, usage: normalizeAgiUsage\(result\.usage\), attempts \}/);
   assert.match(legacy, /usage: normalizeAgiUsage\(\{[\s\S]*?tokens_in: payload\.usage\?\.prompt_tokens \?\? null/);
-  assert.match(legacy, /p_tokens_in: completion\.usage\.tokens_in/);
-  assert.match(legacy, /p_tokens_out: completion\.usage\.tokens_out/);
-  assert.match(persistence, /p_tokens_in,\s*p_tokens_out,\s*coalesce\(p_usage_meta/);
+  assert.match(legacy, /usage: completion\.usage,/);
+  // The active chat must preserve normalized intermediate and final counts,
+  // with the canonical append RPC preserving null, not inventing zero.
+  assert.match(runtime, /tokens_in: input\.completion\.usage\.tokens_in,/);
+  assert.match(runtime, /tokens_out: input\.completion\.usage\.tokens_out,/);
+  assert.match(runtime, /const assistantMessage = await appendAgiMessage\(\{[\s\S]*?tokens_in: finalCompletion\.usage\.tokens_in,[\s\S]*?tokens_out: finalCompletion\.usage\.tokens_out,/);
+  assert.match(store, /p_tokens_in: input\.tokens_in \?\? null,/);
+  assert.match(store, /p_tokens_out: input\.tokens_out \?\? null,/);
+  assert.match(persistence, /p_tokens_in, p_tokens_out, coalesce\(p_meta/);
+  assert.match(persistence, /insert into public\.llm_usage[\s\S]*?p_tokens_in, p_tokens_out,/);
   assert.doesNotMatch(persistence, /coalesce\(p_tokens_(?:in|out),\s*0\)/i);
+  // Historical SQL remains null-preserving, but the dormant application entry
+  // point cannot invoke that old persistence path or any model.
+  assert.match(historicalPersistence, /p_tokens_in,\s*p_tokens_out,\s*coalesce\(p_usage_meta/);
+  assert.doesNotMatch(historicalPersistence, /coalesce\(p_tokens_(?:in|out),\s*0\)/i);
+  const dormant = legacy.slice(legacy.indexOf("export async function runServerlessNovaChat("))
+    .replace(/\/\/[^\n]*/g, "");
+  assert.match(dormant, /throw new Error\("NOVA_LEGACY_CHAT_DISABLED_USE_CANONICAL_RUNTIME"\)/);
+  assert.doesNotMatch(dormant, /p_tokens_(?:in|out)|callServerlessAgiModel\(|\b(?:db|rpcDb|fetch)\(|\.(?:from|rpc|insert|update)\(/);
 });
 
 
