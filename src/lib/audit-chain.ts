@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, KeyObject, randomUUID, verify } from "node:crypto";
 import { createAdminSupabase } from "@/lib/supabase-admin";
 import {
   AUDIT_SIGNATURE_SCHEMA_KEY,
@@ -407,8 +407,15 @@ export async function verifyAuditChain(
   project_id: string,
   limit = 5000,
 ): Promise<AuditFingerprintResult> {
-  const { rows, totalCount, complete } = await loadAuditRows(project_id, limit);
+  return verifyAuditSnapshot(project_id, await loadAuditRows(project_id, limit));
+}
 
+// The local verifier and the pinned-checkpoint verifier use the same observed
+// snapshot, never an independently queried head after integrity verification.
+function verifyAuditSnapshot(
+  project_id: string,
+  { rows, totalCount, complete }: Awaited<ReturnType<typeof loadAuditRows>>,
+): AuditFingerprintResult {
   const isLegacy = (row: AuditDbRow) => row.seq === null &&
     row.prev_hash === null && row.row_hash === null && row.signature === null &&
     signatureSchema(row.context) === "v1";
@@ -491,6 +498,157 @@ export async function verifyAuditChain(
     legacy_count: legacyCount,
     partial_count: partialCount,
     first_invalid_seq: firstInvalidSeq,
+  };
+}
+
+const EXTERNAL_CHECKPOINT_SCHEMA = "hocker.audit.external-checkpoint/v1";
+
+type ExternalCheckpoint = {
+  schema: typeof EXTERNAL_CHECKPOINT_SCHEMA;
+  project_id: string;
+  seq: number;
+  row_hash: string;
+  signer_key_sha256: string;
+};
+
+type PinnedCheckpointStatus = "trusted_pin_invalid" | "untrusted_signer"
+  | "receipt_invalid" | "receipt_pin_mismatch" | "local_chain_unverified"
+  | "anchored_sequence_missing" | "anchored_hash_mismatch" | "verified_pinned_prefix";
+
+type PinnedCheckpointResult = {
+  status: PinnedCheckpointStatus;
+  local: AuditFingerprintResult | null;
+  pinned_checkpoint_verified: boolean;
+  current_signed_head_anchored: boolean;
+  anchored_seq: number | null;
+  anchored_v2_signed_rows: number | null;
+  unanchored_signed_rows: number | null;
+  // This contract does NOT prove who retained the pin, its freshness, or that
+  // the external store cannot be modified. Those are separate deployment gates.
+  external_storage_verified: false;
+  freshness_verified: false;
+};
+
+/** Decode plain, exact data records: do not sign or silently accept additional
+ * receipt fields, accessors, implicit coercion or arbitrary object prototypes. */
+function exactRecord(value: unknown, keys: readonly string[]): Record<string, unknown> | null {
+  if (!value || typeof value !== "object") return null;
+  try {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return null;
+    const own = Reflect.ownKeys(value);
+    if (own.length !== keys.length || !keys.every(key => own.includes(key))) return null;
+    const output: Record<string, unknown> = {};
+    for (const key of keys) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (!descriptor || !Object.hasOwn(descriptor, "value")) return null;
+      output[key] = descriptor.value;
+    }
+    return output;
+  } catch {
+    return null;
+  }
+}
+
+function parseExternalCheckpoint(value: unknown, projectId: string): ExternalCheckpoint | null {
+  const fields = exactRecord(value, ["schema", "project_id", "seq", "row_hash", "signer_key_sha256"]);
+  if (!fields || fields.schema !== EXTERNAL_CHECKPOINT_SCHEMA ||
+      typeof projectId !== "string" || !projectId || fields.project_id !== projectId ||
+      typeof fields.seq !== "number" || !Number.isSafeInteger(fields.seq) || fields.seq < 1 ||
+      typeof fields.row_hash !== "string" || !HASH.test(fields.row_hash) ||
+      typeof fields.signer_key_sha256 !== "string" || !HASH.test(fields.signer_key_sha256)) return null;
+  return {
+    schema: EXTERNAL_CHECKPOINT_SCHEMA, project_id: projectId, seq: fields.seq,
+    row_hash: fields.row_hash, signer_key_sha256: fields.signer_key_sha256,
+  };
+}
+
+function pinnedFailure(status: Exclude<PinnedCheckpointStatus, "verified_pinned_prefix">,
+  local: AuditFingerprintResult | null = null): PinnedCheckpointResult {
+  return {
+    status, local, pinned_checkpoint_verified: false, current_signed_head_anchored: false,
+    anchored_seq: null, anchored_v2_signed_rows: null, unanchored_signed_rows: null,
+    external_storage_verified: false, freshness_verified: false,
+  };
+}
+
+/**
+ * Prospective internal verification only; not wired to any route, signer or
+ * external store. The caller MUST supply the exact, separately retained
+ * latest checkpoint and pinned public key from an independently governed trust
+ * source (never derive these from the receipt, request or local audit DB).
+ *
+ * Receipt: { pin: checkpoint, signature: 128 lowercase hex characters }.
+ * The independently held Ed25519 private key signs UTF-8 bytes
+ * "<schema>\n<canonicalAuditJson(checkpoint)>", where signer_key_sha256 is
+ * SHA-256 of that signer's DER-encoded SPKI public key (RFC 8032).
+ *
+ * A valid signature alone is replayable; exact comparison with the retained
+ * pin protects against older signed checkpoint substitution. The complete
+ * locally verified sequence must still contain that exact pinned row. This
+ * detects deletion/forks at or before the trusted pin, not deletion of a
+ * locally signed later tail, unsigned legacy rows, freshness or independent
+ * retention. The existing public verifier continues reporting local-only proof.
+ */
+export async function verifyAuditChainAgainstPinnedCheckpoint(
+  project_id: string,
+  evidence: {
+    retained_checkpoint: unknown;
+    receipt: unknown;
+    trusted_public_key: KeyObject;
+  },
+  limit = 5000,
+): Promise<PinnedCheckpointResult> {
+  const pin = parseExternalCheckpoint(evidence.retained_checkpoint, project_id);
+  if (!pin) return pinnedFailure("trusted_pin_invalid");
+  const receipt = exactRecord(evidence.receipt, ["pin", "signature"]);
+  const receiptPin = parseExternalCheckpoint(receipt?.pin, project_id);
+  if (!receiptPin || typeof receipt?.signature !== "string" ||
+      !/^[a-f0-9]{128}$/.test(receipt.signature)) return pinnedFailure("receipt_invalid");
+
+  // Bind the entire receipt to an externally retained exact checkpoint,
+  // rather than allowing an arbitrary valid signature from the same signer.
+  const canonical = canonicalAuditJson(pin);
+  if (canonicalAuditJson(receiptPin) !== canonical) return pinnedFailure("receipt_pin_mismatch");
+  const key = evidence.trusted_public_key;
+  if (!(key instanceof KeyObject) || key.type !== "public" || key.asymmetricKeyType !== "ed25519") {
+    return pinnedFailure("untrusted_signer");
+  }
+  try {
+    const spki = key.export({ type: "spki", format: "der" });
+    if (createHash("sha256").update(spki).digest("hex") !== pin.signer_key_sha256) {
+      return pinnedFailure("untrusted_signer");
+    }
+    const signedBytes = Buffer.from(EXTERNAL_CHECKPOINT_SCHEMA + "\n" + canonical, "utf8");
+    if (!verify(null, signedBytes, key, Buffer.from(receipt.signature, "hex"))) {
+      return pinnedFailure("receipt_invalid");
+    }
+  } catch {
+    return pinnedFailure("receipt_invalid");
+  }
+
+  const snapshot = await loadAuditRows(project_id, limit);
+  const local = verifyAuditSnapshot(project_id, snapshot);
+  if (!local.valid || !local.complete || local.checkpoint_candidate === null) {
+    return pinnedFailure("local_chain_unverified", local);
+  }
+  if (local.checkpoint_candidate.seq < pin.seq) {
+    return pinnedFailure("anchored_sequence_missing", local);
+  }
+  const observed = snapshot.rows.find(row => sequenceValue(row.seq) === pin.seq);
+  if (!observed || observed.row_hash !== pin.row_hash) {
+    return pinnedFailure("anchored_hash_mismatch", local);
+  }
+  const anchoredV2Count = snapshot.rows.filter(row => {
+    const seq = sequenceValue(row.seq);
+    return seq !== null && seq <= pin.seq && signatureSchema(row.context) === "v2";
+  }).length;
+  return {
+    status: "verified_pinned_prefix", local, pinned_checkpoint_verified: true,
+    current_signed_head_anchored: local.checkpoint_candidate.seq === pin.seq,
+    anchored_seq: pin.seq, anchored_v2_signed_rows: anchoredV2Count,
+    unanchored_signed_rows: local.checkpoint_candidate.seq - pin.seq,
+    external_storage_verified: false, freshness_verified: false,
   };
 }
 

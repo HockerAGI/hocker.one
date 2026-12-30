@@ -120,10 +120,16 @@ export async function upsertErrorPattern(input: {
 }) {
   const errorHash = hash([input.projectId, input.agiId, input.platform, input.clientId, input.errorPattern, input.preventionRule]);
   const db = sb();
-  const { data: existing } = await db.from("agi_error_patterns").select("id,times_seen").eq("project_id", input.projectId).eq("error_hash", errorHash).maybeSingle();
-  if (existing?.id) {
-    await db.from("agi_error_patterns").update({ last_seen_at: new Date().toISOString(), times_seen: Number(existing.times_seen || 0) + 1, status: "active" }).eq("id", existing.id);
-    return existing.id as string;
+  const { data: existing, error: lookupError } = await db.from("agi_error_patterns").select("id,times_seen").eq("project_id", input.projectId).eq("error_hash", errorHash).maybeSingle();
+  if (lookupError) throw lookupError;
+  if (existing) {
+    if (typeof existing.id !== "string" || !existing.id) throw new Error("Error pattern lookup unconfirmed");
+    const { data: updated, error: updateError } = await db.from("agi_error_patterns")
+      .update({ last_seen_at: new Date().toISOString(), times_seen: Number(existing.times_seen || 0) + 1, status: "active" })
+      .eq("project_id", input.projectId).eq("error_hash", errorHash).eq("id", existing.id).select("id").maybeSingle();
+    if (updateError) throw updateError;
+    if (updated?.id !== existing.id) throw new Error("Error pattern update unconfirmed");
+    return existing.id;
   }
   const { data, error } = await db.from("agi_error_patterns").insert({
     project_id: input.projectId, error_hash: errorHash, canonical_memory_key: input.canonicalKey, agi_id: input.agiId,
@@ -132,5 +138,6 @@ export async function upsertErrorPattern(input: {
     error_pattern: input.errorPattern, prevention_rule: input.preventionRule, severity: input.severity, status: "active",
   }).select("id").single();
   if (error) throw error;
-  return data?.id as string;
+  if (typeof data?.id !== "string" || !data.id) throw new Error("Error pattern insert unconfirmed");
+  return data.id;
 }

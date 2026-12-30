@@ -134,6 +134,7 @@ export async function POST(req: Request): Promise<Response> {
     async start(controller) {
       const abort = new AbortController();
       const timeout = setTimeout(() => abort.abort(), 55_000);
+      let dedicatedRequestStarted = false;
 
       // Listen for client disconnect to abort upstream fetch
       const onClientDisconnect = () => {
@@ -220,6 +221,7 @@ export async function POST(req: Request): Promise<Response> {
         // after the same private-session checks and canonical import as chat.
         const fallbackScope = {project_id:chatCtx.project_id, thread_id:requestThreadId, user_id:chatCtx.user.id};
         const fallbackBinding = await assertAgiPrivateThreadAccess(fallbackScope);
+        dedicatedRequestStarted = true;
         const upstream = await fetch(`${baseUrl}/api/v1/chat`, {
           method: "POST",
           headers: {
@@ -238,7 +240,10 @@ export async function POST(req: Request): Promise<Response> {
         if (!upstream.ok || data.ok !== true || typeof data.reply !== "string" || !data.reply.trim() ||
             (data.thread_id && data.thread_id !== requestThreadId) ||
             (data.project_id && data.project_id !== chatCtx.project_id)) {
-          controller.enqueue(sse("error", {ok:false,error:"NOVA no pudo completar la solicitud con las rutas disponibles."}));
+          controller.enqueue(sse("error", {
+            ok:false,error:"No se pudo confirmar el resultado de la solicitud a NOVA.",
+            retry_automatically: false, reconciliation_required: true,
+          }));
           controller.enqueue(sse("done", {ok:false}));
           return;
         }
@@ -273,7 +278,10 @@ export async function POST(req: Request): Promise<Response> {
         }
         controller.enqueue(sse("error", { ok: false, error: error instanceof AgiPrivateSessionAccessError
           ? "No se pudo verificar el acceso a esta conversación."
-          : isTimeout ? "Timeout: NOVA excedió 55s." : "Fallo realtime con NOVA." }));
+          : dedicatedRequestStarted ? "No se pudo confirmar el resultado de la solicitud a NOVA."
+          : isTimeout ? "Timeout: NOVA excedió 55s." : "Fallo realtime con NOVA.",
+          ...(dedicatedRequestStarted ? {retry_automatically: false, reconciliation_required: true} : {}),
+        }));
         controller.enqueue(sse("done", { ok: false }));
       } finally {
         clearTimeout(timeout);

@@ -91,7 +91,7 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
-const { verifyAuditChain, createAuditFingerprint, appendAuditRecord } = await import("../src/lib/audit-chain.ts");
+const { verifyAuditChain, createAuditFingerprint, appendAuditRecord, verifyAuditChainAgainstPinnedCheckpoint } = await import("../src/lib/audit-chain.ts");
 const { signAuditRow } = await import("../src/lib/audit-signature.ts");
 const TEST_SECRET = "jurix-isolated-test-key";
 const created_at = "2026-01-01T00:00:00.000Z";
@@ -423,4 +423,150 @@ test("JURIX exposes only a locally verified checkpoint candidate and never endor
   assert.equal(prior.valid,true);
   assert.equal(prior.checkpoint_candidate.seq,2);
   assert.equal(prior.external_anchor_verified,false);
+});
+
+// Independently generated disposable Ed25519 signer; never the HMAC key or
+// production credentials. Construct the exact canonical signed bytes here
+// independently so signer and verifier cannot share a faulty encoder.
+const { generateKeyPairSync, createHash, sign } = await import("node:crypto");
+const signer = generateKeyPairSync("ed25519");
+const otherSigner = generateKeyPairSync("ed25519");
+function keyFingerprint(publicKey) {
+  return createHash("sha256").update(publicKey.export({type:"spki",format:"der"})).digest("hex");
+}
+function pinnedReceipt(row, keyPair=signer, extras={}) {
+  const pin = {
+    project_id:row.project_id,
+    row_hash:row.row_hash,
+    schema:"hocker.audit.external-checkpoint/v1",
+    seq:Number(row.seq),
+    signer_key_sha256:keyFingerprint(keyPair.publicKey),
+    ...extras,
+  };
+  const sorted = Object.fromEntries(Object.entries(pin).sort(([a],[b])=>a<b?-1:a>b?1:0));
+  const bytes=Buffer.from("hocker.audit.external-checkpoint/v1\n"+JSON.stringify(sorted),"utf8");
+  return {pin,signature:sign(null,bytes,keyPair.privateKey).toString("hex")};
+}
+async function pinnedInspect(rows, retained, options={}) {
+  const previous=process.env.HOCKER_AUDIT_SECRET;
+  if (options.secret===null) delete process.env.HOCKER_AUDIT_SECRET;
+  else process.env.HOCKER_AUDIT_SECRET=options.secret??TEST_SECRET;
+  fixture={rows:structuredClone(rows),count:Object.hasOwn(options,"count")?options.count:rows.length};
+  inserts.length=0;
+  calls.length=0;
+  try {
+    return await verifyAuditChainAgainstPinnedCheckpoint("hocker-one", {
+      retained_checkpoint:structuredClone(retained.pin),
+      receipt:options.receipt??structuredClone(retained),
+      trusted_public_key:options.key??signer.publicKey,
+    });
+  } finally {
+    if (previous===undefined) delete process.env.HOCKER_AUDIT_SECRET;
+    else process.env.HOCKER_AUDIT_SECRET=previous;
+  }
+}
+
+test("JURIX accepts a separately pinned signed checkpoint only against complete verified rows and distinguishes future unanchored tail", async()=>{
+  const rows = await withAppendFixture([legacyRow()],async()=>{
+    await appendAuditRecord(auditInput);
+    await appendAuditRecord(auditInput);
+    await appendAuditRecord(auditInput);
+    return fixture.rows;
+  });
+  const retained=pinnedReceipt(rows[2]);
+  const extended=await pinnedInspect(rows,retained);
+  assert.equal(extended.status,"verified_pinned_prefix");
+  assert.equal(extended.pinned_checkpoint_verified,true);
+  assert.equal(extended.current_signed_head_anchored,false);
+  assert.equal(extended.anchored_seq,2);
+  assert.equal(extended.unanchored_signed_rows,1);
+  assert.equal(extended.anchored_v2_signed_rows,2);
+  assert.equal(extended.local.legacy_count,1);
+  assert.equal(extended.local.external_anchor_verified,false);
+  assert.equal(extended.external_storage_verified,false);
+  assert.equal(extended.freshness_verified,false);
+  assert.equal(inserts.length,0);
+  assert.equal(calls.length,1,"local verification and checkpoint matching use the exact same read");
+  const head=await pinnedInspect(rows,pinnedReceipt(rows[3]));
+  assert.equal(head.pinned_checkpoint_verified,true);
+  assert.equal(head.current_signed_head_anchored,true);
+  assert.equal(head.unanchored_signed_rows,0);
+  // Anchored V1 does not extend historical content coverage.
+  const v1=signedRow(1);
+  const older=await pinnedInspect([v1],pinnedReceipt(v1));
+  assert.equal(older.status,"verified_pinned_prefix");
+  assert.equal(older.anchored_v2_signed_rows,0);
+  assert.equal(older.local.all_rows_content_bound,false);
+});
+
+test("JURIX rejects rollback, locally valid forks and authentic but stale checkpoint receipts",async()=>{
+  const first=signedRow(1),second=signedRow(2,first.row_hash);
+  const retained=pinnedReceipt(second);
+  const rollback=await pinnedInspect([first],retained);
+  assert.equal(rollback.local.valid,true,"local HMAC alone cannot detect a deleted signed tail");
+  assert.equal(rollback.status,"anchored_sequence_missing");
+  assert.equal(rollback.pinned_checkpoint_verified,false);
+  const fork=signedRow(2,first.row_hash,"independently valid fork");
+  const forked=await pinnedInspect([first,fork],retained);
+  assert.equal(forked.local.valid,true);
+  assert.equal(forked.status,"anchored_hash_mismatch");
+  assert.equal(forked.pinned_checkpoint_verified,false);
+  const stale=await pinnedInspect([first,second],retained,{receipt:pinnedReceipt(first)});
+  assert.equal(stale.status,"receipt_pin_mismatch");
+  assert.equal(stale.pinned_checkpoint_verified,false);
+  assert.equal(calls.length,0,"stale or inconsistent trusted material is denied before DB read");
+});
+
+test("JURIX never trusts a replacement key, tampered signature, extra fields or mismatched project",async()=>{
+  const first=signedRow(1),retained=pinnedReceipt(first);
+  const sorted=Object.fromEntries(Object.entries(retained.pin).sort(([a],[b])=>a<b?-1:a>b?1:0));
+  const undomainedSignature=sign(null,Buffer.from(JSON.stringify(sorted)),signer.privateKey).toString("hex");
+  const accessorReceipt={pin:retained.pin,get signature(){throw new Error("receipt accessor must never execute");}};
+  for(const options of [
+    {key:otherSigner.publicKey},
+    {key:generateKeyPairSync("x25519").publicKey},
+    {receipt:{...retained,signature:undomainedSignature}},
+    {receipt:accessorReceipt},
+    {key:signer.privateKey},
+    {receipt:{...retained,signature:"ff".repeat(64)}},
+    {receipt:{...retained,signature:"00"}},
+    {receipt:{...retained,signature:retained.signature.toUpperCase()}},
+    {receipt:{...retained,pin:{...retained.pin,unexpected:"unbound"}}},
+    {receipt:{...retained,pin:{...retained.pin,seq:"1"}}},
+    {receipt:{...retained,pin:{...retained.pin,project_id:"foreign-project"}}},
+    {receipt:{...retained,unexpected:"unbound"}},
+  ]) {
+    const result=await pinnedInspect([first],retained,options);
+    assert.equal(result.pinned_checkpoint_verified,false);
+    assert.equal(result.current_signed_head_anchored,false);
+    assert.equal(result.external_storage_verified,false);
+    assert.equal(result.freshness_verified,false);
+    assert.equal(calls.length,0);
+  }
+  const foreign=pinnedReceipt({...first,project_id:"foreign-project"});
+  assert.equal((await pinnedInspect([first],foreign)).status,"trusted_pin_invalid");
+  const substituted=pinnedReceipt(first,otherSigner);
+  assert.equal((await pinnedInspect([first],retained,{receipt:substituted,key:otherSigner.publicKey})).pinned_checkpoint_verified,false);
+});
+
+test("JURIX pins alone never establish integrity when local key, snapshot or content verification fails",async()=>{
+  const first=signedRow(1),second=signedRow(2,first.row_hash),retained=pinnedReceipt(second);
+  for(const [rows,options] of [
+    [[first,second],{secret:null}],
+    [[first,second],{count:3}],
+    [[first,second],{count:null}],
+    [[first,{...second,action:"changed"}],{}],
+    [[legacyRow()],{}],
+    [[],{}],
+    [[first,{...second,signature:null}],{}],
+  ]) {
+    const result=await pinnedInspect(rows,retained,options);
+    assert.equal(result.status,"local_chain_unverified");
+    assert.equal(result.pinned_checkpoint_verified,false);
+    assert.equal(result.current_signed_head_anchored,false);
+    assert.equal(result.anchored_seq,null);
+    assert.equal(result.unanchored_signed_rows,null);
+    assert.equal(result.external_storage_verified,false);
+    assert.equal(result.freshness_verified,false);
+  }
 });
