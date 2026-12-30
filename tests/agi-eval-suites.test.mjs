@@ -107,3 +107,54 @@ test("quantitative specialist prompts require explicit evidence and comparable d
   }
   assert.doesNotMatch(prompt("nova"), /CTR= clics/);
 });
+
+test("extended Curvewind benchmark selects using calibration only and compares three baselines", async () => {
+  const { benchmarkExtendedOperationalForecast } = await import("../src/lib/agi-eval-suites.ts");
+  const rows = Array.from({length:112}, (_, i) => ({
+    date_utc: new Date(Date.UTC(2026,0,i+1)).toISOString().slice(0,10), recorded_tasks:i
+  }));
+  const result = benchmarkExtendedOperationalForecast(rows);
+  assert.equal(result.version, "curvewind-operational-forecast-v2");
+  assert.deepEqual([result.initial_days,result.calibration_days,result.holdout_days],[56,28,28]);
+  assert.equal(result.selected_window_days, 7);
+  assert.deepEqual(result.calibration_mae, {moving_average_7:4,moving_average_28:14.5});
+  assert.equal(result.holdout[0].date_utc, rows[84].date_utc);
+  assert.equal(result.holdout[0].forecast,80);
+  assert.equal(result.holdout[0].persistence,83);
+  assert.equal(result.holdout[0].seasonal_persistence_7,77);
+  assert.equal(result.selected.mae,4);
+  assert.equal(result.selected.mean_bias,-4);
+  assert.equal(result.selected.event_day_mae,4);
+  assert.equal(result.baselines.persistence.mae,1);
+  assert.equal(result.baselines.seasonal_persistence_7.mae,7);
+  assert.equal(result.empirical_radius,4);
+  assert.equal(result.empirical_coverage,1);
+  assert.equal(result.beats_all_baselines,false);
+  assert.equal(result.qualification,"insufficient_for_generalization");
+  const changed=rows.map((r,i)=>i===84?{...r,recorded_tasks:999}:r);
+  const x=benchmarkExtendedOperationalForecast(changed);
+  assert.equal(x.selected_window_days,result.selected_window_days);
+  assert.deepEqual(x.calibration_mae,result.calibration_mae);
+  assert.equal(x.empirical_radius,result.empirical_radius);
+  assert.equal(x.holdout[0].forecast,result.holdout[0].forecast);
+  assert.notEqual(x.holdout[1].forecast,result.holdout[1].forecast);
+});
+
+test("extended Curvewind reports sparse evidence and undefined zero-denominator metrics", async () => {
+  const { benchmarkExtendedOperationalForecast } = await import("../src/lib/agi-eval-suites.ts");
+  const rows = Array.from({length:112},(_,i)=>({date_utc:new Date(Date.UTC(2026,0,i+1)).toISOString().slice(0,10),recorded_tasks:0}));
+  const result=benchmarkExtendedOperationalForecast(rows);
+  assert.equal(result.selected_window_days,7);
+  assert.deepEqual(result.nonzero_days,{initial:0,calibration:0,holdout:0});
+  assert.equal(result.selected.wape,null);
+  assert.equal(result.selected.event_day_mae,null);
+  assert.equal(result.selected.mae,0);
+  assert.equal(result.selected.actual_total,0);
+  assert.equal(result.selected.predicted_total,0);
+  assert.equal(result.beats_all_baselines,false);
+  assert.equal(result.qualification,"insufficient_for_generalization");
+  assert.throws(()=>benchmarkExtendedOperationalForecast(rows.slice(1)),/FORECAST_INPUT_INVALID/);
+  assert.throws(()=>benchmarkExtendedOperationalForecast([...rows].reverse()),/FORECAST_INPUT_INVALID/);
+  assert.throws(()=>benchmarkExtendedOperationalForecast(rows.map((r,i)=>i===84?{...r,recorded_tasks:null}:r)),/FORECAST_INPUT_INVALID/);
+  assert.throws(()=>benchmarkExtendedOperationalForecast(Array(112)),/FORECAST_INPUT_INVALID/);
+});

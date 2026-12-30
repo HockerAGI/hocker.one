@@ -100,9 +100,9 @@ test("predicate writer BUSY and unconfirmed readback stop before further writes"
   const start = [["agi_learning_events", "select", learning]];
   const prepare = steps => { fixture.steps = steps.slice(); fixture.calls = []; };
   function done() { assert.equal(fixture.steps.length, 0, "unused scripted calls"); }
-  async function legacyCase(steps) {
+  async function legacyCase(steps, extra = {}) {
     prepare(steps);
-    const response = await legacy.POST(req(input)); done();
+    const response = await legacy.POST(req({ ...input, ...extra })); done();
     return { status: response.status, body: await response.json() };
   }
   let result = await legacyCase([...start, ["agi_learning_events", "update", null, busy]]);
@@ -125,6 +125,32 @@ test("predicate writer BUSY and unconfirmed readback stop before further writes"
     ["events", "insert", null]]);
   assert.equal(result.status, 200); assert.equal(result.body.ok, true);
   assert.equal(result.body.memory_touched, 1); assert.equal(result.body.feed_touched, 1);
+
+  const patternInput = { prevents_error: true, error_pattern: "fixture pattern" };
+  const duplicatePatternPrefix = [...start, ["agi_learning_events", "update", seen],
+    ["agi_memory_mirror", "select", []], ["agi_update_feed", "select", []]];
+  const newPatternPrefix = [["agi_learning_events", "select", null],
+    ["agi_learning_events", "insert", { id: "new-learning", status: "pending_review" }]];
+  for (const [prefix, id] of [[duplicatePatternPrefix, "learning"], [newPatternPrefix, "new-learning"]]) {
+    for (const [suffix, status] of [
+      [[["agi_error_patterns", "select", null, busy]], 409],
+      [[["agi_error_patterns", "select", null, unknown]], 500],
+      [[["agi_error_patterns", "select", { id: "pattern", times_seen: 1 }], ["agi_error_patterns", "update", null, busy]], 409],
+      [[["agi_error_patterns", "select", { id: "pattern", times_seen: 1 }], ["agi_error_patterns", "update", { id: "other" }]], 500],
+      [[["agi_error_patterns", "select", null], ["agi_error_patterns", "insert", null]], 500],
+    ]) {
+      result = await legacyCase([...prefix, ...suffix], patternInput);
+      assert.equal(fixture.calls.length, prefix.length + suffix.length, "no audit or retries after failed pattern");
+      assert.equal(result.status, status); assert.equal(result.body.stage, "upsert_error_pattern");
+      assert.equal(result.body.ok, false); assert.equal(result.body.learning_event_id, id);
+      assert.equal(result.body.retry_automatically, false); assert.equal(result.body.reconciliation_required, true);
+      if (id === "learning") assert.deepEqual(result.body.confirmed, { learning_seen: true, memory_touched: 0, feed_touched: 0 });
+      else assert.equal(result.body.confirmed_status, "pending_review");
+    }
+    result = await legacyCase([...prefix, ["agi_error_patterns", "select", null],
+      ["agi_error_patterns", "insert", { id: "pattern" }], ["events", "insert", null]], patternInput);
+    assert.equal(result.status, 200); assert.equal(result.body.ok, true); assert.equal(result.body.error_pattern_id, "pattern");
+  }
 
   // The guarded proposal path distinguishes a known uniqueness race from an
   // independently rejected/unknown dedup touch and does not audit success.
@@ -203,5 +229,40 @@ test("predicate writer BUSY and unconfirmed readback stop before further writes"
   assert.equal(review.http_status, 500); assert.equal(review.reconciliation_required, true);
   review = await reviewCase([...mirrored, ["agi_update_feed", "select", { id: "feed", memory_mirror_id: "mirror" }],
     ["agi_learning_events", "update", { id: "learning", status: "approved" }], ["events", "insert", null]]);
+  assert.equal(review.http_status, 200); assert.equal(review.published, true);
+
+  // An error-prevention pattern is part of this publication when requested.
+  // A failed or unconfirmed pattern must not permit the terminal status write.
+  const patternLearning = { ...learning, prevents_error: true, error_pattern: "fixture pattern" };
+  const patternPrefix = [["agi_learning_events", "select", patternLearning], ...mirrored.slice(1),
+    ["agi_update_feed", "select", { id: "feed", memory_mirror_id: "mirror" }]];
+  const foundPattern = [...patternPrefix, ["agi_error_patterns", "select", { id: "pattern", times_seen: 1 }]];
+  const absentPattern = [...patternPrefix, ["agi_error_patterns", "select", null]];
+  for (const [steps, status] of [
+    [[...patternPrefix, ["agi_error_patterns", "select", null, busy]], 409],
+    [[...patternPrefix, ["agi_error_patterns", "select", null, unknown]], 500],
+    [[...patternPrefix, ["agi_error_patterns", "select", { times_seen: 1 }]], 500],
+    [[...foundPattern, ["agi_error_patterns", "update", null, busy]], 409],
+    [[...foundPattern, ["agi_error_patterns", "update", null, unknown]], 500],
+    [[...foundPattern, ["agi_error_patterns", "update", null]], 500],
+    [[...foundPattern, ["agi_error_patterns", "update", { id: "other" }]], 500],
+    [[...absentPattern, ["agi_error_patterns", "insert", null, busy]], 409],
+    [[...absentPattern, ["agi_error_patterns", "insert", null, unknown]], 500],
+    [[...absentPattern, ["agi_error_patterns", "insert", null]], 500],
+  ]) {
+    review = await reviewCase(steps);
+    assert.equal(fixture.calls.length, steps.length, "no writes after failed pattern");
+    assert.equal(review.http_status, status); assert.equal(review.stage, "upsert_error_pattern");
+    assert.equal(review.publication_state, "unconfirmed"); assert.equal(review.reconciliation_required, true);
+    assert.equal(review.retry_automatically, false); assert.equal(review.published, false);
+    assert.equal(review.status, null); assert.equal(review.review_id, "review"); assert.equal(review.memory_mirror_id, "mirror");
+    assert.deepEqual(review.confirmed_feed_agi_ids, ["nova"]);
+  }
+  review = await reviewCase([...foundPattern, ["agi_error_patterns", "update", { id: "pattern" }], ...terminal]);
+  assert.equal(review.http_status, 200); assert.equal(review.published, true);
+  const patternLookup = fixture.calls.find(row => row[0] === "agi_error_patterns" && row[1] === "select");
+  const patternUpdate = fixture.calls.find(row => row[0] === "agi_error_patterns" && row[1] === "update");
+  assert.deepEqual(patternUpdate[2], [...patternLookup[2], ["id", "pattern"]]);
+  review = await reviewCase([...absentPattern, ["agi_error_patterns", "insert", { id: "pattern" }], ...terminal]);
   assert.equal(review.http_status, 200); assert.equal(review.published, true);
 });

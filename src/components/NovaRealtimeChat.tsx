@@ -10,7 +10,7 @@ import NovaHistoryPanel from "@/components/NovaHistoryPanel";
 import NovaMessageContent from "@/components/NovaMessageContent";
 import type { ChatActionDraft, Msg, QueueLock, RuntimeAction, RuntimeSummary } from "@/components/nova-chat-types";
 import { BLOCKING_STATUSES } from "@/components/nova-chat-types";
-import { extractActions, extractQueueLock, generateId, pickContent, shouldAllowActionDraft } from "@/components/nova-chat-helpers";
+import { createNovaFinalStream, extractActions, extractQueueLock, generateId, shouldAllowActionDraft, withNovaStreamReconciliation } from "@/components/nova-chat-helpers";
 import { parseNovaResumeThread } from "@/lib/nova-history-query";
 import { isNovaChatDelegationConfirmation, isNovaChatInspectionConfirmation, isNovaChatInspectionRecoveryConfirmation, isNovaChatInfrastructureConfirmation, isNovaChatHealthConfirmation } from "@/lib/nova-chat-delegation-contract";
 
@@ -253,27 +253,12 @@ function NovaConversation({ projectId, ready, requestedThreadId, protectedAvaila
       throw new Error(readableError(body.error ?? `NOVA HTTP ${response.status}`));
     }
     const reader = response.body.getReader();
-    const decoder = new TextDecoder();
+    const decoder = new TextDecoder("utf-8", {fatal: true});
     let buffer = "";
-    let actions: ChatActionDraft[] = [];
-    let meta: Record<string, unknown> | null = null;
-    let streamError: string | null = null;
-
+    const stream = createNovaFinalStream(readableError);
     const processBlock = (block: string) => {
-      const lines = block.split(/\r?\n/);
-      const eventName = lines.find((line) => line.startsWith("event:"))?.slice(6).trim() ?? "message";
-      const payloadText = lines.filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n").trim();
-      if (!payloadText || payloadText === "[DONE]") return;
-      let payload: Record<string, unknown>;
-      try { payload = JSON.parse(payloadText) as Record<string, unknown>; }
-      catch { if (eventName === "message") appendNovaText(novaMessageId, payloadText); return; }
-      const lock = extractQueueLock(payload);
+      const lock = stream.consume(block);
       if (lock) setQueueLock(lock);
-      if (eventName === "error" || payload.ok === false) { streamError = readableError(payload.error ?? "NOVA no pudo responder."); return; }
-      const content = pickContent(payload);
-      if (content) appendNovaText(novaMessageId, content);
-      actions = [...actions, ...extractActions(payload)];
-      if (payload.meta && typeof payload.meta === "object") meta = payload.meta as Record<string, unknown>;
     };
 
     while (true) {
@@ -284,9 +269,10 @@ function NovaConversation({ projectId, ready, requestedThreadId, protectedAvaila
       for (const block of blocks) if (block.trim()) processBlock(block);
       if (done) break;
     }
-    if (buffer.trim()) processBlock(buffer);
-    if (streamError) throw new Error(streamError);
-    finishNovaMessage(novaMessageId, actions, meta);
+    // A truncated SSE block at EOF is not a valid terminal event.
+    const outcome = stream.finish(Boolean(buffer.trim()));
+    appendNovaText(novaMessageId, outcome.content);
+    finishNovaMessage(novaMessageId, outcome.actions, outcome.meta);
   }, [appendNovaText, finishNovaMessage, projectId, threadId]);
 
   const sendSingleResponse = useCallback(async (prompt: string, novaMessageId: string, signal: AbortSignal) => {
@@ -321,7 +307,9 @@ function NovaConversation({ projectId, ready, requestedThreadId, protectedAvaila
       // Pin a newly created canonical thread only after persistence is confirmed.
       if (!requestedThreadId && persistedThreadRef.current && !controller.signal.aborted) router.replace("/chat?thread_id=" + encodeURIComponent(threadId));
     } catch (sendError) {
-      const message = controller.signal.aborted ? "Se detuvo la recepción. Consulta Historial antes de repetir: el servidor puede haber registrado la solicitud." : readableError(sendError instanceof Error ? sendError.message : sendError);
+      const detail = readableError(sendError instanceof Error ? sendError.message : sendError);
+      const message = controller.signal.aborted ? "Se detuvo la recepción. Consulta Historial antes de repetir: el servidor puede haber registrado la solicitud."
+        : actionRequest && !delegationConfirmation ? detail : withNovaStreamReconciliation(detail);
       failNovaMessage(novaMessage.id, message); setError(message); await loadRuntime();
     } finally { abortRef.current = null; setSending(false); setStoppable(false); }
   }, [failNovaMessage, input, loadRuntime, sendSingleResponse, sendStream, sending, ready, historyReady, protectedAvailable, requestedThreadId, router, threadId, setInput]);

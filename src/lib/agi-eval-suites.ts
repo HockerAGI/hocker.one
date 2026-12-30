@@ -159,12 +159,9 @@ export function getAgiEvalSuite(agiId: string): AgiEvalSuite | undefined {
   return AGI_EVAL_SUITES.find((suite) => suite.agi_id === canonical);
 }
 
-// Independent deterministic specialty benchmark, not an execution certificate.
-// A fixed chronological 28-day window limits cherry-picking and makes the
-// seven-day calibration and held-out week reproducible. No model or tool calls.
-export function benchmarkOperationalForecast(input: readonly unknown[]) {
-  if (!Array.isArray(input) || input.length !== 28) throw new Error("FORECAST_INPUT_INVALID");
-  const rows = Array.from(input, (value, index) => {
+function validateOperationalForecastRows(input: readonly unknown[], expectedLength: number) {
+  if (!Array.isArray(input) || input.length !== expectedLength) throw new Error("FORECAST_INPUT_INVALID");
+  return Array.from(input, (value, index) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("FORECAST_INPUT_INVALID");
     const row = value as Record<string, unknown>;
     const date = row.date_utc;
@@ -183,6 +180,13 @@ export function benchmarkOperationalForecast(input: readonly unknown[]) {
     }
     return { date_utc: date, recorded_tasks: count };
   });
+}
+
+// Independent deterministic specialty benchmark, not an execution certificate.
+// A fixed chronological 28-day window limits cherry-picking and makes the
+// seven-day calibration and held-out week reproducible. No model or tool calls.
+export function benchmarkOperationalForecast(input: readonly unknown[]) {
+  const rows = validateOperationalForecastRows(input, 28);
   const rowAt = (index: number) => {
     const row = rows[index];
     if (!row) throw new Error("FORECAST_INPUT_INVALID");
@@ -226,6 +230,91 @@ export function benchmarkOperationalForecast(input: readonly unknown[]) {
     zero_mae: zeroMae,
     empirical_coverage: mean(holdout.map(row => Number(row.covered))),
     beats_both_baselines: candidateMae < persistenceMae && candidateMae < zeroMae,
+    qualification: "insufficient_for_generalization" as const,
+    holdout,
+  };
+}
+
+// Separate extended benchmark; preserve the v1 result contract and historical
+// evidence. Use exactly 112 consecutive UTC days, 56 initial/28 calibration/
+// 28 holdout. Select only on calibration, then do causal one-step-ahead scoring
+// (each earlier day's observed count is available to forecast the next day).
+// This is a diagnostic over recorded tasks, not evidence of demand or inference.
+export function benchmarkExtendedOperationalForecast(input: readonly unknown[]) {
+  const rows = validateOperationalForecastRows(input, 112);
+  const rowAt = (index: number) => {
+    const row = rows[index];
+    if (!row) throw new Error("FORECAST_INPUT_INVALID");
+    return row;
+  };
+  const mean = (values: readonly number[]) => values.reduce((sum, n) => sum + n, 0) / values.length;
+  const forecast = (index: number, window: 7 | 28) =>
+    mean(rows.slice(index - window, index).map(row => row.recorded_tasks));
+  const calibration = rows.slice(56, 84);
+  const calibrationMae = (window: 7 | 28) =>
+    mean(calibration.map((row, j) => Math.abs(row.recorded_tasks - forecast(j + 56, window))));
+  const mae7 = calibrationMae(7);
+  const mae28 = calibrationMae(28);
+  // Fixed, documented tie-break; holdout never changes selection or calibration.
+  const selectedWindow: 7 | 28 = mae7 <= mae28 ? 7 : 28;
+  const empiricalRadius = Math.max(...calibration.map((row,j) =>
+    Math.abs(row.recorded_tasks - forecast(j + 56, selectedWindow))));
+  const holdout = rows.slice(84).map((row, j) => {
+    const index = 84 + j;
+    const predicted = forecast(index, selectedWindow);
+    const lower = Math.max(0, predicted - empiricalRadius);
+    const upper = predicted + empiricalRadius;
+    return {
+      date_utc: row.date_utc,
+      actual: row.recorded_tasks,
+      forecast: predicted,
+      persistence: rowAt(index - 1).recorded_tasks,
+      seasonal_persistence_7: rowAt(index - 7).recorded_tasks,
+      zero_baseline: 0,
+      empirical_lower: lower,
+      empirical_upper: upper,
+      covered: row.recorded_tasks >= lower && row.recorded_tasks <= upper,
+    };
+  });
+  const actualTotal = holdout.reduce((sum, row) => sum + row.actual, 0);
+  const eventDays = holdout.filter(row => row.actual > 0);
+  const score = (key: "forecast" | "persistence" | "seasonal_persistence_7" | "zero_baseline") => {
+    const errors = holdout.map(row => Math.abs(row.actual - row[key]));
+    const predictedTotal = holdout.reduce((sum, row) => sum + row[key], 0);
+    return {
+      mae: mean(errors),
+      mean_bias: (predictedTotal - actualTotal) / holdout.length,
+      actual_total: actualTotal,
+      predicted_total: predictedTotal,
+      // WAPE is a fraction, not a percentage. Undefined is not zero error.
+      wape: actualTotal > 0 ? errors.reduce((sum, error) => sum + error, 0) / actualTotal : null,
+      event_day_mae: eventDays.length > 0 ? mean(eventDays.map(row => Math.abs(row.actual - row[key]))) : null,
+    };
+  };
+  const selected = score("forecast");
+  const baselines = {
+    persistence: score("persistence"),
+    seasonal_persistence_7: score("seasonal_persistence_7"),
+    zero: score("zero_baseline"),
+  };
+  const nonzeroDays = (partition: typeof rows) => partition.filter(row => row.recorded_tasks > 0).length;
+  return {
+    version: "curvewind-operational-forecast-v2" as const,
+    window_start_utc: rowAt(0).date_utc,
+    window_end_utc: rowAt(111).date_utc,
+    initial_days: 56,
+    calibration_days: 28,
+    holdout_days: 28,
+    nonzero_days: {initial:nonzeroDays(rows.slice(0,56)),calibration:nonzeroDays(calibration),holdout:eventDays.length},
+    calibration_mae: {moving_average_7:mae7,moving_average_28:mae28},
+    selected_window_days: selectedWindow,
+    selected,
+    baselines,
+    empirical_radius: empiricalRadius,
+    empirical_coverage: mean(holdout.map(row => Number(row.covered))),
+    beats_all_baselines: Object.values(baselines).every(baseline => selected.mae < baseline.mae),
+    // One retrospective window, especially sparse counts, cannot certify
+    // generalization or nominal statistical coverage, even if all baselines lose.
     qualification: "insufficient_for_generalization" as const,
     holdout,
   };

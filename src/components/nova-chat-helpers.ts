@@ -36,6 +36,62 @@ export function pickContent(data: unknown): string {
   return "";
 }
 
+const NOVA_STREAM_RECONCILIATION = "Consulta Historial antes de repetir: el servidor puede haber registrado la solicitud.";
+
+export function withNovaStreamReconciliation(message: string): string {
+  return message.includes(NOVA_STREAM_RECONCILIATION) ? message : `${message} ${NOVA_STREAM_RECONCILIATION}`;
+}
+
+// This endpoint returns final-only SSE, not arbitrary deltas. Keep the
+// response provisional until a successful terminal event and clean EOF.
+export function createNovaFinalStream(readError: (value: unknown) => string = (value) => typeof value === "string" ? value.trim() : "") {
+  let result: {content: string; actions: ChatActionDraft[]; meta: Record<string, unknown> | null} | null = null;
+  let terminal = false;
+  let error: string | null = null;
+  const uncertain = "No se pudo confirmar la respuesta completa de NOVA.";
+  const fail = (message = uncertain) => { error ??= message; };
+
+  return {
+    consume(block: string): QueueLock | null {
+      const lines = block.split(/\r?\n/);
+      if (lines.every((line) => !line.trim() || line.startsWith(":"))) return null;
+      if (terminal) { fail(); return null; }
+      const event = lines.find((line) => line.startsWith("event:"))?.slice(6).trim() ?? "message";
+      const data = lines.filter((line) => line.startsWith("data:")).map((line) => line.slice(5).trimStart()).join("\n").trim();
+      let value: unknown;
+      try { value = JSON.parse(data); }
+      catch { fail(); return null; }
+      if (!value || typeof value !== "object" || Array.isArray(value)) { fail(); return null; }
+      const payload = value as Record<string, unknown>;
+      if (event === "done") {
+        terminal = true;
+        if (payload.ok !== true || !result) fail();
+        return null;
+      }
+      if (event === "error" || payload.ok === false) {
+        fail(readError(payload.error) || uncertain);
+        return null;
+      }
+      if (payload.ok !== true || error) { fail(); return null; }
+      if (event === "meta" && !result) return extractQueueLock(payload);
+      if (event !== "message" || result || payload.type !== "final" || typeof payload.content !== "string" || !payload.content.trim()) {
+        fail();
+        return null;
+      }
+      result = {
+        content: payload.content,
+        actions: extractActions(payload),
+        meta: payload.meta && typeof payload.meta === "object" && !Array.isArray(payload.meta) ? payload.meta as Record<string, unknown> : null,
+      };
+      return extractQueueLock(payload);
+    },
+    finish(truncated = false) {
+      if (error || truncated || !terminal || !result) throw new Error(withNovaStreamReconciliation(error ?? uncertain));
+      return result;
+    },
+  };
+}
+
 export function extractActions(data: unknown): ChatActionDraft[] {
   if (!data || typeof data !== "object") return [];
   const item = data as Record<string, unknown>;

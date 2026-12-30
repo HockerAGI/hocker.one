@@ -495,22 +495,28 @@ export async function decideSyntiaMemoryReview(
     }
 
     if (learning.prevents_error && learning.error_pattern) {
-      await upsertErrorPattern({
-        projectId,
-        agiId: learning.source_agi_id,
-        appliesTo: targetAgiIds,
-        platform: learning.source_platform,
-        clientId: learning.client_id,
-        brandId: learning.brand_id,
-        campaignId: learning.campaign_id,
-        contentId: learning.content_id,
-        profileId: learning.profile_id,
-        title: learning.learning_title,
-        errorPattern: learning.error_pattern,
-        preventionRule: learning.recommended_action || learning.learning_summary,
-        severity: riskLevel,
-        canonicalKey: canonicalMemoryKey,
-      });
+      try {
+        await upsertErrorPattern({
+          projectId,
+          agiId: learning.source_agi_id,
+          appliesTo: targetAgiIds,
+          platform: learning.source_platform,
+          clientId: learning.client_id,
+          brandId: learning.brand_id,
+          campaignId: learning.campaign_id,
+          contentId: learning.content_id,
+          profileId: learning.profile_id,
+          title: learning.learning_title,
+          errorPattern: learning.error_pattern,
+          preventionRule: learning.recommended_action || learning.learning_summary,
+          severity: riskLevel,
+          canonicalKey: canonicalMemoryKey,
+        });
+      } catch (error) {
+        const failure = typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+          ? { code: error.code } : null;
+        return writeFailure("upsert_error_pattern", failure, review.id, memoryMirrorId);
+      }
     }
   }
 

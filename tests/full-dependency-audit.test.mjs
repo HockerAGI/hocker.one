@@ -46,16 +46,24 @@ test("postcss vulnerable releases are overridden", async () => {
   assert.equal(lockfile.packages?.["node_modules/postcss"]?.version, "8.5.23");
 });
 
-test("js-yaml legacy line is pinned to the CVE-2026-59870 patched release", async () => {
+test("js-yaml and glob are pinned beyond their newly reported vulnerable releases", async () => {
   const manifest = await readJson("package.json");
   const lockfile = await readJson("package-lock.json");
 
-  assert.equal(manifest.overrides?.["js-yaml"], "4.3.2");
+  assert.equal(manifest.overrides?.["js-yaml"], "4.3.3");
+  assert.equal(manifest.overrides?.glob, "14.0.9");
+  const globEntries = Object.entries(lockfile.packages ?? {}).filter(([path, metadata]) =>
+    path.endsWith("node_modules/glob") || metadata?.name === "glob");
+  assert.ok(globEntries.length > 0);
+  for (const [path, metadata] of globEntries) {
+    assert.equal(metadata.version, "14.0.9", path);
+  }
 
-  for (const [path, metadata] of Object.entries(lockfile.packages ?? {})) {
-    if (!path.endsWith("node_modules/js-yaml")) continue;
-    const version = metadata?.version;
-    assert.ok(atLeast(version, "4.3.2"), `${path} must use js-yaml >= 4.3.2; found ${version}`);
+  const yamlEntries = Object.entries(lockfile.packages ?? {}).filter(([path, metadata]) =>
+    path.endsWith("node_modules/js-yaml") || metadata?.name === "js-yaml");
+  assert.ok(yamlEntries.length > 0);
+  for (const [path, metadata] of yamlEntries) {
+    assert.equal(metadata.version, "4.3.3", path);
   }
 });
 
@@ -121,12 +129,12 @@ test("known high/moderate audit floors are pinned across the lockfile", async ()
   assert.equal(manifest.dependencies?.sharp, "0.35.6");
   assert.equal(manifest.overrides?.sharp, "0.35.6");
   assert.equal(manifest.overrides?.["@xmldom/xmldom"], "0.9.12");
-  assert.equal(manifest.overrides?.["js-yaml"], "4.3.2");
+  assert.equal(manifest.overrides?.["js-yaml"], "4.3.3");
   assert.equal(manifest.overrides?.uuid, "11.1.1");
 
   assert.ok(atLeast(lockfile.packages?.["node_modules/sharp"]?.version, "0.35.6"));
   assert.ok(atLeast(lockfile.packages?.["node_modules/@xmldom/xmldom"]?.version, "0.9.12"));
-  assert.ok(atLeast(lockfile.packages?.["node_modules/js-yaml"]?.version, "4.3.2"));
+  assert.ok(atLeast(lockfile.packages?.["node_modules/js-yaml"]?.version, "4.3.3"));
   assertUuidAuditFloor(lockfile.packages ?? {});
 });
 

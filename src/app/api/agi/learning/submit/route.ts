@@ -13,6 +13,11 @@ function isWriteConflict(error: DatabaseFailure): boolean {
   return error?.code === "55P03";
 }
 
+function caughtDatabaseFailure(error: unknown): DatabaseFailure {
+  return typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+    ? { code: error.code } : null;
+}
+
 export async function POST(req: NextRequest) {
   const traceId = randomUUID();
   const gate = requireOwnerOrInternal(req, traceId);
@@ -132,22 +137,26 @@ export async function POST(req: NextRequest) {
     const errorPattern = optText(input.error_pattern, 1000);
 
     if (bool(input.prevents_error, false) && errorPattern) {
-      errorPatternId = await upsertErrorPattern({
-        projectId,
-        agiId: sourceAgiId,
-        appliesTo: appliesToAgiIds,
-        platform: sourcePlatform,
-        clientId,
-        brandId: optText(input.brand_id, 120),
-        campaignId: optText(input.campaign_id, 160),
-        contentId: optText(input.content_id, 160),
-        profileId: optText(input.profile_id, 160),
-        title,
-        errorPattern,
-        preventionRule: text(input.recommended_action, summary, 1500),
-        severity: riskLevel,
-        canonicalKey: canonicalMemoryKey,
-      });
+      try {
+        errorPatternId = await upsertErrorPattern({
+          projectId,
+          agiId: sourceAgiId,
+          appliesTo: appliesToAgiIds,
+          platform: sourcePlatform,
+          clientId,
+          brandId: optText(input.brand_id, 120),
+          campaignId: optText(input.campaign_id, 160),
+          contentId: optText(input.content_id, 160),
+          profileId: optText(input.profile_id, 160),
+          title,
+          errorPattern,
+          preventionRule: text(input.recommended_action, summary, 1500),
+          severity: riskLevel,
+          canonicalKey: canonicalMemoryKey,
+        });
+      } catch (error) {
+        return incomplete("upsert_error_pattern", caughtDatabaseFailure(error), true);
+      }
     }
 
     await auditEvent({
@@ -199,7 +208,16 @@ export async function POST(req: NextRequest) {
   let errorPatternId: string | null = null;
   const errorPattern = optText(input.error_pattern, 1000);
   if (bool(input.prevents_error, false) && errorPattern) {
-    errorPatternId = await upsertErrorPattern({ projectId, agiId: sourceAgiId, appliesTo: appliesToAgiIds, platform: sourcePlatform, clientId, brandId: optText(input.brand_id, 120), campaignId: optText(input.campaign_id, 160), contentId: optText(input.content_id, 160), profileId: optText(input.profile_id, 160), title, errorPattern, preventionRule: text(input.recommended_action, summary, 1500), severity: riskLevel, canonicalKey: canonicalMemoryKey });
+    try {
+      errorPatternId = await upsertErrorPattern({ projectId, agiId: sourceAgiId, appliesTo: appliesToAgiIds, platform: sourcePlatform, clientId, brandId: optText(input.brand_id, 120), campaignId: optText(input.campaign_id, 160), contentId: optText(input.content_id, 160), profileId: optText(input.profile_id, 160), title, errorPattern, preventionRule: text(input.recommended_action, summary, 1500), severity: riskLevel, canonicalKey: canonicalMemoryKey });
+    } catch (error) {
+      const busy = isWriteConflict(caughtDatabaseFailure(error));
+      return NextResponse.json({ ok: false, trace_id: traceId,
+        reason: busy ? "memory_write_conflict" : "learning_propagation_unconfirmed",
+        stage: "upsert_error_pattern", learning_event_id: inserted.id, confirmed_status: inserted.status,
+        retry_automatically: false, reconciliation_required: true,
+      }, { status: busy ? 409 : 500 });
+    }
   }
 
   await auditEvent({ projectId, type: "memory_mirror.learning.submitted", message: `Aprendizaje enviado a revisión: ${sourceAgiId}`, data: { trace_id: traceId, learning_event_id: inserted?.id, source_agi_id: sourceAgiId, applies_to_agi_ids: appliesToAgiIds, canonical_memory_key: canonicalMemoryKey, error_pattern_id: errorPatternId } });
