@@ -161,16 +161,16 @@ export function summarizeHostiaMonitorCoverage(input:readonly unknown[],window:{
       const matching=report.observations as unknown[];
       const matches=matching.filter(value=>record(value).tool_key===tool);
       if(matches.length!==1)throw invalidSample();
-      return sampleServiceState(record(matches[0]),tool,checked);
+      return {tool,state:sampleServiceState(record(matches[0]),tool,checked)};
     });
-    const allPassed=states.every(s=>s==="passing");
+    const allPassed=states.every(({state})=>state==="passing");
     if(report.all_checks_passed!==allPassed||row.step_conclusion!==(allPassed?"success":"failure"))throw invalidSample();
     timestamps.push(checked);if(allPassed)passing++;
-    tools.forEach((tool,i)=>services[tool][states[i]]++);
+    for(const {tool,state} of states)services[tool][state]++;
   }
   timestamps.sort((a,b)=>a-b);
-  const timeline=[start,...timestamps,end];
-  const largestGap=Math.max(...timeline.slice(1).map((t,i)=>t-timeline[i]));
+  let largestGap=0,previous=start;
+  for(const timestamp of [...timestamps,end]){largestGap=Math.max(largestGap,timestamp-previous);previous=timestamp;}
   const nominal=(end-start)/MONITOR_INTERVAL_MS;
   // A count ratio is deliberately not the percentage of time the service was available.
   return {version:"hostia-monitor-coverage-v1",start_ms:start,end_ms:end,
