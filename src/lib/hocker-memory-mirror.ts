@@ -124,11 +124,24 @@ export async function upsertErrorPattern(input: {
   if (lookupError) throw lookupError;
   if (existing) {
     if (typeof existing.id !== "string" || !existing.id) throw new Error("Error pattern lookup unconfirmed");
+    const observedCount = existing.times_seen;
+    // The database column is a non-null PostgreSQL integer. Do not coerce a
+    // malformed observation or overflow the maximum representable value.
+    if (typeof observedCount !== "number" || !Number.isInteger(observedCount) ||
+        observedCount < 1 || observedCount >= 2147483647) {
+      throw new Error("Error pattern counter unconfirmed");
+    }
+    const nextCount = observedCount + 1;
+    // Compare and set in the same UPDATE. Competing writers that observed the
+    // same count cannot both increment it successfully. A missing/mismatched
+    // readback remains unconfirmed; callers reconcile prior writes, not retry.
     const { data: updated, error: updateError } = await db.from("agi_error_patterns")
-      .update({ last_seen_at: new Date().toISOString(), times_seen: Number(existing.times_seen || 0) + 1, status: "active" })
-      .eq("project_id", input.projectId).eq("error_hash", errorHash).eq("id", existing.id).select("id").maybeSingle();
+      .update({ last_seen_at: new Date().toISOString(), times_seen: nextCount, status: "active" })
+      .eq("project_id", input.projectId).eq("error_hash", errorHash).eq("id", existing.id)
+      .eq("times_seen", observedCount).select("id,times_seen").maybeSingle();
     if (updateError) throw updateError;
-    if (updated?.id !== existing.id) throw new Error("Error pattern update unconfirmed");
+    if (updated?.id !== existing.id || updated?.times_seen !== nextCount)
+      throw new Error("Error pattern update unconfirmed");
     return existing.id;
   }
   const { data, error } = await db.from("agi_error_patterns").insert({

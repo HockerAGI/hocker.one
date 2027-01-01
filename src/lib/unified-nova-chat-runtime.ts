@@ -153,6 +153,19 @@ export function decideNovaChatRoutes(input: {
   return { webSearchRequired, engineeringTask, freeOnlyChat };
 }
 
+// The only compatibility-fallback signal: the canonical user anchor exists,
+// but no provider or model tool call can have started. Other failures are
+// potentially ambiguous and must be reconciled rather than replayed.
+export class NovaPrimaryUnavailableBeforeInferenceError extends Error {
+  readonly sessionId: string;
+
+  constructor(sessionId: string) {
+    super("AGI_INFERENCE_NOT_CONFIGURED");
+    this.name = "NovaPrimaryUnavailableBeforeInferenceError";
+    this.sessionId = sessionId;
+  }
+}
+
 export async function runToolEnabledUnifiedNovaChat(params: {
   project_id: string;
   thread_id?: string | null;
@@ -239,12 +252,12 @@ export async function runToolEnabledUnifiedNovaChat(params: {
       reply: answer.reply, intent: "general", agi_id: "nova", actions: [], trace_id: traceId,
       provider: null, model: null, citations: [],
       meta: {...readMeta, provider_independent: true,
-        persisted: {user_message_id: userMessage.id, assistant_message_id: localAssistant.id, legacy_sync: legacySync},
+        persisted: {session_id: session.session_id, user_message_id: userMessage.id, assistant_message_id: localAssistant.id, legacy_sync: legacySync},
         mcp: {parsed: 0, executed: 0, deferred: 0, failed: 0, deferred_actions: [], tool_names: []},
         controls: {allow_write: false, requested_actions: false, enqueued_actions: [], action_policy: "owner_gate_only"}}};
   }
   const routes = configuredAgiRoutes(params.oidc_token, { free_only: freeOnlyChat });
-  if (!routes.length) throw new Error("AGI_INFERENCE_NOT_CONFIGURED");
+  if (!routes.length) throw new NovaPrimaryUnavailableBeforeInferenceError(session.session_id);
 
   // Free-only chat neither exposes nor executes external tools.
   const nativeMcpTools = freeOnlyChat ? [] : await buildAgiNativeMcpTools(params.message, Boolean(params.allow_actions));
@@ -547,6 +560,7 @@ export async function runToolEnabledUnifiedNovaChat(params: {
       context_evidence_refs: context.evidence_refs,
       private_preference_saved: privatePreferenceSaved,
       persisted: {
+        session_id: session.session_id,
         user_message_id: userMessage.id,
         assistant_message_id: assistantMessage.id,
         legacy_sync: legacySync,

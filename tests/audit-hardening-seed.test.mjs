@@ -91,7 +91,7 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
-const { verifyAuditChain, createAuditFingerprint, appendAuditRecord, verifyAuditChainAgainstPinnedCheckpoint } = await import("../src/lib/audit-chain.ts");
+const { verifyAuditChain, createAuditFingerprint, appendAuditRecord, verifyAuditChainAgainstPinnedCheckpoint, verifyAuditCheckpointAdvance } = await import("../src/lib/audit-chain.ts");
 const { signAuditRow } = await import("../src/lib/audit-signature.ts");
 const TEST_SECRET = "jurix-isolated-test-key";
 const created_at = "2026-01-01T00:00:00.000Z";
@@ -568,5 +568,126 @@ test("JURIX pins alone never establish integrity when local key, snapshot or con
     assert.equal(result.unanchored_signed_rows,null);
     assert.equal(result.external_storage_verified,false);
     assert.equal(result.freshness_verified,false);
+  }
+});
+
+
+async function advanceInspect(rows, previous, proposed, options={}) {
+  const original=process.env.HOCKER_AUDIT_SECRET;
+  if (options.secret===null) delete process.env.HOCKER_AUDIT_SECRET;
+  else process.env.HOCKER_AUDIT_SECRET=options.secret??TEST_SECRET;
+  fixture={rows:structuredClone(rows),count:Object.hasOwn(options,"count")?options.count:rows.length};
+  calls.length=0;
+  inserts.length=0;
+  try {
+    return await verifyAuditCheckpointAdvance("hocker-one", {
+      previous_retained_checkpoint:structuredClone(previous.pin),
+      previous_receipt:options.previousReceipt??structuredClone(previous),
+      proposed_checkpoint:structuredClone(proposed.pin),
+      proposed_receipt:options.proposedReceipt??structuredClone(proposed),
+      trusted_public_key:options.key??signer.publicKey,
+    });
+  } finally {
+    if (original===undefined) delete process.env.HOCKER_AUDIT_SECRET;
+    else process.env.HOCKER_AUDIT_SECRET=original;
+  }
+}
+
+test("JURIX verifies a strictly advancing checkpoint and retained predecessor within one complete snapshot",async()=>{
+  const rows=await withAppendFixture([legacyRow()],async()=>{
+    await appendAuditRecord(auditInput);
+    await appendAuditRecord(auditInput);
+    await appendAuditRecord(auditInput);
+    return fixture.rows;
+  });
+  const previous=pinnedReceipt(rows[1]), proposed=pinnedReceipt(rows[2]);
+  const result=await advanceInspect(rows,previous,proposed);
+  assert.equal(result.status,"verified_checkpoint_advance");
+  assert.equal(result.checkpoint_advance_verified,true);
+  assert.equal(result.previous_seq,1);
+  assert.equal(result.proposed_seq,2);
+  assert.equal(result.proposed_matches_observed_head,false);
+  assert.equal(result.signed_rows_after_proposal,1);
+  assert.equal(result.local.legacy_count,1);
+  assert.equal(result.local.external_anchor_verified,false);
+  assert.equal(result.external_storage_verified,false);
+  assert.equal(result.freshness_verified,false);
+  assert.equal(result.signer_rotation_verified,false);
+  assert.equal(calls.length,1,"both checkpoints must be verified in the exact same read");
+  assert.equal(inserts.length,0);
+  const head=await advanceInspect(rows,proposed,pinnedReceipt(rows[3]));
+  assert.equal(head.checkpoint_advance_verified,true);
+  assert.equal(head.proposed_matches_observed_head,true);
+  assert.equal(head.signed_rows_after_proposal,0);
+});
+
+test("JURIX advance rejects later valid receipts on locally valid forks contradicting the retained checkpoint",async()=>{
+  const first=signedRow(1), second=signedRow(2,first.row_hash);
+  const fork=signedRow(2,first.row_hash,"replacement");
+  const later=signedRow(3,fork.row_hash);
+  const previous=pinnedReceipt(second), proposed=pinnedReceipt(later);
+  // The single latest pin is not sufficient to prove that a newly proposed
+  // checkpoint extends the previous retained pin, even with real signatures.
+  assert.equal((await pinnedInspect([first,fork,later],proposed)).pinned_checkpoint_verified,true);
+  const inconsistent=await advanceInspect([first,fork,later],previous,proposed);
+  assert.equal(inconsistent.local.valid,true);
+  assert.equal(inconsistent.checkpoint_advance_verified,false);
+  assert.equal(inconsistent.status,"previous_checkpoint_mismatch");
+  assert.equal(inconsistent.checkpoint_error,"anchored_hash_mismatch");
+  assert.equal(calls.length,1);
+  assert.equal(inconsistent.proposed_seq,null);
+  for(const [older,newer] of [[previous,previous],[previous,pinnedReceipt(first)]]) {
+    const denied=await advanceInspect([first,second],older,newer);
+    assert.equal(denied.status,"sequence_not_advanced");
+    assert.equal(denied.checkpoint_advance_verified,false);
+    assert.equal(calls.length,0);
+  }
+});
+
+test("JURIX advance never authorizes signer changes or stale, malformed, or substituted receipts",async()=>{
+  const first=signedRow(1), second=signedRow(2,first.row_hash);
+  const previous=pinnedReceipt(first), proposed=pinnedReceipt(second);
+  for (const [prior,next,options,status,error] of [
+    [previous,pinnedReceipt(second,otherSigner),{},"proposed_checkpoint_invalid","untrusted_signer"],
+    [previous,proposed,{key:otherSigner.publicKey},"previous_checkpoint_invalid","untrusted_signer"],
+    [previous,proposed,{previousReceipt:{...previous,signature:"00"}},"previous_checkpoint_invalid","receipt_invalid"],
+    [previous,proposed,{proposedReceipt:{...proposed,signature:"ff".repeat(64)}},"proposed_checkpoint_invalid","receipt_invalid"],
+    [previous,proposed,{proposedReceipt:previous},"proposed_checkpoint_invalid","receipt_pin_mismatch"],
+    [previous,pinnedReceipt({...second,project_id:"foreign"}),{},"proposed_checkpoint_invalid","trusted_pin_invalid"],
+  ]) {
+    const result=await advanceInspect([first,second],prior,next,options);
+    assert.equal(result.status,status);
+    assert.equal(result.checkpoint_error,error);
+    assert.equal(result.checkpoint_advance_verified,false);
+    assert.equal(result.signer_rotation_verified,false);
+    assert.equal(result.external_storage_verified,false);
+    assert.equal(result.freshness_verified,false);
+    assert.equal(calls.length,0);
+    assert.equal(inserts.length,0);
+  }
+});
+
+test("JURIX advance cannot be established without complete local verification and both exact pinned rows",async()=>{
+  const first=signedRow(1), second=signedRow(2,first.row_hash);
+  const previous=pinnedReceipt(first), proposed=pinnedReceipt(second);
+  for(const [rows,options,status,error] of [
+    [[first],{},"proposed_checkpoint_mismatch","anchored_sequence_missing"],
+    [[first,second],{count:3},"local_chain_unverified","local_chain_unverified"],
+    [[first,second],{secret:null},"local_chain_unverified","local_chain_unverified"],
+    [[first,{...second,action:"changed"}],{},"local_chain_unverified","local_chain_unverified"],
+    [[first,signedRow(2,first.row_hash,"other valid row")],{},"proposed_checkpoint_mismatch","anchored_hash_mismatch"],
+  ]) {
+    const result=await advanceInspect(rows,previous,proposed,options);
+    assert.equal(result.status,status);
+    assert.equal(result.checkpoint_error,error);
+    assert.equal(result.checkpoint_advance_verified,false);
+    assert.equal(result.proposed_matches_observed_head,false);
+    assert.equal(result.previous_seq,null);
+    assert.equal(result.signed_rows_after_proposal,null);
+    assert.equal(result.signer_rotation_verified,false);
+    assert.equal(result.external_storage_verified,false);
+    assert.equal(result.freshness_verified,false);
+    assert.equal(calls.length,1);
+    assert.equal(inserts.length,0);
   }
 });

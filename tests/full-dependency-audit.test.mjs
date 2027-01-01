@@ -51,12 +51,17 @@ test("js-yaml and glob are pinned beyond their newly reported vulnerable release
   const lockfile = await readJson("package-lock.json");
 
   assert.equal(manifest.overrides?.["js-yaml"], "4.3.3");
-  assert.equal(manifest.overrides?.glob, "14.0.9");
+  assert.equal(manifest.overrides?.glob, "15.0.14");
+  assert.equal(manifest.overrides?.rimraf, "6.1.5");
+  const rimrafEntries = Object.entries(lockfile.packages ?? {}).filter(([path, metadata]) =>
+    path.endsWith("node_modules/rimraf") || metadata?.name === "rimraf");
+  assert.ok(rimrafEntries.length > 0);
+  for (const [path, metadata] of rimrafEntries) assert.equal(metadata.version, "6.1.5", path);
   const globEntries = Object.entries(lockfile.packages ?? {}).filter(([path, metadata]) =>
     path.endsWith("node_modules/glob") || metadata?.name === "glob");
   assert.ok(globEntries.length > 0);
   for (const [path, metadata] of globEntries) {
-    assert.equal(metadata.version, "14.0.9", path);
+    assert.equal(metadata.version, "15.0.14", path);
   }
 
   const yamlEntries = Object.entries(lockfile.packages ?? {}).filter(([path, metadata]) =>
@@ -64,6 +69,76 @@ test("js-yaml and glob are pinned beyond their newly reported vulnerable release
   assert.ok(yamlEntries.length > 0);
   for (const [path, metadata] of yamlEntries) {
     assert.equal(metadata.version, "4.3.3", path);
+  }
+});
+
+test("glob excludes descendants without suppressing literal-name siblings", async () => {
+  const { createRequire } = await import("node:module");
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const require = createRequire(import.meta.url);
+  const cliRequire = createRequire(require.resolve("@capacitor/cli"));
+  const rimrafRequire = createRequire(cliRequire.resolve("rimraf"));
+  const { globSync } = rimrafRequire("glob");
+  const cwd = await mkdtemp(join(tmpdir(), "hocker-glob-"));
+  try {
+    for (const name of ["matched[1]", "matched1", "regular"]) {
+      await mkdir(join(cwd, name));
+      await writeFile(join(cwd, name, "child.txt"), "fixture");
+    }
+    assert.deepEqual(globSync("**/*", { cwd, includeChildMatches: false }).sort(),
+      ["matched1", "matched[1]", "regular"].sort());
+    assert.deepEqual(globSync("**/*.txt", { cwd }).sort(),
+      ["matched1/child.txt", "matched[1]/child.txt", "regular/child.txt"].sort());
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("glob respects childrenIgnored for literal path prefixes", async () => {
+  const { createRequire } = await import("node:module");
+  const { mkdtemp, mkdir, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const require = createRequire(import.meta.url);
+  const cliRequire = createRequire(require.resolve("@capacitor/cli"));
+  const rimrafRequire = createRequire(cliRequire.resolve("rimraf"));
+  const { globSync } = rimrafRequire("glob");
+  const cwd = await mkdtemp(join(tmpdir(), "hocker-glob-ignore-"));
+  try {
+    for (const name of ["excluded", "included"]) {
+      await mkdir(join(cwd, name));
+      await writeFile(join(cwd, name, "child.txt"), "fixture");
+    }
+    const ignore = { childrenIgnored: (entry) => entry.name === "excluded" };
+    assert.deepEqual(globSync("excluded/child.txt", { cwd, ignore }), []);
+    assert.deepEqual(globSync("excluded/*.txt", { cwd, ignore }), []);
+    assert.deepEqual(globSync("included/child.txt", { cwd, ignore }), ["included/child.txt"]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("Capacitor CLI's patched rimraf preserves scoped temporary-tree cleanup", async () => {
+  const { createRequire } = await import("node:module");
+  const { mkdtemp, mkdir, writeFile, readdir, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const require = createRequire(import.meta.url);
+  const cliRequire = createRequire(require.resolve("@capacitor/cli"));
+  const { rimraf } = cliRequire("rimraf");
+  const cwd = await mkdtemp(join(tmpdir(), "hocker-rimraf-"));
+  try {
+    for (const name of ["obsolete-one", "obsolete-two", "retain", "literal"]) {
+      await mkdir(join(cwd, name));
+      await writeFile(join(cwd, name, "child.txt"), "fixture");
+    }
+    assert.equal(rimraf.sync(join(cwd, "literal")), true);
+    assert.equal(await rimraf("obsolete-*", { glob: { cwd } }), true);
+    assert.deepEqual(await readdir(cwd), ["retain"]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
   }
 });
 
@@ -172,14 +247,14 @@ test("tar is pinned beyond the vulnerable <=8.2.0 range and usable from Capacito
   }
 });
 
-test("minimatch uses patched 11.0.25 with its compatible brace expansion and remains usable by glob", async () => {
+test("minimatch uses patched 11.0.26 with its compatible brace expansion and remains usable by glob", async () => {
   const manifest = await readJson("package.json");
   const lockfile = await readJson("package-lock.json");
-  assert.equal(manifest.overrides?.minimatch?.["."], "11.0.25");
+  assert.equal(manifest.overrides?.minimatch?.["."], "11.0.26");
   assert.equal(manifest.overrides?.minimatch?.["brace-expansion"], "5.1.6");
   const entries = Object.entries(lockfile.packages ?? {}).filter(([path]) => path.endsWith("node_modules/minimatch"));
   assert.ok(entries.length > 0);
-  for (const [path, metadata] of entries) assert.equal(metadata.version, "11.0.25", path);
+  for (const [path, metadata] of entries) assert.equal(metadata.version, "11.0.26", path);
   const { createRequire } = await import("node:module");
   const require = createRequire(import.meta.url);
   const globRequire = createRequire(require.resolve("glob"));

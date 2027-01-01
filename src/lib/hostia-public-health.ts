@@ -98,3 +98,86 @@ export async function probePublicService(tool:HostiaHealthTool,deps:HealthDeps={
     summary:{...http,dns_state:dns,...cert,uptime_verified:false,cron_verified:false,authenticated_endpoints_verified:false,authoritative_dns_config_verified:false}};
 }
 
+
+// A monitoring run is a point-in-time sample, never an interval of measured uptime.
+// Callers obtain run/job/step metadata and the report from the actual workflow logs;
+// this pure contract checks consistency, not the authenticity or completeness of that listing.
+const MONITOR_INTERVAL_MS = 15 * 60_000;
+type SampleServiceState = "passing" | "nonpassing" | "unknown";
+const invalidSample = () => Error("HOSTIA_MONITOR_SAMPLE_INVALID");
+function sampleTimestamp(value:unknown):number {
+  if(typeof value!=="string")throw invalidSample();
+  const ms=Date.parse(value);
+  if(!Number.isFinite(ms)||new Date(ms).toISOString()!==value)throw invalidSample();
+  return ms;
+}
+function sampleServiceState(observation:Record<string,unknown>,tool:HostiaHealthTool,reported:number):SampleServiceState {
+  const target=SERVICE_TARGETS[tool],checked=sampleTimestamp(observation.checked_at),s=record(observation.summary);
+  if(observation.tool_key!==tool||observation.source_url!==target.url||observation.scope!==target.scope||
+     checked>reported||reported-checked>2*LIMIT_MS||
+     s.uptime_verified!==false||s.cron_verified!==false||s.authenticated_endpoints_verified!==false||s.authoritative_dns_config_verified!==false)throw invalidSample();
+  const http=s.http_state,dns=s.dns_state,tls=s.tls_state;
+  if(typeof http!=="string"||!["reachable","redirected","restricted","http_error","contract_mismatch","unknown"].includes(http)||
+     (dns!=="resolved"&&dns!=="unknown")||
+     typeof tls!=="string"||!["valid","expiring","invalid_certificate","unknown"].includes(tls))throw invalidSample();
+  const status=s.http_status;
+  if(status!==null&&(typeof status!=="string"||!/^[1-5]\d\d$/.test(status)))throw invalidSample();
+  if((http==="reachable"||http==="contract_mismatch")&&status!=="200")throw invalidSample();
+  if(http==="unknown"&&status!==null&&status!=="200")throw invalidSample();
+  if(http==="redirected"&&(typeof status!=="string"||!/^3\d\d$/.test(status)))throw invalidSample();
+  if(http==="restricted"&&status!=="401"&&status!=="403")throw invalidSample();
+  if(http==="http_error"&&(status===null||status==="200"||status==="401"||status==="403"||String(status).startsWith("3")))throw invalidSample();
+  if(tls==="valid"||tls==="expiring"){
+    const expires=sampleTimestamp(s.certificate_expires_at);
+    if(classifyCertificate(true,new Date(expires).toISOString(),checked).tls_state!==tls)throw invalidSample();
+  }else if(s.certificate_expires_at!==null){
+    if(tls!=="invalid_certificate"||sampleTimestamp(s.certificate_expires_at)>checked)throw invalidSample();
+  }
+  if(http==="reachable"&&dns==="resolved"&&tls==="valid")return "passing";
+  if((http!=="reachable"&&http!=="unknown")||(tls!=="valid"&&tls!=="unknown"))return "nonpassing";
+  return "unknown";
+}
+export function summarizeHostiaMonitorCoverage(input:readonly unknown[],window:{start_ms:number;end_ms:number}) {
+  const {start_ms:start,end_ms:end}=window;
+  if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<0||end<=start||
+     (end-start)%MONITOR_INTERVAL_MS!==0||end-start>31*86400000||!Array.isArray(input)||input.length>4000)
+    throw Error("HOSTIA_MONITOR_WINDOW_INVALID");
+  const tools:HostiaHealthTool[]=["vercel","cloudflare"],seenRuns=new Set<number>(),seenJobs=new Set<number>();
+  const services={vercel:{passing:0,nonpassing:0,unknown:0},cloudflare:{passing:0,nonpassing:0,unknown:0}};
+  const timestamps:number[]=[];let unconfirmed=0,passing=0;
+  for(const raw of input){
+    const row=record(raw),run=row.run_id,job=row.job_id;
+    if(typeof run!=="number"||!Number.isSafeInteger(run)||run<=0||seenRuns.has(run)||
+       typeof row.head_sha!=="string"||!/^[a-f0-9]{40}$/.test(row.head_sha)||
+       (job!==null&&(typeof job!=="number"||!Number.isSafeInteger(job)||job<=0||seenJobs.has(job))))throw invalidSample();
+    seenRuns.add(run);if(typeof job==="number")seenJobs.add(job);
+    if(row.report===null){unconfirmed++;continue;}
+    const report=record(row.report),checked=sampleTimestamp(report.checked_at);
+    if(job===null||checked<start||checked>=end||report.version!=="hostia-public-health-v1"||
+       report.uptime_verified!==false||report.external_writes_executed!==false||
+       typeof report.all_checks_passed!=="boolean"||!Array.isArray(report.observations)||report.observations.length!==tools.length)
+      throw invalidSample();
+    const states=tools.map(tool=>{
+      const matching=report.observations as unknown[];
+      const matches=matching.filter(value=>record(value).tool_key===tool);
+      if(matches.length!==1)throw invalidSample();
+      return {tool,state:sampleServiceState(record(matches[0]),tool,checked)};
+    });
+    const allPassed=states.every(({state})=>state==="passing");
+    if(report.all_checks_passed!==allPassed||row.step_conclusion!==(allPassed?"success":"failure"))throw invalidSample();
+    timestamps.push(checked);if(allPassed)passing++;
+    for(const {tool,state} of states)services[tool][state]++;
+  }
+  timestamps.sort((a,b)=>a-b);
+  let largestGap=0,previous=start;
+  for(const timestamp of [...timestamps,end]){largestGap=Math.max(largestGap,timestamp-previous);previous=timestamp;}
+  const nominal=(end-start)/MONITOR_INTERVAL_MS;
+  // A count ratio is deliberately not the percentage of time the service was available.
+  return {version:"hostia-monitor-coverage-v1",start_ms:start,end_ms:end,
+    nominal_interval_count:nominal,supplied_run_count:input.length,observed_sample_count:timestamps.length,
+    unconfirmed_run_count:unconfirmed,passing_sample_count:passing,nonpassing_sample_count:timestamps.length-passing,
+    sample_count_to_nominal_ratio:timestamps.length/nominal,largest_unobserved_gap_ms:largestGap,
+    coverage_state:timestamps.length===0?"unobserved":largestGap>MONITOR_INTERVAL_MS||timestamps.length<nominal?"sparse":"sampled_at_nominal_or_better",
+    services,uptime_verified:false, outage_duration_verified:false,source_listing_completeness_verified:false,
+    schedule_execution_verified:false};
+}
