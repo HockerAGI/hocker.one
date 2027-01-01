@@ -18,7 +18,7 @@ import {
 } from "@/lib/hocker-tool-router";
 import { log } from "@/lib/logger";
 import { AgiPrivateSessionAccessError, assertAgiPrivateThreadAccess, persistDedicatedNovaFallbackTurn, type AgiPrivateThreadBinding } from "@/lib/agi-session-store";
-import { runToolEnabledUnifiedNovaChat, decideNovaChatRoutes } from "@/lib/unified-nova-chat-runtime";
+import { runToolEnabledUnifiedNovaChat, decideNovaChatRoutes, NovaPrimaryUnavailableBeforeInferenceError } from "@/lib/unified-nova-chat-runtime";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -410,6 +410,8 @@ export async function POST(req: Request): Promise<Response> {
     });
   };
 
+  let primaryResponseReceived = false;
+  let primaryFallbackSessionId: string;
   try {
     const local = await runToolEnabledUnifiedNovaChat({
       project_id: chatCtx.project_id,
@@ -423,11 +425,14 @@ export async function POST(req: Request): Promise<Response> {
       trace_id: requestTraceId,
     });
 
+    primaryResponseReceived = true;
+    const localPayload = local as unknown as NovaChatResponse;
     return await finalizeRuntimeResponse(
-      local as unknown as NovaChatResponse,
+      localPayload,
       {
         runtime_primary: "hocker-one-unified",
         dedicated_fallback_used: false,
+        persisted: localPayload.meta?.persisted,
       },
       200,
     );
@@ -442,6 +447,19 @@ export async function POST(req: Request): Promise<Response> {
       detail: localError instanceof Error ? localError.message.slice(0, 240) : "unknown",
       request_trace_id: requestTraceId,
     });
+    // An exception after dispatch (including finalization) cannot prove that
+    // the primary did not already persist or execute the turn.
+    if (primaryResponseReceived || !(localError instanceof NovaPrimaryUnavailableBeforeInferenceError)) {
+      return NextResponse.json({
+        ok: false,
+        error: "No se pudo confirmar el resultado de la solicitud a NOVA. Consulta Historial antes de repetir; no se repetirá automáticamente.",
+        retry_automatically: false,
+        reconciliation_required: true,
+        meta: { ...injectedMeta, runtime_primary: "hocker-one-unified",
+          dedicated_fallback_used: false, request_trace_id: requestTraceId },
+      }, {status: 503, headers: {"Cache-Control": "no-store"}});
+    }
+    primaryFallbackSessionId = localError.sessionId;
   }
 
   // In explicit Free-only mode, NEVER fall back to the dedicated runtime:
@@ -474,7 +492,7 @@ export async function POST(req: Request): Promise<Response> {
   const fallbackScope = {project_id:chatCtx.project_id,thread_id:requestThreadId,user_id:chatCtx.user.id};
   let fallbackBinding: AgiPrivateThreadBinding;
   try {
-    fallbackBinding = await assertAgiPrivateThreadAccess(fallbackScope);
+    fallbackBinding = await assertAgiPrivateThreadAccess({...fallbackScope, expected_binding:{session_id:primaryFallbackSessionId}});
   } catch {
     return NextResponse.json({ok:false,error:"No se pudo verificar el acceso a esta conversación.",
       meta:{runtime_primary:"hocker-one-unified",dedicated_fallback_used:false}},
@@ -517,9 +535,10 @@ export async function POST(req: Request): Promise<Response> {
       );
     }
 
+    let persistedFallback: Awaited<ReturnType<typeof persistDedicatedNovaFallbackTurn>>;
     try {
       await assertAgiPrivateThreadAccess({...fallbackScope, expected_binding:fallbackBinding});
-      await persistDedicatedNovaFallbackTurn({
+      persistedFallback = await persistDedicatedNovaFallbackTurn({
         binding: fallbackBinding,
         thread_id: requestThreadId,
         project_id: chatCtx.project_id,
@@ -567,6 +586,7 @@ export async function POST(req: Request): Promise<Response> {
         dedicated_fallback_used: true,
         dedicated_fallback_runtime: "nova-dedicated-compatibility",
         fallback_memory_imported: true,
+        persisted: persistedFallback,
         request_trace_id: requestTraceId,
       },
       res.status,

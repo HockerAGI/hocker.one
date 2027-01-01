@@ -572,6 +572,48 @@ function pinnedFailure(status: Exclude<PinnedCheckpointStatus, "verified_pinned_
   };
 }
 
+type CheckpointInputFailure = "trusted_pin_invalid" | "untrusted_signer" | "receipt_invalid" | "receipt_pin_mismatch";
+type CheckpointRowFailure = "anchored_sequence_missing" | "anchored_hash_mismatch";
+
+function authenticateCheckpoint(projectId: string, expectedCheckpoint: unknown,
+  rawReceipt: unknown, key: KeyObject):
+  { ok: true; pin: ExternalCheckpoint } | { ok: false; status: CheckpointInputFailure } {
+  const pin = parseExternalCheckpoint(expectedCheckpoint, projectId);
+  if (!pin) return { ok: false, status: "trusted_pin_invalid" };
+  const receipt = exactRecord(rawReceipt, ["pin", "signature"]);
+  const receiptPin = parseExternalCheckpoint(receipt?.pin, projectId);
+  if (!receiptPin || typeof receipt?.signature !== "string" ||
+      !/^[a-f0-9]{128}$/.test(receipt.signature)) return { ok: false, status: "receipt_invalid" };
+
+  // Bind the entire receipt to the independently supplied exact checkpoint,
+  // rather than allowing an arbitrary valid signature from the same signer.
+  const canonical = canonicalAuditJson(pin);
+  if (canonicalAuditJson(receiptPin) !== canonical) return { ok: false, status: "receipt_pin_mismatch" };
+  if (!(key instanceof KeyObject) || key.type !== "public" || key.asymmetricKeyType !== "ed25519") {
+    return { ok: false, status: "untrusted_signer" };
+  }
+  try {
+    const spki = key.export({ type: "spki", format: "der" });
+    if (createHash("sha256").update(spki).digest("hex") !== pin.signer_key_sha256) {
+      return { ok: false, status: "untrusted_signer" };
+    }
+    const signedBytes = Buffer.from(EXTERNAL_CHECKPOINT_SCHEMA + "\n" + canonical, "utf8");
+    if (!verify(null, signedBytes, key, Buffer.from(receipt.signature, "hex"))) {
+      return { ok: false, status: "receipt_invalid" };
+    }
+  } catch {
+    return { ok: false, status: "receipt_invalid" };
+  }
+  return { ok: true, pin };
+}
+
+function checkpointRowFailure(pin: ExternalCheckpoint, head: AuditCheckpointCandidate,
+  rows: readonly AuditDbRow[]): CheckpointRowFailure | null {
+  if (head.seq < pin.seq) return "anchored_sequence_missing";
+  const observed = rows.find(row => sequenceValue(row.seq) === pin.seq);
+  return !observed || observed.row_hash !== pin.row_hash ? "anchored_hash_mismatch" : null;
+}
+
 /**
  * Prospective internal verification only; not wired to any route, signer or
  * external store. The caller MUST supply the exact, separately retained
@@ -599,46 +641,18 @@ export async function verifyAuditChainAgainstPinnedCheckpoint(
   },
   limit = 5000,
 ): Promise<PinnedCheckpointResult> {
-  const pin = parseExternalCheckpoint(evidence.retained_checkpoint, project_id);
-  if (!pin) return pinnedFailure("trusted_pin_invalid");
-  const receipt = exactRecord(evidence.receipt, ["pin", "signature"]);
-  const receiptPin = parseExternalCheckpoint(receipt?.pin, project_id);
-  if (!receiptPin || typeof receipt?.signature !== "string" ||
-      !/^[a-f0-9]{128}$/.test(receipt.signature)) return pinnedFailure("receipt_invalid");
-
-  // Bind the entire receipt to an externally retained exact checkpoint,
-  // rather than allowing an arbitrary valid signature from the same signer.
-  const canonical = canonicalAuditJson(pin);
-  if (canonicalAuditJson(receiptPin) !== canonical) return pinnedFailure("receipt_pin_mismatch");
-  const key = evidence.trusted_public_key;
-  if (!(key instanceof KeyObject) || key.type !== "public" || key.asymmetricKeyType !== "ed25519") {
-    return pinnedFailure("untrusted_signer");
-  }
-  try {
-    const spki = key.export({ type: "spki", format: "der" });
-    if (createHash("sha256").update(spki).digest("hex") !== pin.signer_key_sha256) {
-      return pinnedFailure("untrusted_signer");
-    }
-    const signedBytes = Buffer.from(EXTERNAL_CHECKPOINT_SCHEMA + "\n" + canonical, "utf8");
-    if (!verify(null, signedBytes, key, Buffer.from(receipt.signature, "hex"))) {
-      return pinnedFailure("receipt_invalid");
-    }
-  } catch {
-    return pinnedFailure("receipt_invalid");
-  }
+  const authenticated = authenticateCheckpoint(project_id, evidence.retained_checkpoint,
+    evidence.receipt, evidence.trusted_public_key);
+  if (!authenticated.ok) return pinnedFailure(authenticated.status);
+  const { pin } = authenticated;
 
   const snapshot = await loadAuditRows(project_id, limit);
   const local = verifyAuditSnapshot(project_id, snapshot);
   if (!local.valid || !local.complete || local.checkpoint_candidate === null) {
     return pinnedFailure("local_chain_unverified", local);
   }
-  if (local.checkpoint_candidate.seq < pin.seq) {
-    return pinnedFailure("anchored_sequence_missing", local);
-  }
-  const observed = snapshot.rows.find(row => sequenceValue(row.seq) === pin.seq);
-  if (!observed || observed.row_hash !== pin.row_hash) {
-    return pinnedFailure("anchored_hash_mismatch", local);
-  }
+  const mismatch = checkpointRowFailure(pin, local.checkpoint_candidate, snapshot.rows);
+  if (mismatch) return pinnedFailure(mismatch, local);
   const anchoredV2Count = snapshot.rows.filter(row => {
     const seq = sequenceValue(row.seq);
     return seq !== null && seq <= pin.seq && signatureSchema(row.context) === "v2";
@@ -649,6 +663,90 @@ export async function verifyAuditChainAgainstPinnedCheckpoint(
     anchored_seq: pin.seq, anchored_v2_signed_rows: anchoredV2Count,
     unanchored_signed_rows: local.checkpoint_candidate.seq - pin.seq,
     external_storage_verified: false, freshness_verified: false,
+  };
+}
+
+type CheckpointAdvanceResult = {
+  status: "previous_checkpoint_invalid" | "proposed_checkpoint_invalid" | "sequence_not_advanced"
+    | "local_chain_unverified" | "previous_checkpoint_mismatch" | "proposed_checkpoint_mismatch"
+    | "verified_checkpoint_advance";
+  checkpoint_error: CheckpointInputFailure | CheckpointRowFailure | "local_chain_unverified" | null;
+  local: AuditFingerprintResult | null;
+  checkpoint_advance_verified: boolean;
+  previous_seq: number | null;
+  proposed_seq: number | null;
+  // A proposed checkpoint is not yet proof of retention. These are observations
+  // about sequence coverage, not a declaration that the new head is anchored.
+  proposed_matches_observed_head: boolean;
+  signed_rows_after_proposal: number | null;
+  external_storage_verified: false;
+  freshness_verified: false;
+  signer_rotation_verified: false;
+};
+
+function advanceFailure(status: Exclude<CheckpointAdvanceResult["status"], "verified_checkpoint_advance">,
+  checkpoint_error: CheckpointAdvanceResult["checkpoint_error"] = null,
+  local: AuditFingerprintResult | null = null): CheckpointAdvanceResult {
+  return {
+    status, checkpoint_error, local, checkpoint_advance_verified: false,
+    previous_seq: null, proposed_seq: null, proposed_matches_observed_head: false,
+    signed_rows_after_proposal: null, external_storage_verified: false,
+    freshness_verified: false, signer_rotation_verified: false,
+  };
+}
+
+/**
+ * Prospective read-only transition verification. Checking only the proposed
+ * later receipt does not prove extension of the previously retained pin: both
+ * may be validly signed while the proposed one belongs to a replaced local
+ * history. Require both exact receipts and the same independently pinned
+ * signer in one complete verified local snapshot, with strictly increasing seq.
+ *
+ * The caller must retrieve the previous retained checkpoint from its governed
+ * trust source and select the exact proposed checkpoint independently of its
+ * receipt. Never use request/receipt data as a trust source. This operation
+ * does not promote a checkpoint, authorize key rotation, write storage, prove
+ * freshness or replace custody/retention policy. Key rotation needs a separately
+ * governed authorization contract; a different valid Ed25519 key is denied here.
+ */
+export async function verifyAuditCheckpointAdvance(
+  project_id: string,
+  evidence: {
+    previous_retained_checkpoint: unknown;
+    previous_receipt: unknown;
+    proposed_checkpoint: unknown;
+    proposed_receipt: unknown;
+    trusted_public_key: KeyObject;
+  },
+  limit = 5000,
+): Promise<CheckpointAdvanceResult> {
+  const key = evidence.trusted_public_key;
+  const previous = authenticateCheckpoint(project_id, evidence.previous_retained_checkpoint,
+    evidence.previous_receipt, key);
+  if (!previous.ok) return advanceFailure("previous_checkpoint_invalid", previous.status);
+  const proposed = authenticateCheckpoint(project_id, evidence.proposed_checkpoint,
+    evidence.proposed_receipt, key);
+  if (!proposed.ok) return advanceFailure("proposed_checkpoint_invalid", proposed.status);
+  if (proposed.pin.seq <= previous.pin.seq) return advanceFailure("sequence_not_advanced");
+
+  // Do not call the standalone verifier twice: a changed snapshot could satisfy
+  // different checkpoints in different reads without ever containing both.
+  const snapshot = await loadAuditRows(project_id, limit);
+  const local = verifyAuditSnapshot(project_id, snapshot);
+  if (!local.valid || !local.complete || local.checkpoint_candidate === null) {
+    return advanceFailure("local_chain_unverified", "local_chain_unverified", local);
+  }
+  const previousMismatch = checkpointRowFailure(previous.pin, local.checkpoint_candidate, snapshot.rows);
+  if (previousMismatch) return advanceFailure("previous_checkpoint_mismatch", previousMismatch, local);
+  const proposedMismatch = checkpointRowFailure(proposed.pin, local.checkpoint_candidate, snapshot.rows);
+  if (proposedMismatch) return advanceFailure("proposed_checkpoint_mismatch", proposedMismatch, local);
+
+  return {
+    status: "verified_checkpoint_advance", checkpoint_error: null, local, checkpoint_advance_verified: true,
+    previous_seq: previous.pin.seq, proposed_seq: proposed.pin.seq,
+    proposed_matches_observed_head: local.checkpoint_candidate.seq === proposed.pin.seq,
+    signed_rows_after_proposal: local.checkpoint_candidate.seq - proposed.pin.seq,
+    external_storage_verified: false, freshness_verified: false, signer_rotation_verified: false,
   };
 }
 

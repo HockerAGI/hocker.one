@@ -40,16 +40,35 @@ test("predicate writer BUSY and unconfirmed readback stop before further writes"
   const unknown = { code: "XX000", message: "fixture unknown failure" };
   const fixture = { steps: [], calls: [] };
   const db = { from(table) {
-    let verb = "select";
+    let verb = "select", payload;
     const predicates = [];
     const query = {
-      select() { return query; }, insert() { verb = "insert"; return query; },
-      update() { verb = "update"; return query; },
+      select() { return query; }, insert(value) { verb = "insert"; payload = value; return query; },
+      update(value) { verb = "update"; payload = value; return query; },
       eq(column, value) { predicates.push([column, value]); return query; },
       in() { return query; }, or() { return query; }, limit() { return query; },
       order() { return query; }, maybeSingle() { return query; }, single() { return query; },
       then(resolve, reject) {
         try {
+          if (fixture.race) {
+            assert.equal(table, "agi_error_patterns");
+            fixture.calls.push([table, verb, predicates, payload]);
+            const race = fixture.race;
+            if (verb === "select") {
+              // Both writers observe the same row before either may update.
+              race.readers.push(resolve);
+              if (race.readers.length === 2) {
+                for (const reader of race.readers) reader({ data: { id: race.row.id, times_seen: race.row.times_seen }, error: null });
+              }
+              return;
+            }
+            assert.equal(verb, "update");
+            // Model the DB's atomic WHERE recheck against the committed row.
+            const matches = predicates.every(([column, value]) => race.row[column] === value);
+            if (matches) Object.assign(race.row, payload);
+            resolve({ data: matches ? { id: race.row.id, times_seen: race.row.times_seen } : null, error: null });
+            return;
+          }
           const step = fixture.steps.shift();
           fixture.calls.push([table, verb, predicates]);
           assert.ok(step, "unexpected DB call after stop: " + table + "/" + verb);
@@ -84,11 +103,12 @@ test("predicate writer BUSY and unconfirmed readback stop before further writes"
       "=globalThis.__predicateWriterFixture[" + JSON.stringify(specifier) + "][" + JSON.stringify(key) + "];").join("\n");
     return { url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true };
   } });
-  let legacy, gate, writeRoute;
+  let legacy, gate, writeRoute, mirror;
   try {
     legacy = await import("../src/app/api/agi/learning/submit/route.ts");
     gate = await import("../src/lib/syntia-memory-review-gate.ts");
     writeRoute = await import("../src/app/api/agi/runtime/memory/write-gate/route.ts");
+    mirror = await import("../src/lib/hocker-memory-mirror.ts");
   } finally { hook.deregister(); delete globalThis.__predicateWriterFixture; }
   const input = { project_id: "hocker-one", source_agi_id: "nova", title: "Scoped evidence", summary: "Fixture only",
     source_hash: "a".repeat(64), canonical_memory_key: "fixture.evidence" };
@@ -136,7 +156,11 @@ test("predicate writer BUSY and unconfirmed readback stop before further writes"
       [[["agi_error_patterns", "select", null, busy]], 409],
       [[["agi_error_patterns", "select", null, unknown]], 500],
       [[["agi_error_patterns", "select", { id: "pattern", times_seen: 1 }], ["agi_error_patterns", "update", null, busy]], 409],
-      [[["agi_error_patterns", "select", { id: "pattern", times_seen: 1 }], ["agi_error_patterns", "update", { id: "other" }]], 500],
+      [[["agi_error_patterns", "select", { id: "pattern", times_seen: 1 }], ["agi_error_patterns", "update", { id: "other", times_seen: 2 }]], 500],
+      [[["agi_error_patterns", "select", { id: "pattern", times_seen: 1 }], ["agi_error_patterns", "update", null]], 500],
+      [[["agi_error_patterns", "select", { id: "pattern", times_seen: 1 }], ["agi_error_patterns", "update", { id: "pattern", times_seen: 1 }]], 500],
+      ...[undefined, null, "1", 0, -1, 1.5, 2147483647].map(times_seen =>
+        [[["agi_error_patterns", "select", { id: "pattern", times_seen }]], 500]),
       [[["agi_error_patterns", "select", null], ["agi_error_patterns", "insert", null]], 500],
     ]) {
       result = await legacyCase([...prefix, ...suffix], patternInput);
@@ -150,6 +174,12 @@ test("predicate writer BUSY and unconfirmed readback stop before further writes"
     result = await legacyCase([...prefix, ["agi_error_patterns", "select", null],
       ["agi_error_patterns", "insert", { id: "pattern" }], ["events", "insert", null]], patternInput);
     assert.equal(result.status, 200); assert.equal(result.body.ok, true); assert.equal(result.body.error_pattern_id, "pattern");
+    result = await legacyCase([...prefix, ["agi_error_patterns", "select", { id: "pattern", times_seen: 1 }],
+      ["agi_error_patterns", "update", { id: "pattern", times_seen: 2 }], ["events", "insert", null]], patternInput);
+    assert.equal(result.status, 200); assert.equal(result.body.error_pattern_id, "pattern");
+    const lookup = fixture.calls.find(row => row[0] === "agi_error_patterns" && row[1] === "select");
+    const update = fixture.calls.find(row => row[0] === "agi_error_patterns" && row[1] === "update");
+    assert.deepEqual(update[2], [...lookup[2], ["id", "pattern"], ["times_seen", 1]]);
   }
 
   // The guarded proposal path distinguishes a known uniqueness race from an
@@ -245,7 +275,10 @@ test("predicate writer BUSY and unconfirmed readback stop before further writes"
     [[...foundPattern, ["agi_error_patterns", "update", null, busy]], 409],
     [[...foundPattern, ["agi_error_patterns", "update", null, unknown]], 500],
     [[...foundPattern, ["agi_error_patterns", "update", null]], 500],
-    [[...foundPattern, ["agi_error_patterns", "update", { id: "other" }]], 500],
+    [[...foundPattern, ["agi_error_patterns", "update", { id: "other", times_seen: 2 }]], 500],
+    [[...foundPattern, ["agi_error_patterns", "update", { id: "pattern", times_seen: 1 }]], 500],
+    ...[undefined, null, "1", 0, -1, 1.5, 2147483647].map(times_seen =>
+      [[...patternPrefix, ["agi_error_patterns", "select", { id: "pattern", times_seen }]], 500]),
     [[...absentPattern, ["agi_error_patterns", "insert", null, busy]], 409],
     [[...absentPattern, ["agi_error_patterns", "insert", null, unknown]], 500],
     [[...absentPattern, ["agi_error_patterns", "insert", null]], 500],
@@ -258,11 +291,36 @@ test("predicate writer BUSY and unconfirmed readback stop before further writes"
     assert.equal(review.status, null); assert.equal(review.review_id, "review"); assert.equal(review.memory_mirror_id, "mirror");
     assert.deepEqual(review.confirmed_feed_agi_ids, ["nova"]);
   }
-  review = await reviewCase([...foundPattern, ["agi_error_patterns", "update", { id: "pattern" }], ...terminal]);
+  review = await reviewCase([...foundPattern, ["agi_error_patterns", "update", { id: "pattern", times_seen: 2 }], ...terminal]);
   assert.equal(review.http_status, 200); assert.equal(review.published, true);
   const patternLookup = fixture.calls.find(row => row[0] === "agi_error_patterns" && row[1] === "select");
   const patternUpdate = fixture.calls.find(row => row[0] === "agi_error_patterns" && row[1] === "update");
-  assert.deepEqual(patternUpdate[2], [...patternLookup[2], ["id", "pattern"]]);
+  assert.deepEqual(patternUpdate[2], [...patternLookup[2], ["id", "pattern"], ["times_seen", 1]]);
   review = await reviewCase([...absentPattern, ["agi_error_patterns", "insert", { id: "pattern" }], ...terminal]);
   assert.equal(review.http_status, 200); assert.equal(review.published, true);
+
+  // Two competing callers of the real helper must never both report success
+  // from the same observed counter. One is committed; the stale write must
+  // stop without replaying any previously committed propagation step.
+  const directPattern = { projectId: "hocker-one", agiId: "nova", appliesTo: ["nova"],
+    platform: null, clientId: null, title: "Fixture", errorPattern: "Fixture pattern",
+    preventionRule: "Fixture rule", severity: "low", canonicalKey: "fixture.race" };
+  const errorHash = mirror.hash([directPattern.projectId, directPattern.agiId, directPattern.platform,
+    directPattern.clientId, directPattern.errorPattern, directPattern.preventionRule]);
+  prepare([]);
+  fixture.race = { row: { id: "pattern", project_id: directPattern.projectId, error_hash: errorHash,
+    times_seen: 7, status: "active" }, readers: [] };
+  const attempts = await Promise.allSettled([
+    mirror.upsertErrorPattern(directPattern), mirror.upsertErrorPattern(directPattern),
+  ]);
+  assert.equal(attempts.filter(attempt => attempt.status === "fulfilled").length, 1,
+    "only one update may confirm the observed version");
+  const failed = attempts.filter(attempt => attempt.status === "rejected");
+  assert.equal(failed.length, 1);
+  assert.match(failed[0].reason.message, /Error pattern update unconfirmed/);
+  assert.equal(fixture.race.row.times_seen, 8);
+  assert.equal(fixture.calls.length, 4, "two lookups and two updates; no automatic retries");
+  for (const call of fixture.calls.filter(call => call[1] === "update"))
+    assert.deepEqual(call[2], [["project_id", directPattern.projectId], ["error_hash", errorHash], ["id", "pattern"], ["times_seen", 7]]);
+  delete fixture.race;
 });

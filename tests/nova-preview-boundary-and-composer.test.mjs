@@ -61,3 +61,99 @@ test("NOVA UI never renders partial stream content as a completed turn, and dedi
  assert.match(fallback,/retry_automatically: false/);
  assert.match(fallback,/dedicatedRequestStarted/);
 });
+
+async function mockNovaPost(route, scenario = {}) {
+ const {stripTypeScriptTypes}=await import("node:module");
+ const no=()=>false;
+ const empty=()=>({});
+ const state={primary:0,upstream:0,imports:0,bindings:[]};
+ const canonical={session_id:"canonical-session",user_message_id:"canonical-user",assistant_message_id:"canonical-assistant"};
+ class NovaPrimaryUnavailableBeforeInferenceError extends Error {
+  constructor(sessionId) {super("AGI_INFERENCE_NOT_CONFIGURED");this.sessionId=sessionId;}
+ }
+ class AgiPrivateSessionAccessError extends Error {status=403;}
+ const chain=new Proxy(()=>chain,{get(_,name){return name==="safeParse"?data=>({success:true,data}):chain;}});
+ const mocks={
+  z:chain,NextResponse:Response,randomUUID:()=>"trace-or-thread",
+  process:{env:{NOVA_AGI_URL:"https://mock.invalid",NOVA_ORCHESTRATOR_KEY:"test-key"}},
+  cloudflareZeroCreditMode:()=>Boolean(scenario.freeOnly),
+  novaProtectedAvailability:()=>({available:true}),NOVA_PROTECTED_UNAVAILABLE:"unavailable",
+  requireProjectRole:async()=>({project_id:"project",user:{id:"owner",email:null}}),
+  getAgiQueueLock:async()=>({}),buildNovaProductionGateContext:empty,
+  isNovaChatDelegationConfirmation:no,isNovaChatInspectionConfirmation:no,isNovaChatInspectionRecoveryConfirmation:no,
+  isNovaChatInfrastructureConfirmation:no,isNovaChatHealthConfirmation:no,
+  chatDelegationResponse:async()=>{throw new Error("Unexpected delegation");},
+  buildNovaChatActionDraftPreview:()=>null,materializeNovaApplicationDeliveryFromChat:async()=>null,
+  materializeNovaMcpActionsFromUpstream:async()=>({actions:[],rejected:[]}),
+  buildNovaCapabilitiesReply:empty,buildNovaChatCapabilitiesContext:empty,buildNovaUpstreamRuntimeContext:empty,
+  shouldAnswerCapabilitiesLocally:no,getRuntimeToolCatalog:()=>[],
+  log:{error(){}},AgiPrivateSessionAccessError,NovaPrimaryUnavailableBeforeInferenceError,
+  decideNovaChatRoutes:()=>({freeOnlyChat:Boolean(scenario.freeOnly)}),
+  runToolEnabledUnifiedNovaChat:async()=>{
+   state.primary++;
+   if(scenario.unknown) throw new Error("Persistence outcome unknown");
+   if(scenario.dedicated) throw new NovaPrimaryUnavailableBeforeInferenceError(canonical.session_id);
+   return {ok:true,project_id:"project",thread_id:"thread",reply:"primary reply",get meta(){
+    if(scenario.finalizationFailure) throw new Error("Finalization failed after persistence");
+    return {persisted:canonical};
+   }};
+  },
+  assertAgiPrivateThreadAccess:async(scope)=>{
+   state.bindings.push(scope);
+   if(scenario.bindingChanged && scope.expected_binding) throw new AgiPrivateSessionAccessError();
+   return {session_id:canonical.session_id,session_revision:"revision"};
+  },
+  persistDedicatedNovaFallbackTurn:async()=>{state.imports++;return canonical;},
+  fetch:async()=>{state.upstream++;return Response.json({ok:true,reply:"dedicated reply",meta:{persisted:{assistant_message_id:"forged-upstream-id"}}});},
+ };
+ const source=stripTypeScriptTypes((await read(route)).replace(/^import[\s\S]*?;\s*\n/gm,"")).replace(/^export (?=(const|async function) )/gm,"");
+ const post=Function(...Object.keys(mocks),source+"\nreturn POST;")(...Object.values(mocks));
+ const response=await post(new Request("https://mock.invalid/api",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({project_id:"project",thread_id:"thread",message:"verifica repo",allow_actions:false,tools_requested:[]})}));
+ const body=route.includes("/stream/")?(await response.text()).trim().split(/\n\n/).map(block=>({event:block.split("\n")[0].slice(7),data:JSON.parse(block.split("\n")[1].slice(6))})):await response.json();
+ const payload=Array.isArray(body)?body.find(item=>item.event==="message"||item.event==="error")?.data:body;
+ return {state,canonical,payload,body};
+}
+
+for(const route of ["src/app/api/nova/chat/route.ts","src/app/api/nova/chat/stream/route.ts"]) {
+ test(route+" returns canonical primary message IDs for thread URL pinning",async()=>{
+  const {payload,canonical,state}=await mockNovaPost(route);
+  assert.equal(payload.ok,true);
+  assert.deepEqual(payload.meta.persisted,canonical);
+  assert.equal(state.upstream,0);
+ });
+ test(route+" imports dedicated reply before exposing only canonical local IDs",async()=>{
+  const {payload,canonical,state}=await mockNovaPost(route,{dedicated:true});
+  assert.equal(payload.ok,true);
+  assert.deepEqual(payload.meta.persisted,canonical);
+  assert.equal(state.upstream,1);
+  assert.equal(state.imports,1);
+  assert.equal(state.bindings[0].expected_binding?.session_id,canonical.session_id);
+ });
+ test(route+" never retries an unknown primary outcome or a response finalization failure",async()=>{
+  for(const scenario of [{unknown:true},{finalizationFailure:true}]) {
+   const {payload,state,body}=await mockNovaPost(route,scenario);
+   assert.equal(payload.ok,false);
+   assert.equal(payload.reconciliation_required,true);
+   assert.equal(payload.retry_automatically,false);
+   assert.equal(state.upstream,0);
+   assert.equal(state.imports,0);
+   if(Array.isArray(body)) assert.deepEqual(body.at(-1),{event:"done",data:{ok:false}});
+  }
+ });
+ test(route+" keeps free-only and changed-session fallback gates closed",async()=>{
+  for(const scenario of [{dedicated:true,freeOnly:true},{dedicated:true,bindingChanged:true}]) {
+   const {payload,state}=await mockNovaPost(route,scenario);
+   assert.equal(payload.ok,false);
+   assert.equal(state.upstream,0);
+   assert.equal(state.imports,0);
+  }
+ });
+}
+test("only an unconfigured route after the canonical user anchor signals pre-inference unavailability",async()=>{
+ const runtime=await read("src/lib/unified-nova-chat-runtime.ts");
+ const anchor=runtime.indexOf("const userMessage = await appendAgiMessage(");
+ const unavailable=runtime.indexOf("throw new NovaPrimaryUnavailableBeforeInferenceError(session.session_id)");
+ const tools=runtime.indexOf("await buildAgiNativeMcpTools(");
+ assert.ok(anchor>=0 && anchor<unavailable && unavailable<tools);
+ assert.equal(runtime.match(/throw new NovaPrimaryUnavailableBeforeInferenceError/g)?.length,1);
+});

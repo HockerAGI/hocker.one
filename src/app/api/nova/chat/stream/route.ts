@@ -5,7 +5,7 @@ import { z } from "zod";
 import { getRuntimeToolCatalog } from "@/lib/agi-runtime-core";
 import { buildNovaProductionGateContext, getAgiQueueLock } from "@/lib/agi-queue-lock";
 import { requireProjectRole } from "@/app/api/_lib";
-import { runToolEnabledUnifiedNovaChat, decideNovaChatRoutes } from "@/lib/unified-nova-chat-runtime";
+import { runToolEnabledUnifiedNovaChat, decideNovaChatRoutes, NovaPrimaryUnavailableBeforeInferenceError } from "@/lib/unified-nova-chat-runtime";
 import { cloudflareZeroCreditMode } from "@/lib/cloudflare-zero-credit-policy";
 import { isNovaChatDelegationConfirmation, isNovaChatInspectionConfirmation, isNovaChatInspectionRecoveryConfirmation, isNovaChatInfrastructureConfirmation, isNovaChatHealthConfirmation } from "@/lib/nova-chat-delegation-contract";
 import { chatDelegationResponse } from "@/lib/nova-chat-delegation";
@@ -135,6 +135,8 @@ export async function POST(req: Request): Promise<Response> {
       const abort = new AbortController();
       const timeout = setTimeout(() => abort.abort(), 55_000);
       let dedicatedRequestStarted = false;
+      let primaryOutcomeUncertain = false;
+      let primaryResponseReceived = false;
 
       // Listen for client disconnect to abort upstream fetch
       const onClientDisconnect = () => {
@@ -164,7 +166,9 @@ export async function POST(req: Request): Promise<Response> {
           return;
         }
 
+        let primaryFallbackSessionId: string;
         try {
+          primaryOutcomeUncertain = true;
           const local = await runToolEnabledUnifiedNovaChat({
             project_id: chatCtx.project_id,
             thread_id: requestThreadId,
@@ -177,6 +181,7 @@ export async function POST(req: Request): Promise<Response> {
             oidc_token: req.headers.get("x-vercel-oidc-token"),
             trace_id: requestTraceId,
           });
+          primaryResponseReceived = true;
           controller.enqueue(sse("message", {
             ok: true,
             type: "final",
@@ -189,12 +194,11 @@ export async function POST(req: Request): Promise<Response> {
           controller.enqueue(sse("done", { ok: true }));
           return;
         } catch (error) {
-          // A denied or indeterminate private context is not a provider failure.
-          if (error instanceof AgiPrivateSessionAccessError) {
-            controller.enqueue(sse("error",{ok:false,error:"No se pudo verificar el acceso a esta conversación."}));
-            controller.enqueue(sse("done",{ok:false}));
-            return;
-          }
+          // Only the explicit pre-inference signal permits the dedicated
+          // fallback. All other primary failures are potentially ambiguous.
+          if (primaryResponseReceived || !(error instanceof NovaPrimaryUnavailableBeforeInferenceError)) throw error;
+          primaryOutcomeUncertain = false;
+          primaryFallbackSessionId = error.sessionId;
         }
 
         // The streaming endpoint must enforce the same strict financial policy
@@ -220,7 +224,7 @@ export async function POST(req: Request): Promise<Response> {
         // trace-bound dedicated JSON response and deliver it as final SSE only
         // after the same private-session checks and canonical import as chat.
         const fallbackScope = {project_id:chatCtx.project_id, thread_id:requestThreadId, user_id:chatCtx.user.id};
-        const fallbackBinding = await assertAgiPrivateThreadAccess(fallbackScope);
+        const fallbackBinding = await assertAgiPrivateThreadAccess({...fallbackScope, expected_binding:{session_id:primaryFallbackSessionId}});
         dedicatedRequestStarted = true;
         const upstream = await fetch(`${baseUrl}/api/v1/chat`, {
           method: "POST",
@@ -249,7 +253,7 @@ export async function POST(req: Request): Promise<Response> {
         }
         if (clientSignal.aborted) return;
         await assertAgiPrivateThreadAccess({...fallbackScope, expected_binding:fallbackBinding});
-        await persistDedicatedNovaFallbackTurn({
+        const persistedFallback = await persistDedicatedNovaFallbackTurn({
           ...fallbackScope,
           binding:fallbackBinding,
           user_message:parsed.data.message,
@@ -264,7 +268,7 @@ export async function POST(req: Request): Promise<Response> {
         controller.enqueue(sse("message", {
           ok:true, type:"final", content:data.reply, actions:[],
           meta:{...productionGateContext, dedicated_fallback_used:true, fallback_memory_imported:true,
-            request_trace_id:requestTraceId},
+            persisted:persistedFallback, request_trace_id:requestTraceId},
           transport:"single_response",
         }));
 
@@ -278,9 +282,9 @@ export async function POST(req: Request): Promise<Response> {
         }
         controller.enqueue(sse("error", { ok: false, error: error instanceof AgiPrivateSessionAccessError
           ? "No se pudo verificar el acceso a esta conversación."
-          : dedicatedRequestStarted ? "No se pudo confirmar el resultado de la solicitud a NOVA."
+          : dedicatedRequestStarted || primaryOutcomeUncertain ? "No se pudo confirmar el resultado de la solicitud a NOVA."
           : isTimeout ? "Timeout: NOVA excedió 55s." : "Fallo realtime con NOVA.",
-          ...(dedicatedRequestStarted ? {retry_automatically: false, reconciliation_required: true} : {}),
+          ...(dedicatedRequestStarted || primaryOutcomeUncertain ? {retry_automatically: false, reconciliation_required: true} : {}),
         }));
         controller.enqueue(sse("done", { ok: false }));
       } finally {
