@@ -91,7 +91,7 @@ registerHooks({
     return nextResolve(specifier, context);
   },
 });
-const { verifyAuditChain, createAuditFingerprint, appendAuditRecord, verifyAuditChainAgainstPinnedCheckpoint, verifyAuditCheckpointAdvance } = await import("../src/lib/audit-chain.ts");
+const { verifyAuditChain, createAuditFingerprint, appendAuditRecord, verifyAuditChainAgainstPinnedCheckpoint, verifyAuditCheckpointAdvance, createAuditCheckpointChallenge, verifyAuditCheckpointChallengeResponse } = await import("../src/lib/audit-chain.ts");
 const { signAuditRow } = await import("../src/lib/audit-signature.ts");
 const TEST_SECRET = "jurix-isolated-test-key";
 const created_at = "2026-01-01T00:00:00.000Z";
@@ -690,4 +690,124 @@ test("JURIX advance cannot be established without complete local verification an
     assert.equal(calls.length,1);
     assert.equal(inserts.length,0);
   }
+});
+
+// The v1 pin verifies the signed sequence, but it has no proof of a recent
+// signer response. This future protocol signs the verifier's independently
+// retained unpredictable challenge, not a time supplied by the signer.
+// It is not a substitute for independent retention or atomic consumption.
+const challengeSchema = "hocker.audit.checkpoint-challenge/v1";
+const challengeTime = Date.parse("2027-01-01T20:00:00.000Z");
+function challengeResponse(challenge, keyPair=signer, domain=challengeSchema) {
+  const sortRecord=value=>value&&typeof value==="object"?
+    Object.fromEntries(Object.entries(value).sort(([a],[b])=>a<b?-1:a>b?1:0)
+      .map(([k,v])=>[k,sortRecord(v)])):value;
+  const bytes=Buffer.from(domain+"\n"+JSON.stringify(sortRecord(challenge)),"utf8");
+  return {challenge,signature:sign(null,bytes,keyPair.privateKey).toString("hex")};
+}
+function checkResponse(pin, challenge, response, trusted_public_key=signer.publicKey) {
+  return verifyAuditCheckpointChallengeResponse("hocker-one", {
+    retained_checkpoint:pin, retained_challenge:challenge, response, trusted_public_key,
+  });
+}
+function assertNoExternalClaims(result) {
+  assert.equal(result.external_storage_verified,false);
+  assert.equal(result.latest_checkpoint_freshness_verified,false);
+  assert.equal(result.challenge_single_use_verified,false);
+  assert.equal(result.local_checkpoint_row_verified,false);
+  assert.equal(result.signer_rotation_verified,false);
+}
+test("JURIX prospective signer response requires an exact, recent independently retained challenge", async t=>{
+  const row=signedRow(1),retained=pinnedReceipt(row);
+  t.mock.method(Date,"now",()=>challengeTime);
+  const challenge=createAuditCheckpointChallenge("hocker-one",retained.pin,signer.publicKey);
+  const second=createAuditCheckpointChallenge("hocker-one",retained.pin,signer.publicKey);
+  assert.equal(challenge.schema,challengeSchema);
+  assert.deepEqual(challenge.pin,retained.pin);
+  assert.match(challenge.nonce,/^[a-f0-9]{64}$/);
+  assert.notEqual(challenge.nonce,second.nonce);
+  assert.equal(challenge.issued_at_ms,challengeTime);
+  assert.equal(challenge.expires_at_ms,challengeTime+60_000);
+  assert.equal((await pinnedInspect([row],retained)).freshness_verified,false);
+  calls.length=0; inserts.length=0;
+  // The existing valid receipt cannot satisfy a challenge and an earlier
+  // signed response for a different nonce cannot be reused for this one.
+  const timeless=checkResponse(retained.pin,challenge,retained);
+  assert.equal(timeless.challenge_response_verified,false);
+  assert.equal(timeless.status,"response_invalid");
+  const earlier=checkResponse(retained.pin,second,challengeResponse(challenge));
+  assert.equal(earlier.challenge_response_verified,false);
+  assert.equal(earlier.status,"challenge_response_mismatch");
+  const exactResponse=challengeResponse(challenge);
+  const good=checkResponse(retained.pin,challenge,exactResponse);
+  assert.equal(good.status,"verified_challenge_response");
+  assert.equal(good.challenge_response_verified,true);
+  // It still proves only that the pinned signer signed these challenge bytes
+  // within the verifier's window, conditional on real challenge provenance.
+  assertNoExternalClaims(good);
+  assert.equal(checkResponse(retained.pin,challenge,exactResponse).challenge_single_use_verified,false);
+  assert.equal(calls.length,0);
+  assert.equal(inserts.length,0);
+});
+
+test("JURIX rejects expired, future, extended, foreign, changed or malformed challenges", t=>{
+  const row=signedRow(1),retained=pinnedReceipt(row);
+  let now=challengeTime; t.mock.method(Date,"now",()=>now);
+  const challenge=createAuditCheckpointChallenge("hocker-one",retained.pin,signer.publicKey);
+  const response=challengeResponse(challenge);
+  now=challengeTime-1;
+  assert.equal(checkResponse(retained.pin,challenge,response).status,"challenge_not_current");
+  now=challenge.expires_at_ms-1;
+  assert.equal(checkResponse(retained.pin,challenge,response).challenge_response_verified,true);
+  now=challenge.expires_at_ms;
+  assert.equal(checkResponse(retained.pin,challenge,response).status,"challenge_not_current");
+  now=challengeTime;
+  for(const invalid of [
+    {...challenge,issued_at_ms:NaN}, {...challenge,issued_at_ms:String(challengeTime)},
+    {...challenge,expires_at_ms:challenge.expires_at_ms+1},
+    {...challenge,nonce:challenge.nonce.toUpperCase()}, {...challenge,nonce:"0".repeat(63)},
+    {...challenge,pin:{...challenge.pin,project_id:"another-project"}},
+    {...challenge,extra:"unbound"}, {...challenge,get nonce(){throw Error("getter executed")}},
+  ]) {
+    const denied=checkResponse(retained.pin,invalid,response);
+    assert.equal(denied.status,"challenge_invalid");
+    assert.equal(denied.challenge_response_verified,false);
+    assertNoExternalClaims(denied);
+  }
+  const replacement=pinnedReceipt(signedRow(1,"GENESIS","replacement"));
+  const substituted={...challenge,pin:replacement.pin};
+  const denied=checkResponse(retained.pin,substituted,challengeResponse(substituted));
+  assert.equal(denied.status,"challenge_pin_mismatch");
+  assert.equal(denied.challenge_response_verified,false);
+  assert.equal(checkResponse(retained.pin,challenge,challengeResponse(substituted)).status,"challenge_response_mismatch");
+});
+
+test("JURIX challenge response denies key substitution, foreign signatures and extra fields, without storage or rotation authority",t=>{
+  t.mock.method(Date,"now",()=>challengeTime);
+  const retained=pinnedReceipt(signedRow(1));
+  const challenge=createAuditCheckpointChallenge("hocker-one",retained.pin,signer.publicKey);
+  const response=challengeResponse(challenge);
+  for(const key of [otherSigner.publicKey,signer.privateKey,generateKeyPairSync("x25519").publicKey]) {
+    assert.throws(()=>createAuditCheckpointChallenge("hocker-one",retained.pin,key));
+    const denied=checkResponse(retained.pin,challenge,response,key);
+    assert.equal(denied.status,"untrusted_signer");
+    assert.equal(denied.challenge_response_verified,false);
+    assertNoExternalClaims(denied);
+  }
+  for(const invalid of [
+    challengeResponse(challenge,otherSigner),
+    challengeResponse(challenge,signer,"hocker.audit.external-checkpoint/v1"),
+    {...response,signature:"ff".repeat(64)}, {...response,signature:"00"},
+    {...response,signature:response.signature.toUpperCase()}, {...response,extra:"unbound"},
+    {...response,get signature(){throw Error("getter executed")}},
+  ]) {
+    const denied=checkResponse(retained.pin,challenge,invalid);
+    assert.equal(denied.challenge_response_verified,false);
+    assert.equal(denied.status,"response_invalid");
+    assertNoExternalClaims(denied);
+  }
+  assert.throws(()=>createAuditCheckpointChallenge("hocker-one",{...retained.pin,project_id:"other"},signer.publicKey));
+  assert.equal(checkResponse({...retained.pin,seq:0},challenge,response).status,"trusted_pin_invalid");
+  assert.equal(calls.length,0);
+  assert.equal(inserts.length,0);
 });

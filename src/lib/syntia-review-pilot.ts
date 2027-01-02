@@ -13,7 +13,7 @@ const PROJECT=SPECIALIST_PROJECT;
 type Row=Record<string,unknown>;
 type RpcDb={rpc<T>(name:string,args:Row):PromiseLike<{data:T|null;error:{message:string}|null}>};
 const scope={approved:false as const,published:false as const,external_writes:false as const};
-const eventProjection="id,project_id,source_type,source_url,official_source,source_hash,applies_to_agi_ids,status,created_at,expires_at,evidence,learning_summary,learning_category" as const;
+const eventProjection="id,project_id,source_type,source_url,official_source,source_hash,applies_to_agi_ids,status,created_at,expires_at,evidence,learning_summary,learning_category,source_agi_id,contains_sensitive_data,requires_owner_approval,action_scope" as const;
 const taskProjection="id,project_id,agi_id,status,idempotency_key,attempt_count,max_attempts,input,output,result_hash,error,evidence,created_by" as const;
 const runProjection="id,task_id,project_id,agi_id,status,worker_id,provider,model,attempt,input,output,result_hash,evidence,error" as const;
 

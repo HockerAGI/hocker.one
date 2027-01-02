@@ -1,4 +1,4 @@
-import { createHash, KeyObject, randomUUID, verify } from "node:crypto";
+import { createHash, KeyObject, randomBytes, randomUUID, verify } from "node:crypto";
 import { createAdminSupabase } from "@/lib/supabase-admin";
 import {
   AUDIT_SIGNATURE_SCHEMA_KEY,
@@ -748,6 +748,139 @@ export async function verifyAuditCheckpointAdvance(
     signed_rows_after_proposal: local.checkpoint_candidate.seq - proposed.pin.seq,
     external_storage_verified: false, freshness_verified: false, signer_rotation_verified: false,
   };
+}
+
+// A signed v1 checkpoint is intentionally timeless. A separate challenge
+// response can prove the already-pinned signer responded to fresh verifier
+// input, but cannot prove that the signed claims are the latest retained state.
+const CHECKPOINT_CHALLENGE_SCHEMA = "hocker.audit.checkpoint-challenge/v1";
+const CHECKPOINT_CHALLENGE_WINDOW_MS = 60_000;
+
+type CheckpointChallenge = {
+  schema: typeof CHECKPOINT_CHALLENGE_SCHEMA;
+  pin: ExternalCheckpoint;
+  nonce: string;
+  issued_at_ms: number;
+  expires_at_ms: number;
+};
+
+type CheckpointChallengeStatus = "trusted_pin_invalid" | "untrusted_signer"
+  | "challenge_invalid" | "challenge_pin_mismatch" | "challenge_not_current"
+  | "response_invalid" | "challenge_response_mismatch" | "verified_challenge_response";
+
+type CheckpointChallengeResult = {
+  status: CheckpointChallengeStatus;
+  challenge_response_verified: boolean;
+  // Even a timely signature does not assert where the pin came from, the
+  // age of the signed data, an atomic one-time redemption, or its local row.
+  external_storage_verified: false;
+  latest_checkpoint_freshness_verified: false;
+  challenge_single_use_verified: false;
+  local_checkpoint_row_verified: false;
+  signer_rotation_verified: false;
+};
+
+function checkpointChallengeResult(status: CheckpointChallengeStatus): CheckpointChallengeResult {
+  return {
+    status, challenge_response_verified: status === "verified_challenge_response",
+    external_storage_verified: false, latest_checkpoint_freshness_verified: false,
+    challenge_single_use_verified: false, local_checkpoint_row_verified: false,
+    signer_rotation_verified: false,
+  };
+}
+
+function challengeSignerMatches(pin: ExternalCheckpoint, key: unknown): key is KeyObject {
+  try {
+    return key instanceof KeyObject && key.type === "public" &&
+      key.asymmetricKeyType === "ed25519" &&
+      createHash("sha256").update(key.export({ type: "spki", format: "der" })).digest("hex") === pin.signer_key_sha256;
+  } catch {
+    return false;
+  }
+}
+
+function parseCheckpointChallenge(value: unknown, projectId: string): CheckpointChallenge | null {
+  const fields = exactRecord(value, ["schema", "pin", "nonce", "issued_at_ms", "expires_at_ms"]);
+  const pin = parseExternalCheckpoint(fields?.pin, projectId);
+  if (!fields || !pin || fields.schema !== CHECKPOINT_CHALLENGE_SCHEMA ||
+      typeof fields.nonce !== "string" || !HASH.test(fields.nonce) ||
+      typeof fields.issued_at_ms !== "number" || !Number.isSafeInteger(fields.issued_at_ms) ||
+      fields.issued_at_ms < 0 || typeof fields.expires_at_ms !== "number" ||
+      !Number.isSafeInteger(fields.expires_at_ms) ||
+      fields.expires_at_ms !== fields.issued_at_ms + CHECKPOINT_CHALLENGE_WINDOW_MS) return null;
+  return {
+    schema: CHECKPOINT_CHALLENGE_SCHEMA, pin, nonce: fields.nonce,
+    issued_at_ms: fields.issued_at_ms, expires_at_ms: fields.expires_at_ms,
+  };
+}
+
+/**
+ * Prospective internal helper: create a cryptographically unpredictable
+ * verifier challenge for an already independently retained checkpoint/key.
+ * The caller MUST retain the challenge separately before dispatch and rely
+ * on a trusted local clock; never accept request/body-supplied expectations.
+ * This helper does not dispatch, persist, consume or authorize any challenge.
+ */
+export function createAuditCheckpointChallenge(project_id: string,
+  retained_checkpoint: unknown, trusted_public_key: KeyObject): CheckpointChallenge {
+  const pin = parseExternalCheckpoint(retained_checkpoint, project_id);
+  if (!pin || !challengeSignerMatches(pin, trusted_public_key)) throw new Error("Untrusted audit checkpoint challenge");
+  const issued = Date.now();
+  if (!Number.isSafeInteger(issued) || issued < 0 ||
+      !Number.isSafeInteger(issued + CHECKPOINT_CHALLENGE_WINDOW_MS)) throw new Error("Invalid audit challenge clock");
+  return {
+    schema: CHECKPOINT_CHALLENGE_SCHEMA, pin,
+    nonce: randomBytes(32).toString("hex"), issued_at_ms: issued,
+    expires_at_ms: issued + CHECKPOINT_CHALLENGE_WINDOW_MS,
+  };
+}
+
+/**
+ * Prospective verification only, not wired to any endpoint or external signer.
+ * The exact retained challenge and exact retained checkpoint/key MUST come from
+ * independently governed verifier state, never the incoming response. A signer
+ * signs UTF-8 "<schema>\n<canonicalAuditJson(challenge)>". The trusted verifier
+ * clock bounds the response window (RFC 9334 §10.2 nonce-based freshness).
+ * A challenge must still be atomically consumed by a separate governed store
+ * before relying on the result for anything material. Repeated verification of
+ * the same response within its window is not proof of single-use or retention.
+ * This does not change verifyAuditCheckpointAdvance or approve key rotation.
+ */
+export function verifyAuditCheckpointChallengeResponse(project_id: string, evidence: {
+  retained_checkpoint: unknown;
+  retained_challenge: unknown;
+  response: unknown;
+  trusted_public_key: KeyObject;
+}): CheckpointChallengeResult {
+  const fields = exactRecord(evidence, ["retained_checkpoint", "retained_challenge", "response", "trusted_public_key"]);
+  const pin = parseExternalCheckpoint(fields?.retained_checkpoint, project_id);
+  if (!fields || !pin) return checkpointChallengeResult("trusted_pin_invalid");
+  const key = fields.trusted_public_key;
+  if (!challengeSignerMatches(pin, key)) return checkpointChallengeResult("untrusted_signer");
+  const challenge = parseCheckpointChallenge(fields.retained_challenge, project_id);
+  if (!challenge) return checkpointChallengeResult("challenge_invalid");
+  if (canonicalAuditJson(challenge.pin) !== canonicalAuditJson(pin)) {
+    return checkpointChallengeResult("challenge_pin_mismatch");
+  }
+  const now = Date.now();
+  if (!Number.isSafeInteger(now) || now < challenge.issued_at_ms || now >= challenge.expires_at_ms) {
+    return checkpointChallengeResult("challenge_not_current");
+  }
+  const response = exactRecord(fields.response, ["challenge", "signature"]);
+  const responseChallenge = parseCheckpointChallenge(response?.challenge, project_id);
+  if (!responseChallenge || typeof response?.signature !== "string" ||
+      !/^[a-f0-9]{128}$/.test(response.signature)) return checkpointChallengeResult("response_invalid");
+  const canonical = canonicalAuditJson(challenge);
+  if (canonicalAuditJson(responseChallenge) !== canonical) return checkpointChallengeResult("challenge_response_mismatch");
+  try {
+    const signedBytes = Buffer.from(CHECKPOINT_CHALLENGE_SCHEMA + "\n" + canonical, "utf8");
+    if (!verify(null, signedBytes, key, Buffer.from(response.signature, "hex"))) {
+      return checkpointChallengeResult("response_invalid");
+    }
+  } catch {
+    return checkpointChallengeResult("response_invalid");
+  }
+  return checkpointChallengeResult("verified_challenge_response");
 }
 
 export async function appendAuditRow(args: {

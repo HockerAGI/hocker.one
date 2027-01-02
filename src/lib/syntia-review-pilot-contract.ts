@@ -652,9 +652,13 @@ function validateVertxDurableRows(persisted:NonNullable<ReturnType<typeof vertxD
     run.model!==i.model||run.attempt!==1||run.error!==null||!equalVertxData(run.input,i))return null;
   const issued=vertxDbClock(c.issued_at),expires=vertxDbClock(c.expires_at),created=vertxDbClock(task.created_at),
     locked=vertxDbClock(task.locked_at),started=vertxDbClock(task.started_at),runCreated=vertxDbClock(run.created_at),runStarted=vertxDbClock(run.started_at);
+  // The dedicated reservation transaction uses ONE post-lock DB clock
+  // sample for all five values (and its private consumption journal).
+  // Merely plausible ordering can accept split or altered reservation
+  // writes, even when the timestamps differ only below millisecond precision.
   if(issued===null||expires===null||created===null||locked===null||started===null||runCreated===null||runStarted===null||
-    !(issued<=created&&issued<=locked&&issued<=started&&created<=runCreated&&started<=runStarted&&locked<=runStarted&&
-      runCreated<=runStarted&&runStarted<=observed&&runStarted<expires))return null;
+    created!==locked||created!==started||created!==runCreated||created!==runStarted||
+    !(issued<=created&&created<=observed&&created<expires))return null;
   if(!terminal){
     if(observed>=expires||task.completed_at!==null||run.finished_at!==null||task.result_hash!==null||run.result_hash!==null||
       !equalVertxData(task.output,{})||!equalVertxData(run.output,{})||!equalVertxData(task.evidence,[])||!equalVertxData(run.evidence,[]))return null;

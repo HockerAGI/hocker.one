@@ -38,6 +38,33 @@ test("requires independent SYNTIA decision plus subsequent Owner AAL2 publicatio
  assert.equal(state({...records,memories:[{...memory,target_agi_ids:["nova"]}]}),"unverified");
  assert.equal(state(records,Date.parse("2026-12-29T18:00:00Z")),"stale");
 });
+test("specialist receipts never attest unsafe or changed authorization metadata",()=>{
+ const safe={...event,contains_sensitive_data:false};
+ assert.ok(specialistProposalDigest(safe,now));
+ for(const patch of [
+  {contains_sensitive_data:true},{contains_sensitive_data:null},{contains_sensitive_data:undefined},
+  {source_agi_id:"nova"},{source_agi_id:undefined},{requires_owner_approval:false},{requires_owner_approval:undefined},
+  {action_scope:"execution"},{action_scope:undefined},
+ ]){
+  const changed={...safe,...patch};
+  assert.equal(specialistProposalDigest(changed,now),null,JSON.stringify(patch));
+  assert.equal(hasSpecialistSyntiaApproval({...changed,status:"pending_review"},[syntia],now),false);
+  assert.equal(state({...records,events:[changed]}),"unverified");
+  assert.equal(state({...records,events:[{...changed,status:"pending_review"}]}),"unverified");
+ }
+});
+test("published specialist memory must preserve exactly the reviewed target list",()=>{
+ assert.equal(state({...records,memories:[{...memory,target_agi_ids:[...memory.target_agi_ids].reverse()}]}),"current");
+ for(const targets of [
+  [...memory.target_agi_ids,"unapproved-target"],
+  [...memory.target_agi_ids,memory.target_agi_ids[0]],
+  memory.target_agi_ids.filter(x=>x!=="nova"), 
+  ["hostia"],
+ ]){
+  if(targets.length===memory.target_agi_ids.length&&targets.every(x=>memory.target_agi_ids.includes(x)))continue;
+  assert.equal(state({...records,memories:[{...memory,target_agi_ids:targets}]}),"unverified",JSON.stringify(targets));
+ }
+});
 test("latest pending/rejected event cannot be hidden by historical approved evidence; wrong project and URL never qualify",()=>{
  const next={...event,id:"later",status:"pending_review",created_at:"2026-12-21T17:00:00Z"};
  assert.equal(state({...records,events:[event,next]}),"pending");
