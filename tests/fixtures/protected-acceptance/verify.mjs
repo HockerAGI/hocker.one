@@ -140,7 +140,7 @@ checked(await admin.from("agi_action_queue").insert(action),"seed local action")
 const snapshot=async()=>checked(await admin.from("agi_action_queue").select("status,updated_at,approved_at,executed_at").eq("id",action.id).single(),"action state");
 const before=await snapshot();
 const fixtureClock=Date.now();
-const fixtureResearch={id:randomUUID(),project_id:"hocker-one",source_type:"official_source",official_source:true,source_url:"https://sre.google/workbook/monitoring/",applies_to_agi_ids:["hostia"],status:"pending_review",source_agi_id:"syntia",learning_category:"specialist_research",source_hash:"a".repeat(64),created_at:new Date(fixtureClock-30_000).toISOString(),expires_at:new Date(fixtureClock+5*86400000).toISOString(),learning_title:"Local fixture only",learning_summary:"Local source fixture",evidence:{specialist_research:{version:"specialist-source-evidence-v1",source_id:"sre-monitoring",consulted_at:new Date(fixtureClock-60_000).toISOString(),revision:"Local fixture",risk_note:"Local fixture only",provenance:"local_test"}}};
+const fixtureResearch={id:randomUUID(),project_id:"hocker-one",source_type:"official_source",official_source:true,source_url:"https://sre.google/workbook/monitoring/",applies_to_agi_ids:["hostia"],status:"pending_review",source_agi_id:"syntia",learning_category:"specialist_research",contains_sensitive_data:false,requires_owner_approval:true,action_scope:"recommendation",source_hash:"a".repeat(64),created_at:new Date(fixtureClock-30_000).toISOString(),expires_at:new Date(fixtureClock+5*86400000).toISOString(),learning_title:"Local fixture only",learning_summary:"Local source fixture",evidence:{specialist_research:{version:"specialist-source-evidence-v1",source_id:"sre-monitoring",consulted_at:new Date(fixtureClock-60_000).toISOString(),revision:"Local fixture",risk_note:"Local fixture only",provenance:"local_test"}}};
 const expiredResearch={...fixtureResearch,id:randomUUID(),source_url:"https://developers.cloudflare.com/workers/observability/logs/workers-logs/",source_hash:"b".repeat(64),
   created_at:new Date(fixtureClock-6*86400000+60_000).toISOString(),expires_at:new Date(fixtureClock-86400000).toISOString(),
   evidence:{specialist_research:{...fixtureResearch.evidence.specialist_research,source_id:"cloudflare-observability",consulted_at:new Date(fixtureClock-6*86400000).toISOString()}}};
@@ -331,6 +331,19 @@ try {
   assert.equal((await fakeProof.json()).reason,"specialist_verified_advisory_required");
   assert.equal(checked(await admin.from("agi_learning_reviews").select("id"),"verify no forged review").length,0);
   console.log("PASS actual internal API gate rejects caller-supplied advisory proof");
+  // Change only disposable fixture metadata, one field at a time. Neither
+  // the status read nor the real internal review endpoint may accept it.
+  for(const changed of [{contains_sensitive_data:true},{requires_owner_approval:false},{action_scope:"execution"},{source_agi_id:"nova"}]){
+    checked(await admin.from("agi_learning_events").update(changed).eq("id",fixtureResearch.id),"tamper disposable specialist safety flag");
+    const unsafe=await get(researchPath,owner,200,"unsafe specialist evidence read");
+    assert.equal(unsafe.specialist_research.specialists.find(x=>x.agi_id==="hostia").sources.find(x=>x.source_id==="sre-monitoring").state,"unverified");
+    const denied=await fetch("http://127.0.0.1:3000/api/agi/learning/review",{method:"POST",headers:{"content-type":"application/json","x-hocker-internal-key":fixtureInternalToken},body:JSON.stringify({project_id:"hocker-one",learning_event_id:fixtureResearch.id,decision:"approved",publish_to_memory:false}),redirect:"manual",signal:AbortSignal.timeout(90000)});
+    assert.equal(denied.status,409);
+    assert.equal((await denied.json()).reason,"specialist_source_proposal_invalid_or_expired");
+    checked(await admin.from("agi_learning_events").update(Object.fromEntries(Object.keys(changed).map(k=>[k,fixtureResearch[k]]))).eq("id",fixtureResearch.id),"restore disposable specialist safety flag");
+  }
+  assert.equal(checked(await admin.from("agi_learning_reviews").select("id"),"verify unsafe metadata never creates review").length,0);
+  console.log("PASS real specialist read and review deny altered safety metadata");
   const noSyntia=await fetch("http://127.0.0.1:3000/api/agi/runtime/memory/review",{method:"POST",headers:{"content-type":"application/json",Cookie:owner.cookie()},body:JSON.stringify({project_id:"hocker-one",action:"decision",learning_event_id:fixtureResearch.id,decision:"approved",publish_to_memory:true}),redirect:"manual",signal:AbortSignal.timeout(90000)});
   assert.equal(noSyntia.status,409,"Owner cannot publish specialist source before SYNTIA approval");
   assert.equal((await noSyntia.json()).reason,"specialist_syntia_review_required");

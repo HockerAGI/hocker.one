@@ -481,7 +481,7 @@ function vertxDurableFixture(){
    provider:"fixture-provider",model:"fixture-review-model"};
  const reservation=buildVertxDurableReservation(rows,task,run,trust,challenge,context,semanticNow);
  assert.ok(reservation);
- const timestamp=new Date(semanticNow-10000).toISOString(),runTimestamp=new Date(semanticNow-5000).toISOString();
+ const timestamp=new Date(semanticNow-10000).toISOString(),runTimestamp=timestamp;
  const active={observed_at:new Date(semanticNow).toISOString(),tasks:[{id:challenge.reviewer_task_id,project_id:"hocker-one",
    agi_id:"vertx",assigned_to:"vertx",created_by:context.owner_id,task_type:"analysis",status:"working",idempotency_key:reservation.idempotency_key,
    attempt_count:1,max_attempts:1,requires_approval:false,write_policy:"draft_only",payload:reservation.payload,input:reservation.input,
@@ -627,4 +627,31 @@ test("VERTX durable readback verifies exact terminal signed receipt and transact
  mismatched.runs[0].finished_at=mismatched.tasks[0].completed_at.replace(".000Z",".000001+00:00");
  assert.equal(read(mismatched),null,"same millisecond but different transaction instant");
  assert.equal(read({...terminal,observed_at:active.observed_at}),null,"readback clock before terminal clock");
+});
+
+
+test("VERTX requires all five active and terminal reservation clocks to match the single trusted DB sample",()=>{
+ const {rows,task,run,trust,challenge,context,active,terminal,envelope}=vertxDurableFixture();
+ const propose=s=>proposeVertxDurableReceipt(rows,task,run,trust,challenge,context,s,envelope);
+ const read=s=>verifyVertxDurableReadback(rows,task,run,trust,challenge,context,s);
+ assert.ok(propose(active));
+ assert.ok(read(terminal));
+ const reserved=active.tasks[0].created_at;
+ const next=new Date(Date.parse(reserved)+1).toISOString();
+ for(const [kind,field] of [["tasks","created_at"],["tasks","locked_at"],["tasks","started_at"],["runs","created_at"],["runs","started_at"]]){
+   for(const [original,check] of [[active,propose],[terminal,read]]){
+     for(const changed of [next,reserved.replace(".000Z",".000001+00:00")]){
+       const copy=structuredClone(original);
+       copy[kind][0][field]=changed;
+       assert.notEqual(changed,reserved);
+       assert.equal(check(copy),null,kind+" "+field+" differs from reservation clock");
+     }
+   }
+ }
+ // Equivalent UTC formatting is allowed, but matching only milliseconds is not.
+ for(const [original,check] of [[active,propose],[terminal,read]]){
+   const copy=structuredClone(original);
+   copy.runs[0].created_at=reserved.replace(".000Z",".000000+00:00");
+   assert.ok(check(copy));
+ }
 });

@@ -30,6 +30,7 @@ export function specialistProposalDigest(event:Row,now=Date.now()):string|null{
   const consulted=time(evidence.consulted_at),expires=time(event.expires_at),created=time(event.created_at);
   const targets=event.applies_to_agi_ids;
   if(!scope(event)||event.learning_category!=="specialist_research"||event.source_type!=="official_source"||event.official_source!==true||
+    event.source_agi_id!=="syntia"||event.contains_sensitive_data!==false||event.requires_owner_approval!==true||event.action_scope!=="recommendation"||
     !source||event.source_url!==source.url||evidence.version!==SPECIALIST_EVIDENCE_VERSION||
     !saneTime(consulted,now)||!saneTime(created,now)||consulted>created||!Number.isFinite(expires)||expires<=consulted||
     !/^[a-f0-9]{64}$/.test(text(event.source_hash))||!text(evidence.revision)||!text(evidence.risk_note)||
@@ -121,7 +122,10 @@ function sourceState(agiId: string, sourceId: string, url: string, rows: Evidenc
     const publishedEvidence=asRow(asRow(payload.evidence).specialist_research);
     return scope(row) && row.learning_event_id === event.id && row.source_url === url &&
       row.source_hash === event.source_hash && row.summary === event.learning_summary &&
-      ["version","source_id","consulted_at","revision","risk_note","provenance"].every(key=>publishedEvidence[key]===evidence[key]) && includes(row.target_agi_ids,agiId) &&
+      ["version","source_id","consulted_at","revision","risk_note","provenance"].every(key=>publishedEvidence[key]===evidence[key]) &&
+      Array.isArray(row.target_agi_ids) && Array.isArray(event.applies_to_agi_ids) &&
+      row.target_agi_ids.length===event.applies_to_agi_ids.length && new Set(row.target_agi_ids).size===row.target_agi_ids.length &&
+      row.target_agi_ids.every(target=>includes(event.applies_to_agi_ids,target)) &&
       row.active === true && row.safety_status === "safe" && row.approved_by_syntia === true &&
       row.approved_by_nova === true && payload.review_id === owner.id &&
       payload.approved_by_actor === "session_owner" && payload.publication_gate_version === "12.7H-1" &&
@@ -198,7 +202,7 @@ export function buildCuratedProposals(now=Date.now()) {
       source_hash:fingerprint,canonical_memory_key:"specialist.research."+note.source_id+".2026-12-20",
       applies_to_agi_ids:targets.map(([agi])=>agi),suggested_targets:targets.map(([agi])=>agi),
       risk_level:"medium",action_scope:"recommendation",confidence_score:3,freshness_score:5,
-      valid_from:consulted_at,expires_at,requires_owner_approval:true,prevents_error:false,
+      valid_from:consulted_at,expires_at,requires_owner_approval:true,contains_sensitive_data:false,prevents_error:false,
       retention_tier:"warm",submitted_by:"operator-assisted-specialist-research-v1",
       evidence:{specialist_research:{version:SPECIALIST_EVIDENCE_VERSION,source_id:note.source_id,consulted_at,
         revision:note.revision,risk_note:note.risk_note,provenance:"operator_assisted_primary_source_review",approved:false}},
@@ -438,7 +442,7 @@ export function buildSyntiaSourceRefreshDrafts(rows:EvidenceRows,now=Date.now())
       source_type:"official_source",source_name:source.authority,source_url:source.url,official_source:true,
       proposal_id,source_hash:identity,canonical_memory_key,applies_to_agi_ids,suggested_targets:applies_to_agi_ids,
       risk_level:"medium",action_scope:"recommendation",confidence_score:3,freshness_score:5,
-      valid_from:observedAt,expires_at,requires_owner_approval:true,prevents_error:false,
+      valid_from:observedAt,expires_at,requires_owner_approval:true,contains_sensitive_data:false,prevents_error:false,
       retention_tier:"warm",submitted_by:SYNTIA_SOURCE_REFRESH_VERSION,
       evidence:{specialist_research:{version:SPECIALIST_EVIDENCE_VERSION,source_id:note.source_id,consulted_at:observedAt,
         revision:note.revision,risk_note:note.risk_note,provenance:"operator_assisted_primary_source_review",approved:false,

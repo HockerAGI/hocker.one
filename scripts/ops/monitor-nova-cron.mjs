@@ -11,18 +11,53 @@ const TELEMETRY_ERRORS = new Set([
 ]);
 const LOOKBACK_MS = 50 * 60_000;
 const FRESH_MS = 45 * 60_000;
+// Observe sample spacing against the existing coordinator's nominal */5
+// schedule. This is not proof of every scheduled execution or of uptime.
+const NOMINAL_INTERVAL_MS = 5 * 60_000;
+const QUERY_LIMIT = 180;
 
 export function assess(events, now = Date.now()) {
-  if (!Array.isArray(events)) throw Error("CRON_SCHEMA_INVALID");
+  if (!Array.isArray(events) || !Number.isSafeInteger(now) || now < LOOKBACK_MS ||
+      now > 8_640_000_000_000_000) throw Error("CRON_SCHEMA_INVALID");
+  const start = now - LOOKBACK_MS;
   const valid = events.filter((e) => e?.$metadata?.service === SERVICE &&
     e?.source?.event === "coordinator_observation" &&
     e?.source?.code === "COORDINATOR_OBSERVED" &&
-    Number.isFinite(e?.timestamp) &&
-    e.timestamp <= now + 60_000 && e.timestamp >= now - LOOKBACK_MS);
-  const at = valid.length ? Math.max(...valid.map((e) => e.timestamp)) : null;
+    Number.isSafeInteger(e?.timestamp) &&
+    e.timestamp <= now && e.timestamp >= start);
+  const samples = [...new Set(valid.map((e) => e.timestamp))].sort((a, b) => a - b);
+  const at = samples.at(-1) ?? null;
   const ok = at !== null && now - at <= FRESH_MS;
+  // Both window edges matter: a single recent log may leave most of the
+  // interval unobserved. Duplicate timestamps are never separate samples.
+  let previous = start;
+  let largestGap = 0;
+  for (const timestamp of samples) {
+    largestGap = Math.max(largestGap, timestamp - previous);
+    previous = timestamp;
+  }
+  largestGap = Math.max(largestGap, now - previous);
+  const nominalCount = LOOKBACK_MS / NOMINAL_INTERVAL_MS;
+  const state = samples.length === 0 ? "unobserved" :
+    samples.length < nominalCount ? "sparse" :
+      largestGap > NOMINAL_INTERVAL_MS ? "nominal_spacing_exceeded" : "nominal_spacing_observed";
   return { ok, code: ok ? "CRON_OBSERVED" : "CRON_OBSERVATION_MISSING",
-    lastObservedAt: at === null ? null : new Date(at).toISOString() };
+    lastObservedAt: at === null ? null : new Date(at).toISOString(),
+    coverage: {
+      windowStart: new Date(start).toISOString(),
+      windowEnd: new Date(now).toISOString(),
+      nominalIntervalMinutes: NOMINAL_INTERVAL_MS / 60_000,
+      nominalIntervalCount: nominalCount,
+      observedSampleCount: samples.length,
+      duplicateTimestampCount: valid.length - samples.length,
+      largestUnobservedGapMs: largestGap,
+      state,
+      sourceLimitReached: events.length >= QUERY_LIMIT,
+      sourceListingCompletenessVerified: false,
+      scheduledExecutionVerified: false,
+      uptimeVerified: false,
+    },
+  };
 }
 
 export async function queryTelemetry({ accountId, token, now = Date.now(), fetcher = fetch }) {
@@ -36,10 +71,10 @@ export async function queryTelemetry({ accountId, token, now = Date.now(), fetch
     body: JSON.stringify({
       dry: true,
       queryId: "hocker-nova-independent-cron-monitor", view: "events",
-      limit: 180, timeframe: { from: now - LOOKBACK_MS, to: now },
+      limit: QUERY_LIMIT, timeframe: { from: now - LOOKBACK_MS, to: now },
       parameters: { datasets: [], filterCombination: "and",
         filters: [{ key: "$metadata.service", operation: "eq", type: "string", value: SERVICE }],
-        limit: 180 },
+        limit: QUERY_LIMIT },
     }),
     signal: AbortSignal.timeout(15_000),
     redirect: "error",
